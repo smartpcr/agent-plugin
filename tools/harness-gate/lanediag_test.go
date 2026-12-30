@@ -23,13 +23,18 @@ import (
 const diagPkg = repoImportPrefix + "src/m/p"
 
 // diagRepo makes a repository whose base commit holds the module src/m and whose
-// head commit adds src/m/q; it returns worktrees of both and their SHAs.
+// head commit adds src/m/q; it returns worktrees of both and their SHAs. The
+// commits' dates are fixed, so every repository it makes holds the same two
+// commits: a subtest with a repository of its own can use a case table that names
+// the SHAs of its parent's.
 func diagRepo(t testing.TB) (head, base, headSHA, baseSHA string) {
 	t.Helper()
 	root := t.TempDir()
 	head, base = filepath.Join(root, "head"), filepath.Join(root, "base")
 	git := func(dir string, args ...string) string {
-		out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...).CombinedOutput()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_DATE=2026-12-11T08:00:00Z", "GIT_COMMITTER_DATE=2026-12-11T08:00:00Z")
+		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
@@ -85,7 +90,9 @@ func (k keptTB) TempDir() string {
 }
 
 // leasedDiagRepo is diagRepo's repository held by t alone until t ends: one the
-// pool holds, or else a new one. lanediag's git calls only read it, and each
+// pool holds, or else a new one. lanediag's git calls change no file or commit,
+// but its git status can rewrite a worktree's index, and a git status beside it
+// then fails on Windows (exit 128), so parallel subtests lease one each. Each
 // attempt refuses a worktree that is not clean, so a repository returned to the
 // pool is as diagRepo made it. A test that failed does not return it.
 func leasedDiagRepo(t *testing.T) (head, base, headSHA, baseSHA string) {
@@ -221,7 +228,6 @@ func TestParsePackageResultsTakesTheSeedAndTimeoutOfEachPackage(t *testing.T) {
 // classed by its own runs, and the verdict is the one rule over all classes.
 func TestLanediagClassesEveryTimeout(t *testing.T) {
 	t.Parallel()
-	head, base, headSHA, baseSHA := diagRepo(t)
 	other := repoImportPrefix + "src/m/o"
 	tail := []string{"harness-gate: FAIL test (31m)", testGateFailed}
 	for _, c := range []struct {
@@ -264,6 +270,7 @@ func TestLanediagClassesEveryTimeout(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
+			head, base, headSHA, baseSHA := leasedDiagRepo(t)
 			out := t.TempDir()
 			record := diagRecord(t, out, headSHA, append(slices.Clone(c.output), tail...)...)
 			var calls []string
@@ -870,7 +877,7 @@ func checkIn(d *lanediag, out, head string) *lanediag {
 // a class, a verdict, a file list or a seal does not follow from the files.
 func TestLanediagCheckRecomputesEveryClass(t *testing.T) {
 	t.Parallel()
-	head, base, headSHA, _ := diagRepo(t)
+	_, _, headSHA, _ := leasedDiagRepo(t) // the case table's; each subtest leases its own
 	sha7 := headSHA[:7]
 	classFile := fmt.Sprintf("class-win-%s-20261211T0811Z-a1.txt", sha7)
 	reseal := func(t *testing.T, file string, edit func(string) string) {
@@ -1008,6 +1015,7 @@ func TestLanediagCheckRecomputesEveryClass(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
+			head, base, _, _ := leasedDiagRepo(t)
 			out := t.TempDir()
 			record := diagRecord(t, out, headSHA, append(append(timedOut(diagPkg, "1"), timedOut(diagPkg, "2")...), "harness-gate: FAIL test (31m)", testGateFailed)...)
 			var calls []string
@@ -1137,11 +1145,14 @@ func TestLanediagRunsAWSLDiagnosisUnderBothLanerun(t *testing.T) {
 // TestLanediagKeepsAnOrderDependentDeadlockOwn diagnoses the orderdep fixture,
 // whose TestB blocks unless TestA ran first, with real go test runs: replaying
 // the seed that ran TestB first times out again (own), and the seed that ran
-// TestA first passes (load), so only the seed differs between the outcomes.
+// TestA first passes (load), so only the seed differs between the outcomes. Its
+// lanediag starts this test binary as harness-gate (TestMain), so it replaces
+// neither diagSelf nor the environment and can run in parallel.
 func TestLanediagKeepsAnOrderDependentDeadlockOwn(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs go test with a 20 s timeout")
 	}
+	t.Parallel()
 	fixture, err := filepath.Abs(filepath.Join("testdata", "lanediag", "orderdep"))
 	if err != nil {
 		t.Fatal(err)
@@ -1201,9 +1212,6 @@ func TestLanediagKeepsAnOrderDependentDeadlockOwn(t *testing.T) {
 		t.Fatalf("no seed for both orders in 1..20: s_ba %q s_ab %q", sBA, sAB)
 	}
 
-	t.Setenv(laneHelperEnv, "1")
-	defer func(self func() ([]string, error)) { diagSelf = self }(diagSelf)
-	diagSelf = func() ([]string, error) { return laneHelper(), nil }
 	for _, c := range []struct{ seed, class, verdict string }{{sBA, classOwn, verdictNot}, {sAB, classLoad, verdictLoad}} {
 		out := t.TempDir()
 		record := diagRecord(t, out, headSHA, "-test.shuffle "+c.seed, "panic: test timed out after 20s", "FAIL\t"+pkg+"\t20.1s", "FAIL", testGateFailed)
@@ -1245,7 +1253,6 @@ func fixtureOutput(t *testing.T, name string) []string {
 // 1765432101) and then archtest (seed 1765432177), replaying each seed.
 func TestLanediagClassesTheCommittedTwoTimeoutRecord(t *testing.T) {
 	t.Parallel()
-	head, base, headSHA, _ := diagRepo(t)
 	const internal = repoImportPrefix + "src/harness/internal/"
 	stdio, archtest := internal+"connect/lsp/stdio", internal+"archtest"
 	fixture := fixtureOutput(t, "two-timeouts.txt")
@@ -1278,6 +1285,7 @@ func TestLanediagClassesTheCommittedTwoTimeoutRecord(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
+			head, base, headSHA, _ := leasedDiagRepo(t)
 			out := t.TempDir()
 			record := diagRecord(t, out, headSHA, c.output...)
 			var calls []string
@@ -1313,6 +1321,7 @@ func TestLanediagClassesTheCommittedTwoTimeoutRecord(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
+			head, base, headSHA, _ := leasedDiagRepo(t)
 			out := t.TempDir()
 			record := diagRecord(t, out, headSHA, fixture...)
 			var calls []string
@@ -1379,7 +1388,6 @@ func diagCheck(d *lanediag, out, head string) (int, string) {
 // recomputes each.
 func TestLanediagOrdersQueueBusyClasses(t *testing.T) {
 	t.Parallel()
-	head, base, headSHA, _ := diagRepo(t)
 	two := append(append(timedOut(diagPkg, "1"), timedOut(diagPkg, "2")...), testGateFailed)
 	for _, c := range []struct {
 		name               string
@@ -1396,6 +1404,7 @@ func TestLanediagOrdersQueueBusyClasses(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
+			head, base, headSHA, _ := leasedDiagRepo(t)
 			out := t.TempDir()
 			record := diagRecord(t, out, headSHA, c.output...)
 			var calls []string
@@ -1550,7 +1559,6 @@ func TestLanediagCheckBoundsQueueBusy(t *testing.T) {
 // attempt is a run undiagnosed attempt.
 func TestLanediagTreatsATurnRefusalAsBusy(t *testing.T) {
 	t.Parallel()
-	head, base, headSHA, _ := diagRepo(t)
 	slow := ran("lanerun: exit 0", string(passed.output), 901*time.Second)
 	for name, runs := range map[string][2][]diagResult{
 		"on the commit":     {{turnRun}, nil},
@@ -1558,6 +1566,7 @@ func TestLanediagTreatsATurnRefusalAsBusy(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			head, base, headSHA, _ := leasedDiagRepo(t)
 			out := t.TempDir()
 			record := diagRecord(t, out, headSHA, append(timedOut(diagPkg, "1"), testGateFailed)...)
 			var calls []string
@@ -1598,7 +1607,7 @@ func TestLanediagPassesItsTicketAndYields(t *testing.T) {
 		}
 	}
 
-	head, base, headSHA, _ := diagRepo(t)
+	_, _, headSHA, _ := leasedDiagRepo(t) // the case table's; each subtest leases its own
 	own, other := headSHA[:7]+"-win", "1234567-win"
 	output := append(timedOut(diagPkg, "1"), testGateFailed)
 	setState := func(t *testing.T, f *laneQueueFixture, s laneQueueState) string {
@@ -1614,17 +1623,18 @@ func TestLanediagPassesItsTicketAndYields(t *testing.T) {
 	for _, c := range []struct {
 		name     string
 		runs     []diagResult
-		head     string // "" for the record's worktree
+		atBase   bool // --head is the merge base's worktree, not the record's
 		next     string
 		wantCode int
 	}{
-		{"its diagnosis ends in success", []diagResult{passed}, "", own, 0},
-		{"its diagnosis ends in an error before its first run", nil, base, own, 2},
-		{"its diagnosis ends in a refused run", []diagResult{waitOver}, "", own, 0},
-		{"another ticket owns the turn", []diagResult{turnRun}, "", other, 0},
+		{"its diagnosis ends in success", []diagResult{passed}, false, own, 0},
+		{"its diagnosis ends in an error before its first run", nil, true, own, 2},
+		{"its diagnosis ends in a refused run", []diagResult{waitOver}, false, own, 0},
+		{"another ticket owns the turn", []diagResult{turnRun}, false, other, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
+			head, base, _, _ := leasedDiagRepo(t)
 			f := newLaneQueueFixture(t, 0)
 			before := setState(t, f, laneQueueState{kind: "released", gen: 3, stamp: time.Now(), next: c.next})
 			out := t.TempDir()
@@ -1632,8 +1642,8 @@ func TestLanediagPassesItsTicketAndYields(t *testing.T) {
 			d := fakeDiag(head, c.runs, nil, &calls)
 			d.lock = f.lock
 			h := head
-			if c.head != "" {
-				h = c.head
+			if c.atBase {
+				h = base
 			}
 			if code, msg := diagAttempt(d, diagRecord(t, out, headSHA, output...), h, base, out); code != c.wantCode {
 				t.Fatalf("exit %d, want %d: %s", code, c.wantCode, msg)
@@ -1653,6 +1663,7 @@ func TestLanediagPassesItsTicketAndYields(t *testing.T) {
 	}
 	t.Run("the queue lock is busy at its yield", func(t *testing.T) {
 		t.Parallel()
+		head, base, _, _ := leasedDiagRepo(t)
 		f := newLaneQueueFixture(t, 0)
 		before := setState(t, f, laneQueueState{kind: "released", gen: 3, stamp: time.Now(), next: own})
 		hold := f.holdQueue()

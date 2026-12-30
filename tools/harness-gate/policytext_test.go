@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -102,7 +103,13 @@ func TestPolicyTextGolden(t *testing.T) {
 	})
 	got := strings.Join(outputs, "")
 	golden := filepath.Join("testdata", "policytext", "expected.golden")
+	// A tree has no output when -run left it out or its subtest ended early; the
+	// golden is of all four, so it is then neither rewritten nor compared whole.
+	partial := slices.Contains(outputs, "")
 	if *updateGolden {
+		if partial {
+			t.Fatal("-update needs the output of every tree: run the whole test")
+		}
 		if os.Getenv("CI") != "" {
 			t.Fatal("-update is refused under CI: regenerate the golden locally and review the diff")
 		}
@@ -114,7 +121,16 @@ func TestPolicyTextGolden(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read golden (run with -update locally to create it): %v", err)
 	}
-	if norm := strings.ReplaceAll(string(want), "\r\n", "\n"); norm != got {
+	norm := strings.ReplaceAll(string(want), "\r\n", "\n")
+	if partial {
+		for i, out := range outputs {
+			if !strings.Contains(norm, out) {
+				t.Errorf("policy-text output of %s is not in %s\n--- got\n%s--- want\n%s", trees[i].name, golden, out, norm)
+			}
+		}
+		return
+	}
+	if norm != got {
 		t.Errorf("policy-text output differs from %s\n--- got\n%s--- want\n%s", golden, got, norm)
 	}
 }
@@ -516,15 +532,16 @@ func TestSandbox7RecordReadsShardReports(t *testing.T) {
 		for _, c := range refusals {
 			t.Run(c.name, func(t *testing.T) {
 				t.Parallel()
+				root := closureTree(t, root) // git status can rewrite the index, so each case has a repository of its own
 				if id, stderr := sandbox7RecordRun(t, root, 2, c.args...); id != "" || !strings.Contains(stderr, c.want) {
 					t.Errorf("run %q, stderr %q, want %q", id, stderr, c.want)
+				}
+				if entries, _ := os.ReadDir(filepath.Join(root, filepath.FromSlash(PolicyRunsDir))); len(entries) != 0 {
+					t.Errorf("a refused input wrote %d records", len(entries))
 				}
 			})
 		}
 	})
-	if entries, _ := os.ReadDir(filepath.Join(root, filepath.FromSlash(PolicyRunsDir))); len(entries) != 0 {
-		t.Fatalf("a refused input wrote %d records", len(entries))
-	}
 
 	id, _ := sandbox7RecordRun(t, root, 0, append(shards, "--report", darwinR, "--go-test-log", passLog, "--go-test-log", filepath.Join(root, filepath.FromSlash(shardLog)))...)
 	rec, err := os.ReadFile(runRecordPath(root, id))
