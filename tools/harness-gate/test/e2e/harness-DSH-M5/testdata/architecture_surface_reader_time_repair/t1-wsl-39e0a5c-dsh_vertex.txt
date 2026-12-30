@@ -1,0 +1,12 @@
+run: t1
+reader: 39e0a5ca94c739aa6132c86ac1ad049ded785a2d
+tree: c7ed00bc38894cdbe22d4bc94750c3c963cf611d
+host: wsl
+tag: dsh_vertex
+command: GOWORK=off GOPROXY=off /home/dsh/p268/39e0a5c/tools/harness-gate/p268read/p268read /home/dsh/p268/c7ed00b/src/harness dsh_vertex /mnt/e/work/lanes/p268-149a1cc/out/t1-wsl-39e0a5c-c7ed00b-dsh_vertex.json
+started: 2026-12-29T21:01:17.034Z
+output: /mnt/e/work/lanes/p268-149a1cc/out/t1-wsl-39e0a5c-c7ed00b-dsh_vertex.json, 9428282 bytes, SHA-256 98D8D71A0532628BF947833DD6928DD24A070B5D105B3CA1442F037F6C7A7F34
+ended: 2026-12-29T21:05:45.690Z
+exit: 0
+peak-memory: 5916213248 bytes (resident set of the largest process of the run)
+sha256: 608de03a24296331e70bfd857d16db0802f1369eb1f2b8d2c2467ba3065048e7

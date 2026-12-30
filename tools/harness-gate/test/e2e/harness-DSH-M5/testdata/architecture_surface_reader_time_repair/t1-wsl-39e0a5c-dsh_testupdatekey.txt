@@ -1,0 +1,12 @@
+run: t1
+reader: 39e0a5ca94c739aa6132c86ac1ad049ded785a2d
+tree: c7ed00bc38894cdbe22d4bc94750c3c963cf611d
+host: wsl
+tag: dsh_testupdatekey
+command: GOWORK=off GOPROXY=off /home/dsh/p268/39e0a5c/tools/harness-gate/p268read/p268read /home/dsh/p268/c7ed00b/src/harness dsh_testupdatekey /mnt/e/work/lanes/p268-149a1cc/out/t1-wsl-39e0a5c-c7ed00b-dsh_testupdatekey.json
+started: 2026-12-29T21:10:12.200Z
+output: /mnt/e/work/lanes/p268-149a1cc/out/t1-wsl-39e0a5c-c7ed00b-dsh_testupdatekey.json, 9348000 bytes, SHA-256 486F5B2A020E5FE7A9A030448197B03C70316C1B063C4E9E4376F15BCEEB834D
+ended: 2026-12-29T21:13:22.507Z
+exit: 0
+peak-memory: 5742370816 bytes (resident set of the largest process of the run)
+sha256: 186308feaff71d542b3a551bba884af21c76c59c7a3bf9b404a9f0ee48a7f48f
