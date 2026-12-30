@@ -1,6 +1,7 @@
 package secret
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -121,7 +122,7 @@ type Store struct {
 
 	mu       sync.Mutex
 	named    []Ref
-	released []string
+	released Snapshot
 	leases   map[Ref][]*Lease
 	watchers map[*func(Ref, string)]struct{}
 	// suppliers and seen are WatchRefs' references and Refresh's last look.
@@ -171,7 +172,7 @@ func (s *Store) Resolve(ctx context.Context, r Ref) (Value, string, error) {
 		if v.IsZero() {
 			return Value{}, "", herr.Newf(ReasonEmpty, "%s: the %s source holds an empty value", r, src.Origin())
 		}
-		s.release(v.Reveal())
+		s.release(r, v)
 		return v, src.Origin(), nil
 	}
 	return Value{}, "", herr.Newf(ReasonNotConfigured,
@@ -193,39 +194,171 @@ func (s *Store) Use(ctx context.Context, r Ref, fn func(Value) error) error {
 	return nil
 }
 
-// release remembers v, in every form a text may carry it, to mask.
-func (s *Store) release(v string) {
+// release remembers that r released v, to mask it. The snapshots taken before
+// keep what they had: a new list replaces the old one.
+func (s *Store) release(r Ref, v Value) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, form := range forms(v) {
-		if !slices.Contains(s.released, form) {
-			s.released = append(s.released, form)
+	s.released = s.released.with(Released{Ref: r, Value: v})
+}
+
+// Released is one value and the reference that released it.
+type Released struct {
+	Ref   Ref
+	Value Value
+}
+
+// Snapshot is a list of released values with their references, fixed when it
+// was taken. It lives in memory only and must not be logged; the zero Snapshot
+// is empty. Printed, it is an address at most.
+type Snapshot struct{ list *[]needle }
+
+// needle is one released value with the forms a text may carry it in.
+type needle struct {
+	Released
+	forms []form
+}
+
+// NewSnapshot is the snapshot of pairs. An empty value is dropped, and so is a
+// pair that is there already.
+func NewSnapshot(pairs ...Released) Snapshot {
+	var n Snapshot
+	for _, p := range pairs {
+		n = n.with(p)
+	}
+	return n
+}
+
+func (n Snapshot) needles() []needle {
+	if n.list == nil {
+		return nil
+	}
+	return *n.list
+}
+
+// with is n and p; n itself does not change.
+func (n Snapshot) with(p Released) Snapshot {
+	old := n.needles()
+	if p.Value.IsZero() || slices.ContainsFunc(old, func(x needle) bool { return x.Released == p }) {
+		return n
+	}
+	list := append(slices.Clip(old), needle{Released: p, forms: forms(p.Value.Reveal())})
+	return Snapshot{list: &list}
+}
+
+// Released is the snapshot's values, each with the reference that released it,
+// in the order of their release.
+func (n Snapshot) Released() []Released {
+	var out []Released
+	for _, x := range n.needles() {
+		out = append(out, x.Released)
+	}
+	return out
+}
+
+// Snapshot is every value this store has released so far. A nil store has
+// released nothing.
+func (s *Store) Snapshot() Snapshot {
+	if s == nil {
+		return Snapshot{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.released
+}
+
+// Occurrence is one place where a text holds a released value. It carries no
+// part of the value.
+type Occurrence struct {
+	Ref Ref
+	// Offset and Length are in bytes.
+	Offset, Length int
+	// Spelling names the form that stands there: "value", "go", "json-html" or
+	// "json" (forms).
+	Spelling string
+}
+
+// Occurrences is every place where text holds a value of n, in any of its
+// forms and at every byte offset, sorted by offset: also a value inside another
+// one, one that overlaps another or itself, and one entry for each reference
+// when several released the same value.
+func (n Snapshot) Occurrences(text string) []Occurrence {
+	var out []Occurrence
+	for _, x := range n.needles() {
+		for _, f := range x.forms {
+			for from := 0; ; {
+				i := strings.Index(text[from:], f.text)
+				if i < 0 {
+					break
+				}
+				out = append(out, Occurrence{Ref: x.Ref, Offset: from + i, Length: len(f.text), Spelling: f.spelling})
+				from += i + 1
+			}
 		}
 	}
-	// Longest first, so a value that contains another is masked whole.
-	slices.SortStableFunc(s.released, func(a, b string) int { return len(b) - len(a) })
+	slices.SortFunc(out, func(a, b Occurrence) int {
+		return cmp.Or(a.Offset-b.Offset, strings.Compare(a.Ref.path, b.Ref.path), a.Length-b.Length, strings.Compare(a.Spelling, b.Spelling))
+	})
+	return out
 }
+
+// MaskString writes Redacted once over each run of text that the occurrences
+// of n's values cover together: those that share a byte are one run, those that
+// only touch are two. It searches text once and never its own output, so the
+// result does not depend on the order of release or on a value that is not in
+// text.
+func (n Snapshot) MaskString(text string) string {
+	var b strings.Builder
+	written, start, end := 0, 0, 0
+	flush := func() {
+		if end > start {
+			b.WriteString(text[written:start])
+			b.WriteString(Redacted)
+			written = end
+		}
+	}
+	for _, o := range n.Occurrences(text) {
+		if o.Offset >= end {
+			flush()
+			start = o.Offset
+		}
+		end = max(end, o.Offset+o.Length)
+	}
+	flush()
+	if written == 0 {
+		return text
+	}
+	b.WriteString(text[written:])
+	return b.String()
+}
+
+// form is one spelling of a value.
+type form struct{ spelling, text string }
 
 // forms are the spellings of v a text can hold: v itself, the inside of its Go
 // quoted form, and the inside of its JSON string form with and without HTML
 // escaping (a tool result renders a value as JSON, which escapes "<", ">" and
 // "&" by default).
-func forms(v string) []string {
-	out := []string{v}
-	add := func(quoted string) {
+func forms(v string) []form {
+	out := []form{{"value", v}}
+	add := func(spelling, quoted string) {
 		if len(quoted) >= 2 {
-			if inner := quoted[1 : len(quoted)-1]; inner != "" && !slices.Contains(out, inner) {
-				out = append(out, inner)
+			if inner := quoted[1 : len(quoted)-1]; inner != "" && !slices.ContainsFunc(out, func(f form) bool { return f.text == inner }) {
+				out = append(out, form{spelling, inner})
 			}
 		}
 	}
-	add(strconv.Quote(v))
+	add("go", strconv.Quote(v))
 	for _, html := range []bool{true, false} {
+		spelling := "json"
+		if html {
+			spelling = "json-html"
+		}
 		var b strings.Builder
 		enc := json.NewEncoder(&b)
 		enc.SetEscapeHTML(html)
 		if enc.Encode(v) == nil {
-			add(strings.TrimSuffix(b.String(), "\n"))
+			add(spelling, strings.TrimSuffix(b.String(), "\n"))
 		}
 	}
 	return out
@@ -235,18 +368,9 @@ func forms(v string) []string {
 // with Redacted.
 func (s *Store) Mask(p []byte) []byte { return []byte(s.MaskString(string(p))) }
 
-// MaskString is Mask for a string. A nil store has released nothing.
-func (s *Store) MaskString(text string) string {
-	if s == nil {
-		return text
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, v := range s.released {
-		text = strings.ReplaceAll(text, v, Redacted)
-	}
-	return text
-}
+// MaskString is Mask for a string: Snapshot.MaskString over what this store has
+// released at this moment. A nil store has released nothing.
+func (s *Store) MaskString(text string) string { return s.Snapshot().MaskString(text) }
 
 // IsSecretName reports whether an environment variable holds a secret: the
 // variable of a reference configuration named (secret://github/pat is GITHUB_PAT),

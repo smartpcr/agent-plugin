@@ -13,6 +13,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/otlplog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/identity"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
@@ -36,14 +37,15 @@ var noteType = event.MustDefine(event.Default(), event.Spec[note]{Name: "uploadt
 // fakeSecret has a well-known credential shape the baseline masks.
 const fakeSecret = "sk-uploadtestABCDEFGHIJKLMNOP"
 
-// maskSet is a secret store holding its values: each is masked.
+// maskSet is a secret store that has released its values: each is masked.
 type maskSet []string
 
-func (m maskSet) MaskString(s string) string {
+func (m maskSet) Snapshot() secret.Snapshot {
+	var list []secret.Released
 	for _, v := range m {
-		s = strings.ReplaceAll(s, v, Mask)
+		list = append(list, secret.Released{Ref: secret.MustParse("secret://uploadtest/mask-set"), Value: secret.NewValue(v)})
 	}
-	return s
+	return secret.NewSnapshot(list...)
 }
 
 // rig is one temp home: a modernc store, a live session, the sharing gate on

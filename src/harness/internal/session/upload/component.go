@@ -181,15 +181,14 @@ func ResumeAll(ctx context.Context, s *Service, st store.Store) (int, error) {
 	}
 }
 
-// secretMasker masks what the tree's secret store holds, read on each call; with
-// no store mounted it masks nothing (the baseline's patterns still apply).
+// secretMasker gives what the tree's secret store has released. It looks the
+// store up once for each snapshot and never for a record; with no store mounted
+// the snapshot is empty (the baseline's patterns still apply).
 type secretMasker struct{ ctx *cordis.Context }
 
-func (m secretMasker) MaskString(text string) string {
-	if st, ok := secret.Key.Lookup(m.ctx); ok && st != nil {
-		return st.MaskString(text)
-	}
-	return text
+func (m secretMasker) Snapshot() secret.Snapshot {
+	st, _ := secret.Key.Lookup(m.ctx)
+	return st.Snapshot()
 }
 
 // logHandler writes the uploader's diagnostics to the fiber's logger.

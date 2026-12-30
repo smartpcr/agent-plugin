@@ -78,7 +78,7 @@ func TestProductInABrowser(t *testing.T) {
 		}
 	}
 	hub, _ := stream.Key.Lookup(root)
-	sf, err := root.Apply("shell.source", func(ctx *cordis.Context) error { return hub.Register(ctx, shell.Source(sh)) })
+	sf, err := root.Apply("shell.source", func(ctx *cordis.Context) error { return hub.Register(ctx, shell.Source(sh, nil)) })
 	if err != nil || sf.Wait() != nil {
 		t.Fatal(err, sf.Wait())
 	}
