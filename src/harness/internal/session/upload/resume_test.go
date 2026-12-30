@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/identity"
@@ -54,6 +55,7 @@ type host struct {
 	r        *rig
 	st       *secret.Store
 	asked    []string
+	atLookup func()          // run after each lookup in the source, when set
 	atRecord func(event.Seq) // run by the redactor, when set
 	atEnsure func()          // run by Identity.Ensure, when set
 	ensured  int
@@ -68,6 +70,9 @@ type listing struct {
 
 func (l listing) Lookup(ctx context.Context, r secret.Ref) (secret.Value, bool, error) {
 	l.h.asked = append(l.h.asked, r.String())
+	if l.h.atLookup != nil {
+		defer l.h.atLookup()
+	}
 	return l.Source.Lookup(ctx, r)
 }
 
@@ -158,11 +163,24 @@ func (h *host) stopped(p Preview) {
 	if _, err := h.svc.Authorise(bg, p); err != nil {
 		h.t.Fatal(err)
 	}
-	<-at
+	select {
+	case <-at:
+	case <-h.svc.idle(p.Session):
+		h.notDelivered(p, "the upload stopped")
+	case <-time.After(10 * time.Second):
+		h.notDelivered(p, "no window was recorded in 10 s")
+	}
 	h.svc.Close()
 	if n := len(received(h.t, h.r.sink)); n != 4 {
 		h.t.Fatalf("%d records received in the first window, want 4", n)
 	}
+}
+
+// notDelivered fails the test for an upload that recorded no first window.
+func (h *host) notDelivered(p Preview, why string) {
+	h.t.Helper()
+	st, err := h.svc.Status(bg, p.Session)
+	h.t.Fatalf("%s before its first window was recorded: state %+v (%v), %d requests; host log:\n%s", why, st, err, h.r.sink.Count(), h.log.String())
 }
 
 // wrote leaves the log of another host that confirmed p and sent the first
@@ -655,6 +673,44 @@ func TestAStoreThatChangesDuringAPassNeverUnmasks(t *testing.T) {
 			r.hides(t, values, hosts...)
 		})
 	}
+}
+
+// A store that takes the place of the one the references were resolved in,
+// after the last of them and before the pass, ends the upload also when it has
+// released the same values: the digest and the occurrences are then equal, and
+// only the identity of the store tells the two apart.
+func TestAStoreReplacedBeforeThePassEndsTheUpload(t *testing.T) {
+	r := newRig(t)
+	r.texts(t, map[int]string{1: "first-value", 5: "other-value"})
+	values := map[string]string{refA: "first-value", refB: "other-value"}
+	r.secrets(t, values)
+	first := r.host(t, withStore)
+	first.use(refA, refB)
+	p := first.preview()
+	first.stopped(p)
+
+	second := r.host(t, withStore)
+	twin := secret.NewStore(secret.FileSource(r.home.Secrets()))
+	for _, ref := range []string{refA, refB} {
+		if _, _, err := twin.Resolve(bg, secret.MustParse(ref)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replaced := 0
+	second.atLookup = func() {
+		if len(second.asked) == 2 {
+			second.mount(twin)
+			replaced++
+		}
+	}
+	st := second.resume()
+	if st.Reason != NeedsReconfirmation || replaced != 1 || !slices.Equal(second.asked, []string{refA, refB}) {
+		t.Errorf("state %+v after %d replacements and the lookups %v, want %s after one and each reference once", st, replaced, second.asked, NeedsReconfirmation)
+	}
+	if !strings.Contains(second.log.String(), "the secret store was replaced") {
+		t.Errorf("the host log does not name the replaced store:\n%s", second.log.String())
+	}
+	r.hides(t, values, first, second)
 }
 
 // The sixth scenario of Stage 23.1: a missing store ends an upload only when a

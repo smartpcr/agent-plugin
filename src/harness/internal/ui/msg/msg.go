@@ -907,14 +907,20 @@ const (
 // The settings page (Stage 8.7, C155): its title and section list, the General
 // section's rows, and the live settings cards with their states.
 const (
-	SettingsTitle        Key = "settings.title"
-	SettingsSections     Key = "settings.sections"
-	SettingsGeneral      Key = "settings.general"
-	SettingsLive         Key = "settings.live"
-	SettingsLayer        Key = "settings.general.layer"
-	SettingsLayerNone    Key = "settings.general.layer.none"
-	SettingsKeys         Key = "settings.general.keys"
-	SettingsKeysOpen     Key = "settings.general.keys.open"
+	SettingsTitle     Key = "settings.title"
+	SettingsSections  Key = "settings.sections"
+	SettingsGeneral   Key = "settings.general"
+	SettingsLive      Key = "settings.live"
+	SettingsLayer     Key = "settings.general.layer"
+	SettingsLayerNone Key = "settings.general.layer.none"
+	SettingsKeys      Key = "settings.general.keys"
+	SettingsKeysOpen  Key = "settings.general.keys.open"
+
+	// The General section's language card (P-273).
+	SettingsLanguage        Key = "settings.general.language"
+	SettingsLanguageBrowser Key = "settings.general.language.browser"
+	SettingsLanguageRefused Key = "settings.general.language.refused"
+
 	SettingsLiveNone     Key = "settings.live.none"
 	SettingsLiveOff      Key = "settings.live.off"
 	SettingsLivePending  Key = "settings.live.pending"
@@ -1502,7 +1508,7 @@ var keys = []Key{
 	ThemeMenu, ThemeScheme, ThemeLight, ThemeDark, ThemeSystem, ThemeSize, ThemeFont,
 	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply, ThemeGeneral,
 	SettingsTitle, SettingsSections, SettingsGeneral, SettingsLive, SettingsLayer, SettingsLayerNone,
-	SettingsKeys, SettingsKeysOpen, SettingsRestartTitle, SettingsRestartNone, SettingsRestartApply, SettingsRestartApplied, SettingsRestartConflict, ChatFileFit, ChatFileActual, ChatFileDownload, ChatFileCopy, ChatFileCopied, ChatFileCopyImage, ChatFileImageCopied, ChatFileLinkInstead, ChatFileCopyFailed, SettingsLiveNone, SettingsLiveOff, SettingsLivePending, SettingsLiveValue,
+	SettingsKeys, SettingsKeysOpen, SettingsLanguage, SettingsLanguageBrowser, SettingsLanguageRefused, SettingsRestartTitle, SettingsRestartNone, SettingsRestartApply, SettingsRestartApplied, SettingsRestartConflict, ChatFileFit, ChatFileActual, ChatFileDownload, ChatFileCopy, ChatFileCopied, ChatFileCopyImage, ChatFileImageCopied, ChatFileLinkInstead, ChatFileCopyFailed, SettingsLiveNone, SettingsLiveOff, SettingsLivePending, SettingsLiveValue,
 	SettingsLiveFrom, SettingsLiveSave, SettingsLiveComputed, SettingsLiveSecret,
 	SettingsLiveReset, SettingsLiveConflict, SettingsLiveTrue, SettingsLiveFalse, SettingsLiveSharing,
 	SettingsSharing, SettingsSharingNone, SettingsSharingOff, SettingsSharingOffHelp, SettingsSharingLocked,

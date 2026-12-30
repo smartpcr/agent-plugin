@@ -1,4 +1,4 @@
-# zh: 47 namespaces, 1100 keys
+# zh: 47 namespaces, 1103 keys
 
 [attention] 3
 attention.approval
@@ -500,7 +500,7 @@ sessionpanel.world.ssh
 sessions.title.home
 sessions.title.session
 
-[settings] 218
+[settings] 221
 settings.connections
 settings.connections.account
 settings.connections.account.done
@@ -567,6 +567,9 @@ settings.field.x.speech.config.language.help
 settings.general
 settings.general.keys
 settings.general.keys.open
+settings.general.language
+settings.general.language.browser
+settings.general.language.refused
 settings.general.layer
 settings.general.layer.none
 settings.live
