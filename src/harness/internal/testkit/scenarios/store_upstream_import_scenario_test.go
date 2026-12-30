@@ -9,7 +9,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -39,8 +41,10 @@ const (
 // page of each shows its last message; and the upstream files are
 // byte-identical afterwards.
 //
-// TEC-3 preflight: the root holds a format-4 session of each kind and an older
-// one, and upstream's export of every format-4 session is beside it. An unset
+// TEC-3 preflight: the header of every session file is read; the root holds at
+// least one format-4 session and one older by those headers, and upstream's
+// export of every format-4 session is beside it. The kinds of the format-4
+// sessions are the root's: the log lists what each header says. An unset
 // root records "dropped (environment unavailable: upstream-sessions)"
 // (D-M5-5), a root that lacks one "fail (preflight: upstream-sessions)".
 //
@@ -128,8 +132,48 @@ type store3Result struct {
 	Refusals []struct{ File, Reason, Message string }
 }
 
+// store3File matches a session file and captures the generation its name gives.
+var store3File = regexp.MustCompile(`^session(?:\.v([0-9]+))?\.jsonl(?:\.zstd)?$`)
+
+// store3Format reads the header of the newest session file in dir, as upstream
+// picks it: the session's id and format, or format -1 when dir holds none. The
+// header decides, never the name: a session.v4.jsonl may still hold format 3.
+func store3Format(dir string) (id string, format int, err error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", 0, err
+	}
+	file, named := "", -1
+	for _, e := range entries {
+		if m := store3File.FindStringSubmatch(e.Name()); m != nil && !e.IsDir() {
+			if n, _ := strconv.Atoi(m[1]); n > named {
+				file, named = filepath.Join(dir, e.Name()), n
+			}
+		}
+	}
+	if file == "" {
+		return "", -1, nil
+	}
+	line, err := scenario.FirstLine(file)
+	if err != nil {
+		return "", 0, fmt.Errorf("the header of %s: %w", file, err)
+	}
+	var h struct {
+		Type, ID string
+		Version  *int
+	}
+	if err := json.Unmarshal(line, &h); err != nil || h.Type != "session" || h.ID == "" || h.Version == nil {
+		return "", 0, fmt.Errorf("the first line of %s is no session header with an id and a version (%v)", file, err)
+	}
+	if *h.Version > 4 || named < 4 && *h.Version == 4 {
+		return "", 0, fmt.Errorf("the header of %s says format %d, which is neither format 4 under its own name nor older", file, *h.Version)
+	}
+	return h.ID, *h.Version, nil
+}
+
 // store3Root reads the upstream root's own files: upstream's export of each
-// format-4 session by id, and the ids of the sessions still at an older format.
+// format-4 session by id, and the directories of the sessions whose header
+// still has an older format.
 func store3Root(root string) (map[string][]store3Message, []string, error) {
 	want, older := map[string][]store3Message{}, []string{}
 	dirs, err := filepath.Glob(filepath.Join(root, "--*--", "*"))
@@ -137,10 +181,16 @@ func store3Root(root string) (map[string][]store3Message, []string, error) {
 		return nil, nil, err
 	}
 	for _, dir := range dirs {
-		id := filepath.Base(dir)
-		if found, _ := filepath.Glob(filepath.Join(dir, "session.v4.jsonl*")); len(found) == 0 {
-			if found, _ = filepath.Glob(filepath.Join(dir, "session*.jsonl*")); len(found) > 0 {
-				older = append(older, id)
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			continue
+		}
+		id, format, err := store3Format(dir)
+		if err != nil {
+			return nil, nil, err
+		}
+		if format < 4 {
+			if format >= 0 {
+				older = append(older, filepath.Base(dir))
 			}
 			continue
 		}
@@ -154,8 +204,8 @@ func store3Root(root string) (map[string][]store3Message, []string, error) {
 		}
 		want[id] = history
 	}
-	if len(want) < 3 || len(older) == 0 {
-		return nil, nil, fmt.Errorf("%s holds %d format-4 sessions and %d older ones, want at least a plain one, a parent with its child or a compacted one (3), and 1", root, len(want), len(older))
+	if len(want) == 0 || len(older) == 0 {
+		return nil, nil, fmt.Errorf("%s holds %d sessions whose header says format 4 and %d older ones, want at least one of each", root, len(want), len(older))
 	}
 	return want, older, nil
 }

@@ -4,6 +4,7 @@ package scenarios
 
 import (
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,7 +48,8 @@ const (
 // composer.
 //
 // TEC-3 preflight: chromium here; the second machine's browser is on another
-// machine and answers; both releases' manifests and archives verify. An input the
+// machine, answers, and loads the host's sign-in page before anyone signs in; both
+// releases' manifests and archives verify. An input the
 // run lacks records "dropped (environment unavailable: <service>)" (D-M5-5) and a
 // failing check "fail (preflight: <service>)"; neither skips.
 //
@@ -104,6 +106,7 @@ func TestASecondDeviceFollowsTheSessionAndAReplacedHostOffersAReload(t *testing.
 		if !strings.HasPrefix(link, "https://") {
 			t.Fatalf("(1) the host's link is %s, want one over TLS", originOf(link))
 		}
+		m5Preflight(t, svcSecondMachine, webapp3LoadsSignIn(second, originOf(link)))
 		origin := first.signIn(t, link)
 		sid := first.newSessionOn(t, origin, s.Workspace, route, model)
 		var before int
@@ -241,4 +244,18 @@ func TestASecondDeviceFollowsTheSessionAndAReplacedHostOffersAReload(t *testing.
 		}
 		second.awaitTrue(t, time.Minute, "(4) the draft still in the second machine's composer", drafted)
 	})
+}
+
+// webapp3LoadsSignIn is nil when c, signed in nowhere, loads the page that asks
+// for the sign-in from the host at origin: its reason is on the page in every
+// language, and a refused certificate or address shows another page or none.
+func webapp3LoadsSignIn(c *chromium, origin string) error {
+	status, page, err := c.loaded(origin + "/")
+	if err != nil {
+		return fmt.Errorf("loading %s/ there: %w", origin, err)
+	}
+	if status != http.StatusUnauthorized || !strings.Contains(page, "auth/unauthorized") {
+		return fmt.Errorf("%s/ answers %d there, without the request to sign in", origin, status)
+	}
+	return nil
 }

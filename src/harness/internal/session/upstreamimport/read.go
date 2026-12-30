@@ -160,6 +160,18 @@ func (l *lineReader) next() ([]byte, error) {
 	}
 }
 
+// FirstLine is the first line of the session file at path without its newline,
+// uninterpreted: its header. A file with no whole line is io.EOF.
+func FirstLine(path string) ([]byte, error) {
+	l, err := openLines(path)
+	if err != nil {
+		return nil, err
+	}
+	defer l.close()
+	line, err := l.next()
+	return bytes.TrimRight(line, "\r\n"), err
+}
+
 // header is upstream's physical header line.
 type header struct {
 	Type            string `json:"type"`

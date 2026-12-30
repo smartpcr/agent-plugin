@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -172,6 +174,27 @@ func TestZstdFramesTranslateAsThePlainFile(t *testing.T) {
 	writeFile(t, z, string(frames(t, text)))
 	if !bytes.Equal(exported(t, root, z), exported(t, root, plain)) {
 		t.Fatal("the multi-frame Zstandard file translates differently from the plain one")
+	}
+}
+
+func TestFirstLineReadsPlainAndCompressedFiles(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "session.v4.jsonl")
+	if _, err := FirstLine(missing); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a missing file: %v", err)
+	}
+	for name, c := range map[string]struct {
+		file, want string
+		err        error
+	}{
+		"plain":      {"{\"version\":3}\r\nrest\n", `{"version":3}`, nil},
+		"compressed": {string(frames(t, []byte("{\"version\":4}\nrest\n"))), `{"version":4}`, nil},
+		"torn":       {`{"version":4}`, "", io.EOF},
+	} {
+		p := filepath.Join(t.TempDir(), "session.v4.jsonl")
+		writeFile(t, p, c.file)
+		if got, err := FirstLine(p); string(got) != c.want || !errors.Is(err, c.err) {
+			t.Errorf("%s: %q, %v; want %q, %v", name, got, err, c.want, c.err)
+		}
 	}
 }
 

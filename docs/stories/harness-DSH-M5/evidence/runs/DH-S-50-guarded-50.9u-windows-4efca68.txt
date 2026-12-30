@@ -1,0 +1,81 @@
+harness-gate evidence record
+commit: 4efca68d26f0f4e20bb5b618dd7627efece12483
+tree: clean (git status --porcelain --untracked-files=all is empty)
+command: harness-gate guarded --root . --batch 50.9u --lane windows --evidence docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-windows-4efca68.txt
+goos/goarch: windows/amd64
+go version: go version go1.27.5 windows/amd64
+go floor: go1.27.5 (src/harness/go.mod); children run with GOTOOLCHAIN=go1.27.5
+goroot: C:\hostedtoolcache\windows\go\1.27.5\x64
+cc: gcc
+cc --version: gcc (x86_64-posix-seh-rev1, Built by MinGW-Builds project) 15.2.0
+host os: Microsoft Windows [Version 10.0.26100.34034]
+children: CI=1
+started: 2026-12-30T17:53:43Z
+--- output ---
+harness-gate: toolchain go1.27.5 (the go floor of src/harness/go.mod; children run with GOTOOLCHAIN=go1.27.5, GOROOT=C:\hostedtoolcache\windows\go\1.27.5\x64)
+harness-gate: gate 1/6 entry -- harness-gate entry: the prior story is closed (M2-DEC-1)
+entry: not counted: DH-S-50: a guarded record marked counted is refused while DH-S-48 has no closed ClosureRecord (D-M5-1)
+entry: harness:DSH-M5: DH-S-50 step 50.9 admitted as a rehearsal, which never counts (D-M5-1)
+Run kind: rehearsal
+harness-gate: PASS entry (43ms)
+harness-gate: gate 2/6 require -- harness-gate require --stage DH-S-50, the lane's selection and the index
+require: harness-gate require --stage DH-S-50: DH-E-STORE-3,DH-E-STORE-4,DH-E-VIEW-4,DH-E-ELECTRONUPDATER-2,DH-E-WEBAPP-3
+require: batch 50.9u runs DH-E-ELECTRONUPDATER-2 on the windows lane
+preflight: service:published-release: DSH_UPDATE_FEED_URL is set; DH-E-ELECTRONUPDATER-2 preflight it
+require: DH-E-ELECTRONUPDATER-2  TestTheUpdateReplacesTheProgramAndRefusesWhatItCannotTrust (src/harness/internal/testkit/scenarios/updater_swap_scenario_test.go)
+require: DSH_REQUIRE_SCENARIOS=DH-E-ELECTRONUPDATER-2
+harness-gate: PASS require (125ms)
+harness-gate: gate 3/6 inputs -- every run-time input of the planned scenarios set, programs resolved, sign-ins checked
+inputs: DH-E-ELECTRONUPDATER-2 reads 
+harness-gate: PASS inputs (1ms)
+harness-gate: gate 4/6 build -- dsh built once from this checkout (DSH_BIN)
+ok   src/harness: go build -tags testhook -o D:\t\harness-gate-guarded-3247532609\dsh.exe ./cmd/dsh
+build: DSH_BIN=D:\t\harness-gate-guarded-3247532609\dsh.exe sha256 ae966b6869b564b444e423172b58bffdf242d6ecf62aab033c104b1cfe418b00
+ok   src/harness: go build -tags testhook,e2e -o D:\t\harness-gate-guarded-3247532609\bin\dsh-scenario-driver.exe ./internal/testkit/scenariodriver/cmd/dsh-scenario-driver
+build: dsh-scenario-driver=D:\t\harness-gate-guarded-3247532609\bin\dsh-scenario-driver.exe sha256 1f58d6858984f476b4bce981e942ef429e13609a75fa26dd4b88bcff2972c210
+build: dsh-fs3-editor=D:\t\harness-gate-guarded-3247532609\bin\dsh-fs3-editor.cmd
+harness-gate: PASS build (1m3.895s)
+harness-gate: gate 5/6 preflight -- the signed-in route preflight answers a real prompt on each route a planned scenario needs
+preflight: no planned scenario needs a signed-in route preflight
+harness-gate: PASS preflight (0s)
+harness-gate: gate 6/6 scenarios -- go test -tags scenario of the plan on scratch homes; a skip or a planned test that did not pass fails
+scratch before: D:/t/harness-gate-guarded-3247532609/tmp holds 0 entries
+scenarios: src/harness: go test -tags scenario -count=1 -p 1 -v -timeout 90m -run ^(TestTheUpdateReplacesTheProgramAndRefusesWhatItCannotTrust)$ ./internal/testkit/scenarios
+=== RUN   TestTheUpdateReplacesTheProgramAndRefusesWhatItCannotTrust
+    updater_swap_scenario_test.go:81: preflight published-release: N 0.5.0, N+1 0.5.1 at http://127.0.0.1:8471
+    updater_swap_scenario_test.go:103: evidence: versions: N 0.5.0, N+1 0.5.1, windows/amd64
+    updater_swap_scenario_test.go:104: evidence: binary sha256 before update: sha256:37fb22371564e78e3f1c6b1d1e21f5d96ed55f6d5a0c71abbd0e1a2cf054d484
+    updater_swap_scenario_test.go:109: A: GET / (launch-link exchange) -> 200
+    updater_swap_scenario_test.go:110: A: GET /about -> 200
+    updater_swap_scenario_test.go:140: (2) the tampered archive refused: exit 1, dsh update: reading http://127.0.0.1:8471/tampered/stable
+        dsh update: update/digest: dsh_0.5.1_windows_amd64.zip's SHA-256 adbf4b4f043a5878ca6877b281a8853cdd6c2b47fe1d84cdc013160d3c362449 is not the manifest's 03278ec89ff4d5ebae48659e7a79169c3741fa0392c5fc695806c2fae1e3a5b2
+    updater_swap_scenario_test.go:140: (2) the foreign-key feed refused: exit 1, dsh update: reading http://127.0.0.1:8471/foreign/stable
+        dsh update: update/signature: update.json's signature does not verify under the update key
+    updater_swap_scenario_test.go:140: (3) the read-only copy refused: exit 6, dsh update: reading http://127.0.0.1:8471/stable
+        dsh update: update/not-owned: cannot write beside D:\t\harness-gate-guarded-3247532609\tmp\dsh-scenario-3538817133\readonly\dsh.exe: open D:\t\harness-gate-guarded-3247532609\tmp\dsh-scenario-3538817133\readonly\.dsh-update-probe-4078496631: Access is denied.
+    updater_swap_scenario_test.go:150: evidence: binary sha256 after update: sha256:696d480f0685dba4ce0250eaf26b7132f7ab193189a9d5018cbd4e288d716a6a
+    updater_swap_scenario_test.go:159: A: GET /about -> 200
+    scenario.go:258: scenario report D:\t\harness-gate-guarded-3247532609\report.jsonl: {"kind":"scenario","id":"DH-E-ELECTRONUPDATER-2","result":"passed","os":"windows","durationMs":9304}
+--- PASS: TestTheUpdateReplacesTheProgramAndRefusesWhatItCannotTrust (9.31s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenarios	9.416s
+scratch after: dir dsh-1038128347 0
+scratch after: file dsh-1038128347/t.sock 0
+scratch after: dir dsh-canary-2721842111 0
+scratch after: dir libreoffice-2428615698 0
+scratch after: dir service-1597048301 0
+scratch after: dir service-1597048301/cache 0
+scratch after: D:/t/harness-gate-guarded-3247532609/tmp holds 6 entries
+cleanup evidence: 3 lines the scenarios logged before removing their scratch homes
+cleanup evidence: TestTheUpdateReplacesTheProgramAndRefusesWhatItCannotTrust: versions: N 0.5.0, N+1 0.5.1, windows/amd64
+cleanup evidence: TestTheUpdateReplacesTheProgramAndRefusesWhatItCannotTrust: binary sha256 before update: sha256:37fb22371564e78e3f1c6b1d1e21f5d96ed55f6d5a0c71abbd0e1a2cf054d484
+cleanup evidence: TestTheUpdateReplacesTheProgramAndRefusesWhatItCannotTrust: binary sha256 after update: sha256:696d480f0685dba4ce0250eaf26b7132f7ab193189a9d5018cbd4e288d716a6a
+row: | DH-E-ELECTRONUPDATER-2 | 50.9 | Windows | guarded | scratch home and private test-key feed of N and N+1 | 4efca68 | passed | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-windows-4efca68.txt | N 0.5.0, N+1 0.5.1, windows/amd64 | none (keyless) | windows | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-windows-4efca68.txt |
+row: | DH-E-ELECTRONUPDATER-2 | 50.9 | macOS | guarded |  |  | not run (macos-return-stage) | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-windows-4efca68.txt |  | none | macos | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-windows-4efca68.txt |
+harness-gate: PASS scenarios (45.319s)
+harness-gate: PASSED all 6 gates
+secrets: passed: no key, session token or call token in D:\a\agent-plugin\agent-plugin\docs\stories\harness-DSH-M5\evidence\runs\DH-S-50-guarded-50.9u-windows-4efca68.txt
+--- end of output ---
+ended: 2026-12-30T17:55:33Z
+exit: 0
+sha256: 4cf651c7c8f1c2e0c1d4244401131fad800860d389ad9b962c2715e5c46769dd

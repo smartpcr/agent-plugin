@@ -36,6 +36,9 @@ const view4Preview = "#feedback-result #feedback-upload"
 //
 // Delivery is at least once (session-views.md): the batch in flight at the kill
 // was sent but not recorded, so that one record, and no other, may come twice.
+// The watermark is read from the session's own log, between the kill and the
+// restart: the resumed records start right after it, and the log then ends the
+// upload "completed" (P-273 (2)).
 //
 // TEC-3 preflight: the tls-proxy and chromium checks of the M5 sender scenarios
 // and one authenticated no-op probe of the endpoint (DSH_SCENARIO_VIEW4_PROBE).
@@ -146,6 +149,14 @@ func TestNothingIsUploadedWithoutConsentAndAnUploadSurvivesAKill(t *testing.T) {
 		if n >= len(previewed) || !slices.Equal(sent, previewed[:n]) {
 			t.Fatalf("(2) at the kill of %d the endpoint held %d of the %d previewed records, want some of them, in order; is maxBatchRecords 1?", pid, n, len(previewed))
 		}
+		log := view4Log(t, s, sid)
+		recorded, err := view4Through(previewed, log.delivered)
+		if err != nil || log.authorised != 1 || len(log.ended) != 0 {
+			t.Fatalf("(2) at the kill the log holds %+v, want one authorised upload not ended (%v)", log, err)
+		}
+		if recorded > n || recorded < n-1 {
+			t.Fatalf("(2) at the kill the recorded watermark covers %d records and the endpoint held %d, want at most the one in flight more", recorded, n)
+		}
 
 		// (3) The host resumes the upload by itself, after the watermark.
 		restart := proxy.mark(t)
@@ -160,13 +171,18 @@ func TestNothingIsUploadedWithoutConsentAndAnUploadSurvivesAKill(t *testing.T) {
 		}
 		hold(t, 30*time.Second)
 		resumed = received(restart)
-		if !slices.Equal(resumed, previewed[n:]) && !slices.Equal(resumed, previewed[n-1:]) {
-			t.Errorf("(3) %d of %d records had arrived at the kill and %d after it; want the rest in order, with at most the last one again", n, len(previewed), len(resumed))
+		if !slices.Equal(resumed, previewed[recorded:]) {
+			t.Errorf("(3) the recorded watermark covered %d of %d records and %d arrived after the restart; want exactly those past it, in order", recorded, len(previewed), len(resumed))
+		}
+		log = view4Log(t, s, sid)
+		if through, err := view4Through(previewed, log.delivered); err != nil || through != len(previewed) || log.authorised != 1 || !slices.Equal(log.ended, []string{"completed"}) {
+			t.Errorf("(3) after the restart the log holds %+v, want the one upload delivered through its last record and ended completed (%v)", log, err)
 		}
 		if strings.Contains(proxy.since(t, mark), secret) {
 			t.Error("(3) the planted value left the machine in the upload")
 		}
 		t.Logf("evidence: uploads captured after consent: %d previewed, %d before the kill, %d after the restart", len(previewed), n, len(resumed))
+		t.Logf("evidence: upload log: watermark at the kill covers %d records; after the restart delivered through %v, ended %v", recorded, log.delivered, log.ended)
 
 		// (4) The off-switch during another upload: a second page holds the switch.
 		again := preview("(4)")
@@ -186,6 +202,71 @@ func TestNothingIsUploadedWithoutConsentAndAnUploadSurvivesAKill(t *testing.T) {
 		human5NothingArrives(t, proxy, off, endpoint, "(4) after the off-switch:")
 		sideAwait(t, page, "(4) the session shows the upload cancelled", `document.querySelector('#feedback-result[data-state="cancelled"][data-sent="false"]')`)
 	})
+}
+
+// view4Uploads is what a session's log says of its uploads: how many were
+// authorised, each recorded watermark and each end reason, in log order.
+type view4Uploads struct {
+	authorised int
+	delivered  []int64
+	ended      []string
+}
+
+// view4Log reads session sid's upload events from the home's store, through
+// `dsh session export`.
+func view4Log(t *testing.T, s *scenario.S, sid string) view4Uploads {
+	t.Helper()
+	r := dshIn(t, s, time.Minute, nil, "session", "export", sid)
+	if r.code != 0 {
+		t.Fatalf("exporting %s exited %d: %s", sid, r.code, r.stderr)
+	}
+	var u view4Uploads
+	for _, l := range exportLines(t, r.stdout) {
+		kind, _ := l["type"].(string)
+		if !strings.HasPrefix(kind, "session-upload/") {
+			continue
+		}
+		var d struct {
+			Through int64
+			Reason  string
+		}
+		raw, _ := l["data"].(string)
+		if err := json.Unmarshal([]byte(raw), &d); err != nil {
+			t.Fatalf("the payload of %s at seq %v: %v", kind, l["seq"], err)
+		}
+		switch kind {
+		case "session-upload/authorised":
+			u.authorised++
+		case "session-upload/delivered":
+			u.delivered = append(u.delivered, d.Through)
+		case "session-upload/ended":
+			u.ended = append(u.ended, d.Reason)
+		}
+	}
+	return u
+}
+
+// view4Through is how many of records the last watermark of delivered covers: 0
+// when none was recorded. A watermark that falls back, or that is no record's
+// seq, is an error.
+func view4Through(records []string, delivered []int64) (int, error) {
+	if len(delivered) == 0 {
+		return 0, nil
+	}
+	if !slices.IsSorted(delivered) {
+		return 0, fmt.Errorf("the watermark falls back: %v", delivered)
+	}
+	last := delivered[len(delivered)-1]
+	for i, line := range records {
+		var r struct{ Seq int64 }
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			return 0, err
+		}
+		if r.Seq == last {
+			return i + 1, nil
+		}
+	}
+	return 0, fmt.Errorf("the watermark %d is the seq of none of the %d records", last, len(records))
 }
 
 // view4EndsAtFeedback checks that a preview's records rise by seq and end at the

@@ -1126,8 +1126,9 @@ func (g *guardedRun) compareACLs(ctx context.Context, w io.Writer, before map[st
 // evidence line in ev lists (versions) and its account class; one that did not
 // run used neither, so its Versions cell is empty and its class none. A failure reads
 // "fail", the word of the M5 outcome vocabulary (evidence/README.md). The last cells
-// say where it came from: the lane, the run kind and this record. A dropped row's
-// Artifacts cell links the preflight lines of this record (D-M5-5).
+// say where it came from: the lane, the run kind and this record. The Artifacts cell
+// of a dropped row and of one whose preflight failed links the preflight lines of
+// this record (D-M5-5, evidence/README.md).
 func (g *guardedRun) rows(w io.Writer, got map[string]string, ev []string) {
 	sha7 := g.commit
 	if len(sha7) > 7 {
@@ -1145,7 +1146,7 @@ func (g *guardedRun) rows(w io.Writer, got map[string]string, ev []string) {
 		}
 		if g.story == closure.M5Story {
 			programs, account, artifacts := "", "none", g.record
-			if strings.HasPrefix(result, "dropped") {
+			if endedInPreflight(result) {
 				artifacts = preflightLink(g.record)
 			}
 			if result == "passed" || result == "failed" {
@@ -1255,7 +1256,8 @@ func planIDs(p acceptance.Plan) []string {
 // and returns each ID's result, the first one that is not passed when it wrote
 // several. A row whose reason begins notRunPrefix -- a scenario of legs whose
 // failed leg names itself and the legs after it -- reads as that reason, so the
-// record names the legs not run instead of "failed".
+// record names the legs not run instead of "failed". A reason that starts with a
+// preflight outcome reads as that outcome (preflightOutcome).
 func reportResults(path string) map[string]string {
 	got := map[string]string{}
 	f, err := os.Open(path)
@@ -1272,6 +1274,8 @@ func reportResults(path string) map[string]string {
 		}
 		if row.Result != "passed" && strings.HasPrefix(row.Reason, notRunPrefix) {
 			row.Result = row.Reason
+		} else if outcome, ok := preflightOutcome(row.Reason); ok && row.Result != "passed" {
+			row.Result = outcome
 		}
 		if prev, ok := got[row.ID]; !ok || prev == "passed" {
 			got[row.ID] = row.Result

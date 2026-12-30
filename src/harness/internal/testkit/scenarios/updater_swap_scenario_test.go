@@ -17,11 +17,11 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/authsign"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
@@ -54,8 +54,9 @@ const (
 // directory.
 //
 // TEC-3 preflight: the manifests of N and N+1 are fetched and verified with the
-// test key, and both archives of this platform are downloaded and match their
-// manifest's digests. An unset feed records "dropped (environment unavailable:
+// test key, both archives of this platform are downloaded and match their
+// manifest's digests, and on Windows both programs are validly signed by one
+// publisher, all before anything of them runs. An unset feed records "dropped (environment unavailable:
 // published-release)" (D-M5-5), a failing one "fail (preflight:
 // published-release)"; neither skips.
 //
@@ -83,6 +84,7 @@ func TestTheUpdateReplacesTheProgramAndRefusesWhatItCannotTrust(t *testing.T) {
 		dir := s.TempDir()
 		bin := updater2Unpack(t, filepath.Join(dir, "writable"), n)
 		fixed := updater2Unpack(t, filepath.Join(dir, "readonly"), n)
+		m5Preflight(t, svcPublishedRelease, updater2SamePublisher(s.Context(), fixed, updater2Unpack(t, filepath.Join(dir, "next"), next)))
 		home, tmp := filepath.Join(dir, "home"), filepath.Join(dir, "tmp")
 		for _, d := range []string{home, tmp} {
 			if err := os.MkdirAll(d, 0o700); err != nil {
@@ -152,7 +154,9 @@ func TestTheUpdateReplacesTheProgramAndRefusesWhatItCannotTrust(t *testing.T) {
 			t.Errorf("(4) the program's digest is %s, want N+1's %s", after, want)
 		}
 		reports("(4) after the update", bin, next.version)
-		updater2SamePublisher(t, fixed, bin)
+		if err := updater2SamePublisher(s.Context(), fixed, bin); err != nil {
+			t.Errorf("(4) the replaced program: %v", err)
+		}
 
 		var p string
 		if !pollUntil(updater2RestartWithin, 2*time.Second, func() bool {
@@ -319,30 +323,41 @@ func updater2ReadOnly(t *testing.T, s *scenario.S, dir string) {
 	}
 }
 
-// updater2SamePublisher checks, on Windows, that the replaced program's
-// Authenticode signature is valid and made by the publisher that signed N.
-func updater2SamePublisher(t *testing.T, n, replaced string) {
-	t.Helper()
+// updater2SamePublisher checks, on Windows, that the Authenticode signatures of
+// the program n and of other are valid and made by one publisher.
+func updater2SamePublisher(ctx context.Context, n, other string) error {
 	if runtime.GOOS != "windows" {
-		return
+		return nil
 	}
-	shell, err := exec.LookPath("powershell")
+	was, err := updater2Signer(ctx, n)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
-	signer := func(p string) string {
-		// authsign.Run drops a PowerShell 7 parent's PSModulePath, under which
-		// Windows PowerShell has no Get-AuthenticodeSignature.
-		out, err := authsign.Run(t.Context(), []string{shell, "-NoProfile", "-NonInteractive", "-Command",
-			`$ErrorActionPreference = 'Stop'; $s = Get-AuthenticodeSignature -LiteralPath $env:DSH_SCENARIO_SIGNED; "$($s.Status) $($s.SignerCertificate.Subject)"`},
-			[]string{"DSH_SCENARIO_SIGNED=" + p})
-		if err != nil {
-			t.Fatalf("reading the signature of %s: %v", p, err)
-		}
-		return strings.TrimSpace(out)
+	is, err := updater2Signer(ctx, other)
+	if err != nil {
+		return err
 	}
-	was, is := signer(n), signer(replaced)
-	if !strings.HasPrefix(is, "Valid ") || is != was {
-		t.Errorf("(4) the replaced program's signature reads %q, N's %q; want both valid and by one publisher", is, was)
+	if !strings.HasPrefix(was, "Valid ") || is != was {
+		return fmt.Errorf("the signature of %s reads %q, N's %q; want both valid and by one publisher", other, is, was)
 	}
+	return nil
+}
+
+// updater2Signer is the status and the signer of the Authenticode signature of p.
+func updater2Signer(ctx context.Context, p string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command",
+		`$ErrorActionPreference = 'Stop'; $s = Get-AuthenticodeSignature -LiteralPath $env:DSH_SCENARIO_SIGNED; "$($s.Status) $($s.SignerCertificate.Subject)"`)
+	// A PowerShell 7 parent's PSModulePath hides Get-AuthenticodeSignature from
+	// Windows PowerShell.
+	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(e string) bool {
+		name, _, _ := strings.Cut(e, "=")
+		return strings.EqualFold(name, "PSModulePath")
+	}), "DSH_SCENARIO_SIGNED="+p)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("reading the signature of %s: %w\n%s", p, err, out)
+	}
+	return strings.TrimSpace(string(out)), nil
 }

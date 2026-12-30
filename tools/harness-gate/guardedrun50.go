@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -61,4 +62,26 @@ func preflightLink(record string) string {
 		record = "runs/" + file
 	}
 	return "[preflight record](" + record + "#preflight)"
+}
+
+// preflightReason matches the reason of a report row whose scenario ended in its
+// preflight, "<outcome>; preflight record: <what it found>"; group 1 is the outcome.
+var preflightReason = regexp.MustCompile(`^((?:fail \(preflight|dropped \(environment unavailable): [^()]+\)); preflight record: `)
+
+// preflightOutcome is the row result a scenario's preflight ended it with, "fail
+// (preflight: <service>)" for an environment that was there and failed its check, or
+// "dropped (environment unavailable: <service>)" for one that was not (D-M5-5). The
+// first is never the second, so a failed check leaves the batch open.
+func preflightOutcome(reason string) (string, bool) {
+	m := preflightReason.FindStringSubmatch(reason)
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
+}
+
+// endedInPreflight reports whether a row's result is a preflight outcome, whose
+// evidence is the preflight record: the scenario itself did not run.
+func endedInPreflight(result string) bool {
+	return strings.HasPrefix(result, "dropped") || strings.HasPrefix(result, "fail (preflight: ")
 }

@@ -2,7 +2,10 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -130,5 +133,49 @@ func TestGuardedDroppedRowsCloseTheBatch(t *testing.T) {
 	}
 	if st, _ := judge(strings.ReplaceAll(table.String(), "#preflight", "")); st != closure.BatchIncomplete {
 		t.Errorf("rows without their preflight link: %s, want incomplete", st)
+	}
+}
+
+// A scenario that ends in its preflight keeps that outcome from its report row to
+// the stage record, with the preflight linked: a failed check names its service and
+// leaves the batch open, an environment that was not there is an exclusion.
+func TestGuardedPreflightOutcomeReachesTheRecord(t *testing.T) {
+	const file = "DH-S-50-guarded-wsl-0123456.txt"
+	link := "[preflight record](runs/" + file + "#preflight)"
+	for _, tc := range []struct {
+		name, result, reason string
+		row, artifacts       string
+		state                closure.BatchState
+		why                  string
+	}{
+		{"failed check", "failed", "fail (preflight: upstream-sessions); preflight record: no header", "fail (preflight: upstream-sessions)", link, closure.BatchIncomplete, "upstream-sessions missing"},
+		{"not obtained", "failed", "dropped (environment unavailable: upstream-sessions); preflight record: unset", "dropped (environment unavailable: upstream-sessions)", link, closure.BatchComplete, ""},
+		{"a Then", "failed", "the dry run changed the home", "fail", closure.M5RunsDir + "/" + file, closure.BatchIncomplete, `result "fail"`},
+		{"no preflight record", "failed", "dropped (environment unavailable: x) is what it logged", "fail", closure.M5RunsDir + "/" + file, closure.BatchIncomplete, `result "fail"`},
+		{"passed", "passed", "fail (preflight: x); preflight record: y", "passed", closure.M5RunsDir + "/" + file, closure.BatchComplete, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := filepath.Join(t.TempDir(), "report.jsonl")
+			if err := os.WriteFile(report, []byte(fmt.Sprintf(`{"kind":"scenario","id":"DH-E-STORE-3","result":%q,"reason":%q}`+"\n", tc.result, tc.reason)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			b := guarded.Batches["50.9"]
+			g := &guardedRun{story: closure.M5Story, stage: "DH-S-50", lane: guarded.WSL, batch: &b, commit: "0123456789", record: closure.M5RunsDir + "/" + file, kind: closure.RunKindCounted}
+			g.plan.Scenarios = []acceptance.Scenario{{ID: "DH-E-STORE-3", Test: "TestIt"}}
+			var w bytes.Buffer
+			g.rows(&w, reportResults(report), []string{"TestIt: versions: dsh 1"})
+			rec, err := closure.ParseRecord("DH-S-50.md", strings.NewReader("# DH-S-50\n\nClosure status: open\nRun kind: counted\n\n"+closure.ScenariosHeading+"\n\n"+
+				"| Scenario | Step | Variant | Venue | Environment | Commit | Result | Artifacts | Versions | Account class | Lane | Run kind | Record |\n|"+strings.Repeat(" --- |", 13)+"\n"+strings.ReplaceAll(w.String(), "row: ", "")))
+			if err != nil || len(rec.Scenarios.Rows) != 1 {
+				t.Fatalf("the printed row does not parse (%v):\n%s", err, w.String())
+			}
+			if r := rec.Scenarios.Rows[0]; r.Get("result") != tc.row || r.Get("artifacts") != tc.artifacts {
+				t.Errorf("result %q with %q, want %q with %q", r.Get("result"), r.Get("artifacts"), tc.row, tc.artifacts)
+			}
+			st, why := closure.GuardedBatchState(closure.GuardedBatch{Step: "50.9", Scenarios: []string{"DH-E-STORE-3"}}, rec, true)
+			if st != tc.state || !strings.Contains(strings.Join(why, "\n"), tc.why) {
+				t.Errorf("the batch is %s %q, want %s naming %q", st, why, tc.state, tc.why)
+			}
+		})
 	}
 }
