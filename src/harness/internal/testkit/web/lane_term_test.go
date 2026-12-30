@@ -68,6 +68,24 @@ func laneNewTerm(before string) string {
 	return lanePress("#aside form.side-new button", `new URLSearchParams(location.search).get('side') !== `+strconv.Quote(before), `true`)
 }
 
+// laneCloseTab is the expression that presses "close" on the side panel's
+// terminal tab, once for each tab element the stream draws and only while no
+// "close a busy tab?" question shows. It presses a button that htmx has wired
+// and that is drawn with nothing over its centre, and is true when the tab that
+// shows has been pressed.
+const laneCloseTab = `(() => {
+  const b = document.querySelector('#aside .side-tab[data-tab^="term:"] .side-close');
+  const tab = b?.closest('.side-tab');
+  if (!tab || tab.lanePressed) return !!tab;
+  if (document.querySelector('#aside .side-busy-close') || !b['htmx-internal-data']?.initHash) return false;
+  b.scrollIntoView({block: 'center'});
+  const box = b.getBoundingClientRect();
+  if (!(box.height > 0) || !b.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))) return false;
+  tab.lanePressed = true;
+  b.click();
+  return true;
+})()`
+
 // laneFullScreen is a command line of the lane's shell (bash on POSIX, pwsh on
 // Windows) that runs a full-screen program: it switches to the alternate
 // screen and, whenever the terminal's size changes, clears it and writes
@@ -153,14 +171,35 @@ func TestLaneTerminalSurvivesReload(t *testing.T) {
 	// A later attach of the same terminal (another page) takes input: the
 	// island becomes a read-only viewer that follows the host's grid, and
 	// "Take control" makes it the owner again, fitted to its pane.
-	if _, err := scenario.Eval[bool](r.b, `(() => { const el = `+island+`; const u = new URL(el.socketPath, location.href); u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:'; u.searchParams.set('ctl', '1'); const ws = new WebSocket(u); ws.binaryType = 'arraybuffer'; window.laneOther = ws; ws.onmessage = (e) => { const b = new Uint8Array(e.data); if (b[0] === 1) { window.laneOtherCtl = JSON.parse(new TextDecoder().decode(b.subarray(1))); } }; return true; })()`); err != nil {
-		t.Fatal(err)
-	}
-	r.waitFor(t, "the island a viewer", `window.laneOtherCtl?.owner === true && `+island+`?.dataset.owner === 'false' && `+island+`.term.options.disableStdin === true && !`+island+`.control.hidden`)
-	if _, err := scenario.Eval[bool](r.b, `(window.laneOther.send(new Uint8Array([1, 0, 97, 0, 23])), true)`); err != nil {
-		t.Fatal(err)
-	}
-	r.waitFor(t, "the viewer at the host's 97x23", island+`?.term.cols === 97 && `+island+`.term.rows === 23`)
+	// A redraw's new island attaches later still and owns the terminal, so the
+	// second socket claims it once for each island: when the host has made the
+	// island the owner, and after the claim before it is closed.
+	claimed := `(() => {
+  const el = ` + island + `;
+  if (!el || el.laneClaimed) return el;
+  if (el.dataset.owner !== 'true') return null;
+  el.laneClaimed = true;
+  window.laneOther?.close();
+  window.laneOtherCtl = undefined;
+  const u = new URL(el.socketPath, location.href);
+  u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
+  u.searchParams.set('ctl', '1');
+  const ws = window.laneOther = new WebSocket(u);
+  ws.binaryType = 'arraybuffer';
+  ws.onmessage = (e) => { const b = new Uint8Array(e.data); if (b[0] === 1 && window.laneOther === ws) { window.laneOtherCtl = JSON.parse(new TextDecoder().decode(b.subarray(1))); } };
+  return el;
+})()`
+	viewer := `window.laneOtherCtl?.owner === true && el?.dataset.owner === 'false' && el.term.options.disableStdin === true && !el.control.hidden`
+	r.waitFor(t, "the island a viewer", `(() => { const el = `+claimed+`; return `+viewer+`; })()`)
+	r.waitFor(t, "the viewer at the host's 97x23", `(() => {
+  const el = `+claimed+`;
+  if (!(`+viewer+`)) return false;
+  if (!window.laneOther.laneSized) {
+    window.laneOther.laneSized = true;
+    window.laneOther.send(new Uint8Array([1, 0, 97, 0, 23]));
+  }
+  return el.term.cols === 97 && el.term.rows === 23;
+})()`)
 	if _, err := scenario.Eval[bool](r.b, `(`+island+`.control.click(), true)`); err != nil {
 		t.Fatalf("take control: %v", err)
 	}
@@ -198,15 +237,22 @@ func TestLaneTerminalSurvivesReload(t *testing.T) {
 	}
 	drawn := `(() => { const el = ` + island + `; return !!el && el.term.buffer.active.type === 'alternate' && ((` + laneTermFrame + `)?.querySelector('.xterm-rows')?.textContent || '').includes('lanefull=' + el.term.cols + 'x' + el.term.rows); })()`
 	r.waitFor(t, "the full-screen program drawn at the pane's size", drawn)
-	before, err := scenario.Eval[int](r.b, island+`.term.cols`)
-	if err != nil {
-		t.Fatal(err)
-	}
 	// The owner's pane narrows and shortens (as a split or a dragged edge does).
-	if _, err := scenario.Eval[bool](r.b, `(() => { const el = document.querySelector('#aside dsh-terminal'); el.style.width = '420px'; el.style.height = '300px'; el.style.flex = 'none'; return true; })()`); err != nil {
-		t.Fatal(err)
-	}
-	r.waitFor(t, "the program redrawn at the owner's new size", island+`.term.cols !== `+itoa(before)+` && `+drawn)
+	// A redraw's new pane has the served size again: it is narrowed too, once
+	// the program is drawn at that size.
+	r.waitFor(t, "the program redrawn at the owner's new size", `(() => {
+  const pane = document.querySelector('#aside dsh-terminal');
+  if (!`+drawn+`) return false;
+  if (!pane.laneNarrowed) {
+    pane.laneNarrowed = true;
+    window.laneCols ??= `+island+`.term.cols;
+    pane.style.width = '420px';
+    pane.style.height = '300px';
+    pane.style.flex = 'none';
+    return false;
+  }
+  return `+island+`.term.cols !== window.laneCols;
+})()`)
 	if err := r.b.Reload(); err != nil {
 		t.Fatalf("reload: %v", err)
 	}
@@ -216,19 +262,21 @@ func TestLaneTerminalSurvivesReload(t *testing.T) {
 	}
 	r.waitFor(t, "the program interrupted, back on the normal screen", island+`?.term.buffer.active.type === 'normal'`)
 
-	if err := r.b.Click(`#aside .side-tab[data-tab^="term:"] .side-close`); err != nil {
-		t.Fatalf("close the tab: %v", err)
-	}
-	// The question (the shell is not seen idle) may come at once or after
-	// the panel's refresh: answer it whenever it shows, until the tab is gone.
 	gone := `!document.querySelector('#aside .side-tab') && !document.querySelector('#aside dsh-terminal')`
+	r.waitFor(t, "the tab's close pressed", laneCloseTab)
+	// The question (the shell is not seen idle) may come at once or after
+	// the panel's refresh: answer it whenever it shows, until the tab is gone. A
+	// redraw can take the question away before it is answered; the tab it draws
+	// is then closed as the first was.
 	closing, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	if scenario.Poll(closing, func() bool {
 		if ok, _ := scenario.Eval[bool](r.b, gone); ok {
 			return true
 		}
-		laneAnswerBusy(r.b)
+		if !laneAnswerBusy(r.b) {
+			_, _ = scenario.Eval[bool](r.b, laneCloseTab)
+		}
 		return false
 	}) != nil {
 		t.Fatal("closing the tab left it in the panel")
