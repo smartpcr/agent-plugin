@@ -230,12 +230,11 @@ func (s *Service) Status(ctx context.Context, id session.ID) (State, error) {
 // Preview fixes through and returns what Authorise would send: computed from
 // events 0..through through the mounted redactors. It sends nothing.
 func (s *Service) Preview(ctx context.Context, id session.ID, through event.Seq) (Preview, error) {
-	rules := s.o.Redactors.rules()
 	var c *computed
 	var masked map[string]int
 	err := s.reading(ctx, id, func(r session.ReadSession) error {
 		var err error
-		c, masked, err = s.compute(ctx, r, through, rules)
+		c, masked, _, err = s.compute(ctx, r, through)
 		return err
 	})
 	if err != nil {
@@ -282,7 +281,7 @@ func (s *Service) Records(ctx context.Context, p Preview, page Page) ([]Record, 
 	if page.Limit == 0 {
 		page.Limit = DefaultPage
 	}
-	c, err := s.matching(ctx, p, false)
+	c, _, err := s.matching(ctx, p, false)
 	if err != nil {
 		return nil, err
 	}
@@ -293,63 +292,82 @@ func (s *Service) Records(ctx context.Context, p Preview, page Page) ([]Record, 
 }
 
 // matching returns p's records, recomputed when fresh is set or the cache
-// holds another preview, and refuses when they no longer match p.
-func (s *Service) matching(ctx context.Context, p Preview, fresh bool) (*computed, error) {
-	rules := s.o.Redactors.rules()
+// holds another preview, with the look at the store that masked them (empty for
+// cached ones), and refuses when they no longer match p.
+func (s *Service) matching(ctx context.Context, p Preview, fresh bool) (*computed, look, error) {
+	var at look
 	s.mu.Lock()
 	c := s.cache
 	s.mu.Unlock()
-	if fresh || c == nil || c.id != p.Session || c.through != p.Through || c.fingerprint != fingerprint(rules) {
+	if fresh || c == nil || c.id != p.Session || c.through != p.Through || c.fingerprint != s.o.Redactors.Fingerprint() {
 		err := s.reading(ctx, p.Session, func(r session.ReadSession) error {
 			var err error
-			c, _, err = s.compute(ctx, r, p.Through, rules)
+			c, _, at, err = s.compute(ctx, r, p.Through)
 			return err
 		})
 		if err != nil {
-			return nil, err
+			return nil, at, err
 		}
 	}
 	if c.fingerprint != p.Fingerprint || c.digest != p.Digest {
-		return nil, herr.Newf(ReasonChanged, "upload: the preview of %s through %d no longer matches its records; preview again", p.Session, p.Through)
+		return nil, at, herr.Newf(ReasonChanged, "upload: the preview of %s through %d no longer matches its records; preview again", p.Session, p.Through)
 	}
-	return c, nil
+	return c, at, nil
 }
 
-// compute redacts events 0..through of r with rules.
-func (s *Service) compute(ctx context.Context, r session.ReadSession, through event.Seq, rules []Redactor) (*computed, map[string]int, error) {
+// compute is one pass: it redacts events 0..through of r with the redactors
+// mounted now. It looks the secret store up once, before the first record, and
+// masks every record with the snapshot it returns, so nothing that happens to
+// the store during the pass changes a record.
+func (s *Service) compute(ctx context.Context, r session.ReadSession, through event.Seq) (*computed, map[string]int, look, error) {
+	at := s.o.Redactors.look()
+	rules := s.o.Redactors.rules(at.known)
 	if through >= r.Len() {
-		return nil, nil, herr.Newf(ReasonInvalid, "upload: through %d is past the session's last event %d", through, int64(r.Len())-1)
+		return nil, nil, at, herr.Newf(ReasonInvalid, "upload: through %d is past the session's last event %d", through, int64(r.Len())-1)
 	}
 	if int(through) >= s.c.MaxRecords {
-		return nil, nil, herr.Newf(ReasonInvalid, "upload: through %d is over the %d records an upload may hold", through, s.c.MaxRecords)
+		return nil, nil, at, herr.Newf(ReasonInvalid, "upload: through %d is over the %d records an upload may hold", through, s.c.MaxRecords)
 	}
 	c := &computed{id: r.ID(), through: through, fingerprint: fingerprint(rules)}
 	masked := map[string]int{}
+	if err := eachEvent(ctx, r, through, func(ev event.Event) error {
+		rec, by, err := redact(rules, Record{Seq: ev.Seq(), Type: ev.Type(), Time: ev.Time(), Payload: rawPayload(ev.Raw())})
+		if err != nil {
+			return err
+		}
+		for _, id := range by {
+			masked[id]++
+		}
+		c.records = append(c.records, rec)
+		return nil
+	}); err != nil {
+		return nil, nil, at, err
+	}
+	c.digest = Digest(c.records)
+	return c, masked, at, nil
+}
+
+// eachEvent calls fn with events 0..through of r, in order.
+func eachEvent(ctx context.Context, r session.ReadSession, through event.Seq, fn func(event.Event) error) error {
 	for from := event.Seq(0); from <= through; {
 		evs, err := r.Read(ctx, from, min(512, int(through-from)+1), session.WithCold())
 		if err != nil {
-			return nil, nil, err
+			return err
 		}
 		if len(evs) == 0 {
-			return nil, nil, herr.Newf(ReasonInvalid, "upload: the session has no event at %d", from)
+			return herr.Newf(ReasonInvalid, "upload: the session has no event at %d", from)
 		}
 		for _, ev := range evs {
 			if ev.Seq() > through {
 				break
 			}
-			rec, by, err := redact(rules, Record{Seq: ev.Seq(), Type: ev.Type(), Time: ev.Time(), Payload: rawPayload(ev.Raw())})
-			if err != nil {
-				return nil, nil, err
+			if err := fn(ev); err != nil {
+				return err
 			}
-			for _, id := range by {
-				masked[id]++
-			}
-			c.records = append(c.records, rec)
 		}
 		from = evs[len(evs)-1].Seq() + 1
 	}
-	c.digest = Digest(c.records)
-	return c, masked, nil
+	return nil
 }
 
 func rawPayload(raw string) []byte {
@@ -383,9 +401,10 @@ func (s *Service) fold(ctx context.Context, r session.ReadSession) (State, error
 
 // Authorise records the user's consent to send exactly p and starts the
 // upload. It recomputes the records and refuses (upload/needs-reconfirmation)
-// when the redactors' fingerprint or the digest differs from p's; it refuses
-// (upload/unavailable) when the sharing gate gives no session-upload permit,
-// and (upload/busy) while another upload of the session runs, here or in
+// when the redactors' fingerprint or the digest differs from p's, or when the
+// released values that stand in the records are others after the pass than the
+// ones it masked; it refuses (upload/unavailable) when the sharing gate gives no
+// session-upload permit, and (upload/busy) while another upload of the session runs, here or in
 // another process holding its upload lease. Nothing is sent
 // before session-upload/authorised is appended: a consent only queued for
 // another process holding the session is refused upload/busy, one that failed
@@ -416,9 +435,20 @@ func (s *Service) Authorise(ctx context.Context, p Preview) (State, error) {
 	if st.Active() {
 		return st, herr.Newf(ReasonBusy, "upload: an upload of %s is authorised and not ended", p.Session)
 	}
-	c, err := s.matching(ctx, p, true)
+	c, at, err := s.matching(ctx, p, true)
 	if err != nil {
 		return State{}, err
+	}
+	// The consent's cut-off, and the last look at the store for it: a value
+	// released by now is masked in what is sent, or nothing is sent; one released
+	// later is released after the consent.
+	cut := s.o.Redactors.look()
+	m, err := s.marks(ctx, p.Session, p.Through, at.known, cut.known)
+	if err != nil {
+		return State{}, err
+	}
+	if m[0].at != m[1].at {
+		return State{}, herr.Newf(ReasonChanged, "upload: the secret values known in the records of %s changed while they were redacted; preview again", p.Session)
 	}
 	var head event.Seq
 	if err := s.reading(ctx, p.Session, func(r session.ReadSession) error { head = r.Len(); return nil }); err != nil {
@@ -439,7 +469,7 @@ func (s *Service) Authorise(ctx context.Context, p Preview) (State, error) {
 		}
 	}
 	d, err := AuthorisedType.Draft(Authorised{Through: p.Through, Consent: head, Destination: permit.Destination(),
-		Fingerprint: c.fingerprint, Digest: c.digest, Count: len(c.records)})
+		Fingerprint: c.fingerprint, Digest: c.digest, Count: len(c.records), MaskedRefs: m[0].refs, MaskedAt: m[0].at})
 	if err != nil {
 		permit.Release()
 		return State{}, err
@@ -468,9 +498,9 @@ func (s *Service) Authorise(ctx context.Context, p Preview) (State, error) {
 
 // Resume continues the session's authorised upload after a restart, from its
 // watermark, only when the mounted redactors' fingerprint, the recomputed
-// digest and the permit's destination still equal the authorised ones;
-// otherwise it ends needs-reconfirmation and sends nothing. With the
-// off-switch set it ends cancelled; with the sender off otherwise, unavailable.
+// digest, the places of the released secret values and the permit's destination
+// still equal the authorised ones (recheck); otherwise it ends
+// needs-reconfirmation and sends nothing. With the off-switch set it ends cancelled; with the sender off otherwise, unavailable.
 // A session with no upload to resume, or one reserved here or by another
 // process holding its upload lease, is returned as is.
 func (s *Service) Resume(ctx context.Context, id session.ID) (State, error) {
@@ -507,17 +537,12 @@ func (s *Service) resumeReserved(ctx context.Context, id session.ID, r *run) (St
 	if err != nil || !st.Active() {
 		return st, err
 	}
-	rules := s.o.Redactors.rules()
-	var c *computed
-	err = s.reading(ctx, id, func(r session.ReadSession) error {
-		var err error
-		c, _, err = s.compute(ctx, r, st.Through, rules)
-		return err
-	})
-	if err != nil && herr.Kind(err) != ReasonRedactor {
+	c, why, err := s.recheck(ctx, id, st)
+	if err != nil {
 		return st, err
 	}
-	if err != nil || c.fingerprint != st.Fingerprint || c.digest != st.Digest {
+	if why != "" {
+		s.o.Logger.Warn("upload: an authorised upload is not resumed and needs to be confirmed again", "session", string(id), "why", why)
 		return end(NeedsReconfirmation)
 	}
 	permit, err := s.o.Gate.PermitFor(s.o.Owner, sharing.SessionUpload)

@@ -101,7 +101,7 @@ func TestAFeaturesUILeavesWithIt(t *testing.T) {
 				return err
 			}
 		}
-		return hub.Register(ctx, shell.Source(s))
+		return hub.Register(ctx, shell.Source(s, nil))
 	})
 	if err != nil || f.Wait() != nil {
 		t.Fatal(err, f.Wait())

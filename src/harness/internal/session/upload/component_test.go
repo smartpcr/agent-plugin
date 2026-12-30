@@ -310,7 +310,8 @@ func TestUploaderDiagnosticsReachTheFiberLogger(t *testing.T) {
 	}
 	l.Info("upload: window sent", "records", 2)
 	l.Warn("upload: resume", "session", "s-up")
-	if got := (secretMasker{ctx: root}).MaskString("key " + fakeSecret); got != "key "+fakeSecret {
+	none, _ := (secretMasker{ctx: root}).Snapshot()
+	if got := none.MaskString("key " + fakeSecret); got != "key "+fakeSecret {
 		t.Fatalf("with no secret store mounted the masker changed %q", got)
 	}
 }

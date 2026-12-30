@@ -428,6 +428,7 @@ type Routes struct {
 	layout    atomic.Pointer[Layout]
 	usage     atomic.Pointer[Usage]
 	signedOut atomic.Pointer[SignedOut]
+	language  atomic.Pointer[Language]
 
 	mu    sync.Mutex // serialises swaps
 	table atomic.Pointer[table]
@@ -620,7 +621,7 @@ func (r *Routes) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	setSecurityHeaders(w.Header(), t.policy, referrerPage, r.features.policy())
 	req = req.WithContext(context.WithValue(req.Context(), generationKey{}, t))
 	if !cleanPath(req.URL.Path) {
-		unmatched(w, req, http.StatusNotFound)
+		r.unmatched(w, req, http.StatusNotFound)
 		return
 	}
 	h, pattern := t.mux.Handler(req)
@@ -637,7 +638,7 @@ func (r *Routes) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if allow := c.header.Get("Allow"); allow != "" {
 			w.Header().Set("Allow", allow)
 		}
-		unmatched(w, req, c.code)
+		r.unmatched(w, req, c.code)
 	default:
 		for k, v := range c.header {
 			w.Header()[k] = v
@@ -648,10 +649,11 @@ func (r *Routes) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 }
 
 // unmatched answers a request no route takes as a Problem with a request id.
-func unmatched(w http.ResponseWriter, req *http.Request, status int) {
+func (r *Routes) unmatched(w http.ResponseWriter, req *http.Request, status int) {
 	id := newRequestID()
 	w.Header().Set(HeaderRequestID, id)
-	writeProblem(w, req, &Problem{Status: status, RequestID: id})
+	peer, _ := r.opts.Peer(req)
+	writeProblem(w, req, langOf(req, peer, r.language.Load()), &Problem{Status: status, RequestID: id})
 }
 
 // captured holds ServeMux's answer to an unmatched request.
@@ -762,7 +764,7 @@ func (r *Routes) Refuse(w http.ResponseWriter, req *http.Request, status int, re
 		p.RetryAfter = 1
 	}
 	w.Header().Set(HeaderRequestID, p.RequestID)
-	writeProblem(w, req, p)
+	writeProblem(w, req, resolveLang(req), p)
 }
 
 // ServeHTTP runs the route's pipeline with a context that also ends when the

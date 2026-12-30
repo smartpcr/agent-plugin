@@ -305,7 +305,7 @@ func serveRelease(t *testing.T, addr, release string) (*httptest.Server, *faults
 		if err := s.Contribute(ctx, shell.ReleaseNotice(release)); err != nil {
 			return err
 		}
-		return hub.Register(ctx, shell.Source(s))
+		return hub.Register(ctx, shell.Source(s, nil))
 	})
 	if err != nil || sf.Wait() != nil {
 		t.Fatal(err, sf.Wait())
