@@ -310,12 +310,15 @@ func TestLaneS48PresetLock(t *testing.T) {
 	r.dock(t)
 	sec := `#preset-` + laneSession
 	r.waitFor(t, "the Agent preset section, open, with minimal offered", `(() => { const s = document.querySelector('`+sec+`'); return !!s && s.dataset.locked === 'false' && !!s.querySelector('option[value="minimal"]:not([disabled])'); })()`)
-	if ok, err := scenario.Eval[bool](r.b, `(() => { const c = document.querySelector('`+sec+`-choice'); c.value = 'minimal'; c.dispatchEvent(new Event('change', {bubbles: true})); return c.value === 'minimal'; })()`); err != nil || !ok {
-		t.Fatalf("choose minimal: %v %v", ok, err)
-	}
-	if err := r.b.Click(sec + `-use`); err != nil {
-		t.Fatalf("use minimal: %v", err)
-	}
+	// Chosen and pressed in one evaluation: a redraw between the two would put
+	// the old choice back and the press would send it.
+	r.waitFor(t, "minimal chosen and used", lanePress(sec+`-use`, `document.querySelector('`+sec+`')?.dataset.preset === 'minimal'`, `(() => {
+  const c = document.querySelector('`+sec+`-choice');
+  if (document.querySelector('`+sec+`').dataset.locked !== 'false' || !b.form['htmx-internal-data']) return false;
+  c.value = 'minimal';
+  c.dispatchEvent(new Event('change', {bubbles: true}));
+  return c.value === 'minimal';
+})()`))
 	r.waitFor(t, "the section bound to minimal, still open", `(() => { const s = document.querySelector('`+sec+`'); return !!s && s.dataset.preset === 'minimal' && s.dataset.locked === 'false'; })()`)
 
 	r.send(t, "Answer on the chosen preset.")
