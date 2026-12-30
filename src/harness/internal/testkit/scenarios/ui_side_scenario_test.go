@@ -110,7 +110,7 @@ func sideLayer(url string) string {
 // sideSend types prompt into the composer of the session tab b shows and sends it.
 func sideSend(t *testing.T, b *scenario.Browser, prompt string) {
 	t.Helper()
-	sideAwait(t, b, "the composer", `!!document.querySelector('#composer-send') && `+uiconvLive)
+	tcWait(t, b, "composer ready to type in", tcComposerReady)
 	if err := b.SendKeys("#composer-text", prompt); err != nil {
 		t.Fatalf("typing %q: %v", prompt, err)
 	}

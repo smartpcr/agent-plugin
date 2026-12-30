@@ -73,6 +73,7 @@ func seedLaneS48Files(t *testing.T, _, wd string) {
 // the page; a ranged download is partial content whose version is the whole
 // file's. No tripwire fires.
 func TestLaneS48FileRows(t *testing.T) {
+	besideAnother(t)
 	r := startLaneSeeded(t, "", seedLaneS48Files, laneText("m1", "Ready."))
 	if err := r.b.Viewport(1440, 900); err != nil {
 		t.Fatal(err)
@@ -489,6 +490,7 @@ func laneS48Edit(t *testing.T, r *laneRun, what, name string, edit func(n int) s
 // what it shows and says the file changed, and its Reload link draws it again
 // without the notice. No tripwire fires.
 func TestLaneS48PreviewFollows(t *testing.T) {
+	besideAnother(t)
 	seed := func(t *testing.T, _, wd string) {
 		t.Helper()
 		for name, body := range map[string]string{"follow.txt": "first\n", "paper.pdf": "%PDF-1.4\n%%EOF\n"} {

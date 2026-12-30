@@ -44,6 +44,7 @@ func laneMemberWorkflow(id, call, bin string) vocab.Message {
 // workflow, whose run node shows its job id, links its members to their
 // sessions, and stops the job and not the turn.
 func TestLaneConnectionsAndRunNode(t *testing.T) {
+	besideAnother(t)
 	server, issuer := scenario.StartOAuthMCP(t, "dsh")
 	edits := fmt.Sprintf(`- id: sandbox.policy
   merge:

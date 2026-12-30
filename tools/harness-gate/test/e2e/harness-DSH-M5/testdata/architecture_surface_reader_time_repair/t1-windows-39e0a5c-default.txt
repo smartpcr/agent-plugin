@@ -1,0 +1,12 @@
+run: t1
+reader: 39e0a5ca94c739aa6132c86ac1ad049ded785a2d
+tree: c7ed00bc38894cdbe22d4bc94750c3c963cf611d
+host: windows
+tag: default
+command: GOWORK=off GOPROXY=off E:\p268\39e0a5c\tools\harness-gate\p268read\p268read.exe E:\p268\c7ed00b\src\harness "" E:\work\lanes\p268-149a1cc\out\t1-windows-39e0a5c-c7ed00b-default.json
+started: 2026-12-29T20:50:40.894Z
+output: E:\work\lanes\p268-149a1cc\out\t1-windows-39e0a5c-c7ed00b-default.json, 9319818 bytes, SHA-256 9EC914849D2D8A1FCFBC31126838F207A757B2ECAE8E35260075CACDFC9ED34F
+ended: 2026-12-29T20:53:35.340Z
+exit: 0
+peak-memory: 5745774592 bytes (committed memory of the largest process of the run)
+sha256: ab41c2ee18421ecbca2a767a303bec83ccc0a94fa2fcbadcfb1cadd9a7f4a884

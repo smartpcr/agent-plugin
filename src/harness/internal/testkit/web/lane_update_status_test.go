@@ -40,6 +40,7 @@ func feedKeys(t testing.TB) updatefeed.Keys {
 // The host trusts updatefeed's key, which only a dsh_testupdatekey build does; a
 // release build has no update source (D-M5-6), so DSH_LANE_BIN fails the test.
 func TestLaneUpdateStatusCheckNow(t *testing.T) {
+	besideAnother(t)
 	if bin := os.Getenv(LaneBinEnv); bin != "" {
 		t.Fatalf("%s names a release build (%s), which has no update source (D-M5-6): this test needs its own dsh_testupdatekey build", LaneBinEnv, bin)
 	}

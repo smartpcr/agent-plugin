@@ -1,0 +1,12 @@
+run: t1
+reader: 149a1cce844746e994f184f10e54790b5dc85d08
+tree: c7ed00bc38894cdbe22d4bc94750c3c963cf611d
+host: wsl
+tag: default
+command: GOWORK=off GOPROXY=off /home/dsh/p268/149a1cc/tools/harness-gate/p268read/p268read /home/dsh/p268/c7ed00b/src/harness "" /mnt/e/work/lanes/p268-149a1cc/out/t1-wsl-149a1cc-c7ed00b-default.json
+started: 2026-12-29T20:54:49.317Z
+output: /mnt/e/work/lanes/p268-149a1cc/out/t1-wsl-149a1cc-c7ed00b-default.json, 9347847 bytes, SHA-256 2F816EE3B76F50A192DA6D4766E65F3A1017EFC241E625479761319CB1EE3011
+ended: 2026-12-29T20:55:35.979Z
+exit: 0
+peak-memory: 5654351872 bytes (resident set of the largest process of the run)
+sha256: 95a098816f71378a2da4e29319bf801446f592e0638a7ed619cb85419fe946ce

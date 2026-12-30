@@ -121,6 +121,7 @@ func (r *laneRun) newSchedule(t *testing.T) string {
 // and the form at the current revision, storing nothing of it. No tripwire
 // fires on the lane's page.
 func TestLaneS48ScheduleForm(t *testing.T) {
+	besideAnother(t)
 	r := startLaneWith(t, laneS48ScheduleInsert)
 	form := r.newSchedule(t)
 

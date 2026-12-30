@@ -27,6 +27,7 @@ func laneS48Skill(desc, body string) string {
 // visit; once the file is deleted the list omits it and the card still holds,
 // unchanged, the text it loaded. No tripwire fires.
 func TestLaneS48WorkspaceSkill(t *testing.T) {
+	besideAnother(t)
 	const answer = "The lane loaded its skill."
 	// skill.tool is a child of the shipped standard preset the web profile
 	// keeps optional until the shipped presets layer lands (optional.yml);

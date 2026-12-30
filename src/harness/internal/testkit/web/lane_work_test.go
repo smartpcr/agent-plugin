@@ -217,6 +217,7 @@ var laneNarrated = regexp.MustCompile(`(?m)^(endpoint|token)=(\S+)\s*$`)
 // later `dsh tool call` presenting the job's token to the still-running host is
 // refused tools/token-rejected.
 func TestLaneStopsABackgroundWorkflowFromTheJobsList(t *testing.T) {
+	besideAnother(t)
 	const started = "The workflow is running in the background."
 	const noticed = "The background workflow was stopped."
 	// The check is the jobs list and the token, not confinement: the script
@@ -295,6 +296,7 @@ func TestLaneStopsABackgroundWorkflowFromTheJobsList(t *testing.T) {
 // section's poll redraws the cards; the subject typed so far, and its focus,
 // survive on the same document.
 func TestLaneBoardKeepsTheDraft(t *testing.T) {
+	besideAnother(t)
 	r := startLaneWith(t, "    - id: subagents\n      name: subagent.manager\n    - id: team.board\n      name: team.board\n")
 	if err := r.b.Viewport(1440, 900); err != nil {
 		t.Fatal(err)
@@ -306,9 +308,18 @@ func TestLaneBoardKeepsTheDraft(t *testing.T) {
 	}
 	r.open(t)
 	r.waitFor(t, "the board switched off", laneReady+`!!document.querySelector('section.work-board form.wb-mode button') && document.querySelector('section.work-board form.wb-create')?.hidden === true`)
-	if err := r.b.Click(`section.work-board form.wb-mode button`); err != nil {
-		t.Fatalf("turn teamwork on: %v", err)
-	}
+	// The stream redraws the header, and the board with it, as it connects: one
+	// expression finds, checks and presses the button, so no redraw parts them.
+	// It presses once, a form that turns teamwork on and that htmx has bound.
+	r.waitFor(t, "teamwork's turn-on button pressed", `(() => {
+  const b = document.querySelector('section.work-board form.wb-mode button');
+  if (!b?.form['htmx-internal-data'] || b.form.elements['on'].value !== 'true') return false;
+  b.scrollIntoView({block: 'center'});
+  const box = b.getBoundingClientRect();
+  if (!(box.height > 0) || !b.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))) return false;
+  b.click();
+  return true;
+})()`)
 	create := `document.querySelector('section.work-board form.wb-create')`
 	r.waitFor(t, "the create form", `!!`+create+` && !`+create+`.hidden`)
 	r.keep(t)

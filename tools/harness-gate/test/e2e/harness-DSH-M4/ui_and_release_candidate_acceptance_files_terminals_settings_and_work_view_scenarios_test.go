@@ -643,6 +643,15 @@ func (w *ftwWorld) refused(want string) error {
 
 const ftwWebPkg = "./internal/testkit/web/"
 
+// ftwPkg is the package of the lane test named test: ftwLong and ftwReasoning
+// run in lanelong, beside the rest of the lane.
+func ftwPkg(test string) string {
+	if test == ftwLong || test == ftwReasoning {
+		return ftwWebPkg + "lanelong"
+	}
+	return ftwWebPkg
+}
+
 // ftwClause is one checkable requirement of a row's authored scenario, in the
 // terms of its spec (docs/harness/areas): test names the Chromium lane test of
 // src/harness/internal/testkit/web whose assertion proves it, and needs an
@@ -1457,7 +1466,7 @@ func (w *ftwWorld) twins(tests map[string][]string, candidate bool) error {
 		}
 		units := make([]tjUnit, len(names))
 		for i, t := range names {
-			units[i] = tjUnit{pkg: ftwWebPkg, tags: "scenario", browser: true, run: "^(" + t + ")$", want: "--- PASS: " + t + " (", env: strings.Join(env, "\n")}
+			units[i] = tjUnit{pkg: ftwPkg(t), tags: "scenario", browser: true, run: "^(" + t + ")$", want: "--- PASS: " + t + " (", env: strings.Join(env, "\n")}
 		}
 		jobs = append(jobs, ftwTwinJob{b: b, names: names, units: units})
 	}
@@ -1796,7 +1805,7 @@ func (w *ftwWorld) writeRecords(steps string) error {
 	stamp := time.Now().UTC().Format("20060102T150405Z")
 	for _, b := range w.backends {
 		var s strings.Builder
-		fmt.Fprintf(&s, "command: go test -tags scenario %s (DH-S-48 rows by clause, %s)\ncommit: %s\ntree: %s\nbackend: %s (%s)\n", ftwWebPkg, steps, head, tree, b, ftwPlatform(b))
+		fmt.Fprintf(&s, "command: go test -tags scenario %s... (DH-S-48 rows by clause, %s)\ncommit: %s\ntree: %s\nbackend: %s (%s)\n", ftwWebPkg, steps, head, tree, b, ftwPlatform(b))
 		for _, l := range status {
 			fmt.Fprintf(&s, "status: %s\n", l)
 		}
