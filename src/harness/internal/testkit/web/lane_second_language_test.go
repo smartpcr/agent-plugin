@@ -70,7 +70,7 @@ func openAsking(t *testing.T, language string, life time.Duration) *scenario.Bro
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = io.WriteString(w, "<!doctype html><title>asks</title><p id=asks>"+html.EscapeString(rq.Header.Get("Accept-Language"))+"</p>")
 	}))
-	defer echo.Close()
+	t.Cleanup(echo.Close)
 	if err := b.Navigate(echo.URL); err != nil {
 		t.Fatalf("read the language the browser asks for: %v", err)
 	}
