@@ -5,6 +5,7 @@ package scenarios
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,18 +28,21 @@ const view4Preview = "#feedback-result #feedback-upload"
 // session in which a tool printed a planted secret. When (1) feedback is
 // submitted with default settings; (2) session upload is turned on, feedback is
 // submitted with the session attached and the preview declined, then accepted,
-// and the host is killed after the first batch; (3) the host is started again;
-// (4) another upload is confirmed and the off-switch set while it runs. Then (1)
-// and the declined (2) reach the endpoint with nothing; (3) the upload resumes
+// and the host is killed while the upload runs, its first batch recorded as
+// delivered; (3) the host is started again; (4) another upload is confirmed and
+// the off-switch set while it runs. Then nothing reaches the endpoint from
+// before the host first starts until the confirmation; (3) the upload resumes
 // after the recorded watermark and the endpoint ends with exactly the previewed
 // records, up to the feedback event, the planted value masked; (4) no request is
 // made after the switch and the session shows the upload cancelled.
 //
 // Delivery is at least once (session-views.md): the batch in flight at the kill
 // was sent but not recorded, so that one record, and no other, may come twice.
-// The watermark is read from the session's own log, between the kill and the
-// restart: the resumed records start right after it, and the log then ends the
-// upload "completed" (P-273 (2)).
+// The host sends a batch only once it has recorded the one before, so the kill
+// waits for the second record. The watermark is read from the session's own log,
+// between the kill and the restart, and covers at least the first record: the
+// resumed records start right after it, and the log then ends the upload
+// "completed" (P-273 (2)).
 //
 // TEC-3 preflight: the tls-proxy and chromium checks of the M5 sender scenarios
 // and one authenticated no-op probe of the endpoint (DSH_SCENARIO_VIEW4_PROBE).
@@ -67,6 +71,7 @@ func TestNothingIsUploadedWithoutConsentAndAnUploadSurvivesAKill(t *testing.T) {
 		r := m5RouteInputs(t, s, proxy)
 		upLayer := writeLayer(t, layerInput(t, "DSH_SCENARIO_VIEW4_LAYER", "a layer mounting the uploader with maxBatchRecords 1 and pointing session-upload at {endpoint}",
 			map[string]string{"endpoint": endpoint.String()}))
+		before := proxy.mark(t) // the preflights' own requests are behind it
 		if v := dshIn(t, s, time.Minute, nil, "--version"); v.code == 0 {
 			t.Logf("evidence: versions: %s", strings.TrimSpace(v.stdout))
 		}
@@ -86,16 +91,16 @@ func TestNothingIsUploadedWithoutConsentAndAnUploadSurvivesAKill(t *testing.T) {
 			}
 			return got
 		}
-		// firstBatch waits for one whole record; a request still being written to
-		// the capture does not parse yet.
-		firstBatch := func(step string, page *scenario.Browser, mark int64) {
+		// arrive waits for n whole records; a request still being written to the
+		// capture does not parse yet.
+		arrive := func(step string, page *scenario.Browser, mark int64, n int) {
 			t.Helper()
 			if !pollUntil(time.Minute, 10*time.Millisecond, func() bool {
 				got, err := human5Received(proxy.since(t, mark), endpoint)
-				return err == nil && len(got) > 0
+				return err == nil && len(got) >= n
 			}) {
 				says, _ := scenario.Eval[string](page, `[...document.querySelectorAll('#notices, #feedback-result')].map((e) => e.id + JSON.stringify(e.dataset) + ' ' + e.innerText.slice(0, 300)).join(' | ')`)
-				t.Fatalf("%s no record reached the endpoint within a minute of the confirmation; the page says %q", step, says)
+				t.Fatalf("%s fewer than %d records reached the endpoint within a minute of the confirmation; the page says %q", step, n, says)
 			}
 		}
 		preview := func(step string) []string {
@@ -112,11 +117,18 @@ func TestNothingIsUploadedWithoutConsentAndAnUploadSurvivesAKill(t *testing.T) {
 			return records
 		}
 
+		nothingYet := func(step string) {
+			t.Helper()
+			if got := view4Uploading(proxy.since(t, before), endpoint, r.hosts); len(got) > 0 {
+				t.Errorf("%s requests reached the endpoint before consent: %v", step, got)
+			}
+		}
+		nothingYet("(1) the start of the host and two turns:")
+
 		// (1) Default feedback sends nothing.
-		before := proxy.mark(t)
 		human5Submit(t, drive, origin, sid, false)
 		drive.awaitTrue(t, time.Minute, "(1) the form's local-only notice", `document.querySelector('#feedback-result[data-sent="false"]')`)
-		human5NothingArrives(t, proxy, before, endpoint, "(1)")
+		nothingYet("(1)")
 
 		// (2) Upload on: the declined preview sends nothing either.
 		drive.openSharing(t, origin)
@@ -126,7 +138,7 @@ func TestNothingIsUploadedWithoutConsentAndAnUploadSurvivesAKill(t *testing.T) {
 			t.Fatalf("(2) declining the preview: %v", err)
 		}
 		hold(t, time.Minute)
-		human5NothingArrives(t, proxy, before, endpoint, "(2) declined:")
+		nothingYet("(2) declined:")
 
 		previewed := preview("(2)")
 		view4EndsAtFeedback(t, previewed)
@@ -136,13 +148,13 @@ func TestNothingIsUploadedWithoutConsentAndAnUploadSurvivesAKill(t *testing.T) {
 		if len(previewed) < 3 {
 			t.Fatalf("(2) the preview holds %d records, too few to be killed between two", len(previewed))
 		}
-		human5NothingArrives(t, proxy, before, endpoint, "(2) before the confirmation:")
-		t.Logf("evidence: uploads captured before consent: %d records", len(received(before)))
 		mark := proxy.mark(t)
+		nothingYet("(2) before the confirmation:")
+		t.Logf("evidence: uploads captured before consent, from before the host started: %d records", len(received(before)))
 		if err := drive.active(t).Click(view4Preview + " button[type=submit]"); err != nil {
 			t.Fatalf("(2) confirming the preview: %v", err)
 		}
-		firstBatch("(2)", drive.active(t), mark)
+		arrive("(2)", drive.active(t), mark, 2)
 		pid := rcCrash(t, h, s.Home)
 		sent := received(mark)
 		n := len(sent)
@@ -154,8 +166,8 @@ func TestNothingIsUploadedWithoutConsentAndAnUploadSurvivesAKill(t *testing.T) {
 		if err != nil || log.authorised != 1 || len(log.ended) != 0 {
 			t.Fatalf("(2) at the kill the log holds %+v, want one authorised upload not ended (%v)", log, err)
 		}
-		if recorded > n || recorded < n-1 {
-			t.Fatalf("(2) at the kill the recorded watermark covers %d records and the endpoint held %d, want at most the one in flight more", recorded, n)
+		if recorded < 1 || recorded > n || recorded < n-1 {
+			t.Fatalf("(2) at the kill the recorded watermark covers %d records and the endpoint held %d, want at least one recorded and at most the one in flight more", recorded, n)
 		}
 
 		// (3) The host resumes the upload by itself, after the watermark.
@@ -192,7 +204,7 @@ func TestNothingIsUploadedWithoutConsentAndAnUploadSurvivesAKill(t *testing.T) {
 		if err := page.Click(view4Preview + " button[type=submit]"); err != nil {
 			t.Fatalf("(4) confirming the preview: %v", err)
 		}
-		firstBatch("(4)", page, mark)
+		arrive("(4)", page, mark, 1)
 		drive.toggleKind(t, origin, "sharing-off-switch", "sharing-off", "true")
 		off := proxy.mark(t)
 		if got := received(mark); len(got) >= len(again) {
@@ -267,6 +279,21 @@ func view4Through(records []string, delivered []int64) (int, error) {
 		}
 	}
 	return 0, fmt.Errorf("the watermark %d is the seq of none of the %d records", last, len(records))
+}
+
+// view4Uploading are the URLs of the requests in capture that went to endpoint,
+// or to its host by another path. A host the model route shares with the
+// endpoint also takes the turns' requests, so there only endpoint's own path
+// counts.
+func view4Uploading(capture string, endpoint *url.URL, modelHosts []string) []string {
+	var out []string
+	for _, r := range capturedRequests(capture) {
+		if r.u.Hostname() == endpoint.Hostname() &&
+			(strings.TrimSuffix(r.u.Path, "/") == strings.TrimSuffix(endpoint.Path, "/") || !slices.Contains(modelHosts, r.u.Hostname())) {
+			out = append(out, r.u.String())
+		}
+	}
+	return out
 }
 
 // view4EndsAtFeedback checks that a preview's records rise by seq and end at the

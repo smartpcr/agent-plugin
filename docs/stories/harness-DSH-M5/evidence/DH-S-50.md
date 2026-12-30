@@ -1504,13 +1504,17 @@ network namespace). They show what the tests and the product do; none is a resul
 rows above stay `dropped`.
 
 After the P-273 repair (R273, `beef051b5`), on `4efca68d26f0f4e20bb5b618dd7627efece12483` with this stage's next test
-files over it (blobs `904f6f46` VIEW-4, `9275650e` WEBAPP-3, `c19ae8b2` STORE-3). VIEW-4 and WEBAPP-3 ran the
-product of that commit unchanged; STORE-3 ran it with `upstreamimport.FirstLine` added, which only the test calls:
+files over it (blobs `9275650e` WEBAPP-3, `c19ae8b2` STORE-3); VIEW-4 later, on `f459f63345a432d8ef6e0ed83ada31bc656def45`
+with blob `dd2a0de5`. VIEW-4 and WEBAPP-3 ran the product of their commit unchanged; STORE-3 ran it with
+`upstreamimport.FirstLine` added, which only the test calls:
 
-- **DH-E-VIEW-4: passed** (162 s; log sha256 `d5b5127b93dfaf9a1a9af84f7820ae2762f3af7ff55655c8e2bc86767e02f9dd`). 0 records
-  left before consent. Of 33 previewed records, 1 was captured before the kill, and the session's log recorded none as
-  delivered. After the restart exactly the 33 records above that watermark went out, the log recorded delivery through
-  each of them, and the upload ended `completed` with no second consent.
+- **DH-E-VIEW-4: passed** (163 s; log sha256 `8f3a2f4a053216dc1478bbf83c3a06daac4ccbc82325901c4ac0370395c12028`). 0 records
+  left before consent, counted from before the host first started. Of 33 previewed records, 2 were captured before the
+  kill, and the session's log recorded 1 as delivered. After the restart exactly the 32 records above that watermark went
+  out, the log recorded delivery through each of them, and the upload ended `completed` with no second consent. An
+  earlier run, on `4efca68d` with blob `904f6f46`, also passed (log sha256
+  `d5b5127b93dfaf9a1a9af84f7820ae2762f3af7ff55655c8e2bc86767e02f9dd`), but there the kill came before the first delivery
+  was recorded and the capture was read only from after the two turns. The test now rules out both.
 - **DH-E-WEBAPP-3: passed** (53 s; log sha256 `43b95d664bc1caa46161135be4f8d67dc206024369acebfe457f50478f373ffa`). The second browser
   loaded the host's sign-in page before anyone signed in. The owner's language was chosen in Settings before the second
   sign-in, as P-273 (7) asks, and (1) to (4) held.
