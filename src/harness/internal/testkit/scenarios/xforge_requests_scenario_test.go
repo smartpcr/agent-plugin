@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
@@ -423,13 +424,7 @@ func TestRequestsShowLiveStatusFromTheUsersSignIn(t *testing.T) {
 			t.Helper()
 			b := c.active(t)
 			tcWait(t, b, f.client+": the live page", tcComposerReady)
-			inView := `(document.querySelector('#forge-refresh')?.offsetParent ?? null) !== null`
-			if !uisetEval[bool](t, b, inView) {
-				if err := b.Click("#session-panel-toggle"); err != nil {
-					t.Fatal(err)
-				}
-			}
-			uisetAwait(t, b, within, f.client+": one open request with checks "+checks, `(cards => cards.length === 1 && cards[0].dataset.state === 'open' && cards[0].dataset.checks === '`+checks+
+			uisetAwait(t, b, within, f.client+": one open request with checks "+checks, browser.PanelShows("#forge-refresh")+` && (cards => cards.length === 1 && cards[0].dataset.state === 'open' && cards[0].dataset.checks === '`+checks+
 				`' && cards[0].querySelector('.fg-state') !== null && cards[0].querySelector('.fg-checks') !== null)([...document.querySelectorAll('#forge-cards .fg-card')])`)
 			t.Logf("evidence: DH-E-XFORGE-3 %s: one card, open, checks %s", f.client, checks)
 		}
@@ -467,9 +462,7 @@ func TestRequestsShowLiveStatusFromTheUsersSignIn(t *testing.T) {
 		shown(forges[0], "passing", 3*time.Minute)
 		xfSignOut(t, s.Cleanup, xfClientRun)
 		b := c.active(t)
-		if err := b.Click("#forge-refresh"); err != nil {
-			t.Fatal(err)
-		}
+		xfPress(t, b, "gh signed out", "#forge-refresh", "true")
 		uisetAwait(t, b, 3*time.Minute, "the sign-in command on the card", `document.querySelector('#forge-cards .fg-card .fg-failure code')?.textContent.startsWith('gh auth login') ?? false`)
 		signedOut := p.mark(t)
 		shown(forges[0], "passing", time.Minute)
@@ -478,9 +471,7 @@ func TestRequestsShowLiveStatusFromTheUsersSignIn(t *testing.T) {
 		} else {
 			t.Logf("evidence: DH-E-XFORGE-3 signed out: the card keeps its status of %s", at)
 		}
-		if err := b.Click("#forge-refresh"); err != nil {
-			t.Fatal(err)
-		}
+		xfPress(t, b, "gh still signed out", "#forge-refresh", "true")
 		silent("by dsh itself, with gh signed out", time.Minute, signedOut, "github.com")
 		if unasked, missing := xfWrites(p.since(t, from), forges...); len(unasked)+len(missing) != 0 {
 			t.Errorf("writes to a code host that the agent was not asked for: %q; asked for and not captured: %q", unasked, missing)
