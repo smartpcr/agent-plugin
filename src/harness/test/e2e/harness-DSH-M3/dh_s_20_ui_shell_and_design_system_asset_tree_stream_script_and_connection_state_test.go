@@ -414,7 +414,7 @@ func (s *atsState) serveBehindFaults() error {
 				return err
 			}
 		}
-		return hub.Register(ctx, shell.Source(sh))
+		return hub.Register(ctx, shell.Source(sh, nil))
 	}); err != nil {
 		return err
 	}

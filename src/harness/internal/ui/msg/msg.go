@@ -1,7 +1,8 @@
 // Package msg is C66, the message catalogue (DH-D-UICORE-7): one typed Key per
 // user-visible string, its English and Chinese text compiled in through embed.FS,
 // and T, which draws a key in the language of the request (ui.Req.Lang, resolved
-// on the host from the preference cookie, then Accept-Language, then English).
+// on the host from the language the signed-in principal stored, then the lang
+// cookie, then Accept-Language, then English).
 // Catalog (C237, DH-D-UICORE-10) adds upstream's six further languages, each a
 // partial catalogue that falls back to English.
 //
@@ -907,14 +908,20 @@ const (
 // The settings page (Stage 8.7, C155): its title and section list, the General
 // section's rows, and the live settings cards with their states.
 const (
-	SettingsTitle        Key = "settings.title"
-	SettingsSections     Key = "settings.sections"
-	SettingsGeneral      Key = "settings.general"
-	SettingsLive         Key = "settings.live"
-	SettingsLayer        Key = "settings.general.layer"
-	SettingsLayerNone    Key = "settings.general.layer.none"
-	SettingsKeys         Key = "settings.general.keys"
-	SettingsKeysOpen     Key = "settings.general.keys.open"
+	SettingsTitle     Key = "settings.title"
+	SettingsSections  Key = "settings.sections"
+	SettingsGeneral   Key = "settings.general"
+	SettingsLive      Key = "settings.live"
+	SettingsLayer     Key = "settings.general.layer"
+	SettingsLayerNone Key = "settings.general.layer.none"
+	SettingsKeys      Key = "settings.general.keys"
+	SettingsKeysOpen  Key = "settings.general.keys.open"
+
+	// The General section's language card (P-273).
+	SettingsLanguage        Key = "settings.general.language"
+	SettingsLanguageBrowser Key = "settings.general.language.browser"
+	SettingsLanguageRefused Key = "settings.general.language.refused"
+
 	SettingsLiveNone     Key = "settings.live.none"
 	SettingsLiveOff      Key = "settings.live.off"
 	SettingsLivePending  Key = "settings.live.pending"
@@ -1502,7 +1509,7 @@ var keys = []Key{
 	ThemeMenu, ThemeScheme, ThemeLight, ThemeDark, ThemeSystem, ThemeSize, ThemeFont,
 	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply, ThemeGeneral,
 	SettingsTitle, SettingsSections, SettingsGeneral, SettingsLive, SettingsLayer, SettingsLayerNone,
-	SettingsKeys, SettingsKeysOpen, SettingsRestartTitle, SettingsRestartNone, SettingsRestartApply, SettingsRestartApplied, SettingsRestartConflict, ChatFileFit, ChatFileActual, ChatFileDownload, ChatFileCopy, ChatFileCopied, ChatFileCopyImage, ChatFileImageCopied, ChatFileLinkInstead, ChatFileCopyFailed, SettingsLiveNone, SettingsLiveOff, SettingsLivePending, SettingsLiveValue,
+	SettingsKeys, SettingsKeysOpen, SettingsLanguage, SettingsLanguageBrowser, SettingsLanguageRefused, SettingsRestartTitle, SettingsRestartNone, SettingsRestartApply, SettingsRestartApplied, SettingsRestartConflict, ChatFileFit, ChatFileActual, ChatFileDownload, ChatFileCopy, ChatFileCopied, ChatFileCopyImage, ChatFileImageCopied, ChatFileLinkInstead, ChatFileCopyFailed, SettingsLiveNone, SettingsLiveOff, SettingsLivePending, SettingsLiveValue,
 	SettingsLiveFrom, SettingsLiveSave, SettingsLiveComputed, SettingsLiveSecret,
 	SettingsLiveReset, SettingsLiveConflict, SettingsLiveTrue, SettingsLiveFalse, SettingsLiveSharing,
 	SettingsSharing, SettingsSharingNone, SettingsSharingOff, SettingsSharingOffHelp, SettingsSharingLocked,

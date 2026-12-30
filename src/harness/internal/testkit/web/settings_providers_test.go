@@ -57,8 +57,15 @@ func TestLaneSettingsProvidersFromAFreshHome(t *testing.T) {
 	}
 	wait("the sharing section with the model-request endpoint field", live+` && !!`+el("sharing-model-request-endpoint")+
 		` && `+el("sharing-model-request-switch-toggle")+`?.getAttribute('aria-checked') === 'false'`)
-	typeIn("sharing-model-request-endpoint", endpoint)
-	click("sharing-model-request-endpoint-save")
+	// Set and saved in one evaluation: the stream draws the section again as it
+	// connects, and a redraw during the typing would take the field away.
+	r.waitFor(t, "the endpoint set and its save pressed", lanePress("#sharing-model-request-endpoint-save", el("sharing-model-request-endpoint")+`?.defaultValue === `+q(endpoint), `(() => {
+  if (!b.form['htmx-internal-data']) return false;
+  const e = b.form.querySelector('#sharing-model-request-endpoint');
+  e.value = `+q(endpoint)+`;
+  e.dispatchEvent(new Event('input', {bubbles: true}));
+  return e.value === `+q(endpoint)+`;
+})()`))
 	wait("the endpoint stored and redrawn", el("sharing-model-request-endpoint")+`?.defaultValue === `+q(endpoint))
 	click("sharing-model-request-switch-toggle")
 	wait("model requests switched on", el("sharing-model-request-switch-toggle")+`?.getAttribute('aria-checked') === 'true'`)

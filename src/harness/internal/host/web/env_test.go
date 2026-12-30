@@ -1,13 +1,16 @@
 package web_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
@@ -36,8 +39,8 @@ func withLang(req *http.Request, accept, cookie string) *http.Request {
 	return req
 }
 
-// The language is the lang cookie, else Accept-Language, else English; a Problem
-// for web/forgery carries its detail in that language (TC-08a).
+// Without a stored language, a request's is the lang cookie, else
+// Accept-Language, else English; a Problem for web/forgery carries its detail in that language (TC-08a).
 func TestLanguageChosenPerRequest(t *testing.T) {
 	routes, got := envRoute(t)
 	cases := []struct {
@@ -79,6 +82,87 @@ func TestLanguageChosenPerRequest(t *testing.T) {
 	body := rec.Body.String()
 	if !strings.Contains(body, `<html lang="zh">`) || !strings.Contains(body, msg.T(ui.Req{Lang: "zh"}, msg.WebForgeryOrigin)) {
 		t.Errorf("zh problem page: %s", body)
+	}
+}
+
+// viewer is a peer that only follows a share (Principal.RoleOnly).
+type viewer struct{ listen.Peer }
+
+func (viewer) Principal() access.Principal {
+	return access.Principal{Kind: access.KindShareViewer, ID: "v1"}
+}
+
+// The language an admitted principal stored comes before the cookie, for its
+// pages, fragments, problem answers and unmatched paths; a tag that is no longer
+// offered counts as none, and a request without an admitted principal reads none
+// (P-273).
+func TestStoredLanguageComesFirst(t *testing.T) {
+	routes, r, who := table(t, web.Config{})
+	var got []string
+	page := route("test.env", http.MethodGet, "/env", web.Page)
+	page.Handle = func(rq *web.Request) web.Response { got = append(got, rq.Env().Lang); return web.NoContent() }
+	open := route("test.open", http.MethodGet, "/open", web.Page)
+	anyone, err := access.Public(access.ClassAnonymous, "the test's sign-in page")
+	if err != nil {
+		t.Fatal(err)
+	}
+	open.Access = anyone
+	open.Handle = page.Handle
+	act := route("test.act", http.MethodPost, "/act", web.Action)
+	act.Handle = func(*web.Request) web.Response { return web.NoContent() }
+	register(t, r, routes, page, open, act)
+	var stored string
+	reads := 0
+	routes.SetLanguage(func(_ context.Context, p access.Principal) string {
+		reads++
+		if p != access.OwnerPrincipal() {
+			t.Errorf("the language of %v was read", p)
+		}
+		return stored
+	})
+	asks := func(accept, cookie string) (langs []string) {
+		got = nil
+		for _, path := range []string{"/env", "/open"} {
+			serve(routes, withLang(httptest.NewRequest(http.MethodGet, path, nil), accept, cookie))
+		}
+		fragment := withLang(httptest.NewRequest(http.MethodGet, "/env", nil), accept, cookie)
+		fragment.Header.Set("HX-Request", "true")
+		serve(routes, fragment)
+		langs = append(langs, got...)
+		for _, req := range []*http.Request{post("/act", nil), httptest.NewRequest(http.MethodGet, "/none", nil)} {
+			body := serve(routes, withLang(req, accept, cookie)).Body.String()
+			_, l, _ := strings.Cut(body, `<html lang="`)
+			l, _, _ = strings.Cut(l, `"`)
+			langs = append(langs, l)
+		}
+		return langs
+	}
+	for _, c := range []struct{ name, stored, accept, cookie, want string }{
+		{"over the cookie and accept", "ja", "zh-CN", "fr", "ja"},
+		{"over accept", "en", "zh-CN", "", "en"},
+		{"none, the cookie", "", "zh-CN", "fr", "fr"},
+		{"none, accept", "", "zh-CN", "", "zh"},
+		{"none at all", "", "", "", "en"},
+		{"no longer offered", "ru", "zh-CN", "fr", "fr"},
+	} {
+		stored = c.stored
+		if langs := asks(c.accept, c.cookie); !slices.Equal(langs, slices.Repeat([]string{c.want}, 5)) {
+			t.Errorf("%s: %q, want %s for every answer", c.name, langs, c.want)
+		}
+	}
+
+	stored, reads = "ja", 0
+	shared := listen.Peer(viewer{peer("v1")})
+	for name, p := range map[string]*listen.Peer{"no peer": nil, "a share viewer": &shared} {
+		who.Store(p)
+		if langs := asks("zh-CN", ""); slices.Contains(langs, "ja") || reads != 0 {
+			t.Errorf("%s: %q after %d reads of a preference, want none", name, langs, reads)
+		}
+	}
+	rec := httptest.NewRecorder()
+	routes.Refuse(rec, withLang(httptest.NewRequest(http.MethodGet, "/env", nil), "zh-CN", ""), http.StatusUnauthorized, listen.ReasonUnauthorized)
+	if !strings.Contains(rec.Body.String(), `<html lang="zh">`) || reads != 0 {
+		t.Errorf("the listener's refusal after %d reads of a preference: %s", reads, rec.Body)
 	}
 }
 

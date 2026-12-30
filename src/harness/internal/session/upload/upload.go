@@ -8,18 +8,21 @@
 // set's Fingerprint and the Digest (SHA-256 over the records' canonical
 // lines). Records pages exactly those records. Nothing is sent before
 // Authorise, which recomputes the records, refuses when the fingerprint or the
-// digest differs from the preview, takes a permit of kind session-upload from
-// the sharing gate and appends session-upload/authorised carrying both
-// (architecture.md I-9). The uploader then sends the records (watermark,
-// through] through the permit's exporter channel; each acknowledged batch
-// appends session-upload/delivered, the new watermark.
+// digest differs from the preview or a secret value in the records was released
+// or withdrawn meanwhile, takes a permit of kind session-upload from the sharing
+// gate and appends session-upload/authorised carrying both, with the references
+// and places of the released values the records hold (architecture.md I-9). The
+// uploader then sends the records (watermark, through] through the permit's
+// exporter channel; each acknowledged batch appends session-upload/delivered,
+// the new watermark.
 //
 // After a restart Resume reads the upload fold: an upload authorised and not
 // ended resumes after its watermark only when the mounted redactors'
-// fingerprint and the recomputed digest still equal the authorised ones;
-// otherwise it ends needs-reconfirmation and nothing more is sent. The
-// off-switch, or the kind turned off, ends the permit: the upload ends
-// cancelled and is never resumed (INV-M5-2).
+// fingerprint, the recomputed digest and the places of the released values
+// still equal the authorised ones (recheck); otherwise it ends
+// needs-reconfirmation and nothing more is sent. The off-switch, or the kind
+// turned off, ends the permit: the upload ends cancelled and is never resumed
+// (INV-M5-2).
 package upload
 
 import (
@@ -143,6 +146,12 @@ type Authorised struct {
 	Fingerprint string    `json:"fingerprint"`
 	Digest      string    `json:"digest"`
 	Count       int       `json:"count"`
+	// MaskedRefs are the sorted secret references of which a released value
+	// stands in the raw records, and MaskedAt the hash of where (marks). MaskedAt
+	// is always written; only an event of a host older than both fields has none,
+	// and such an upload is never resumed.
+	MaskedRefs []string `json:"masked_refs,omitempty"`
+	MaskedAt   string   `json:"masked_at,omitempty"`
 }
 
 // Delivered is session-upload/delivered: every record through Through was
@@ -193,6 +202,9 @@ type State struct {
 	Fingerprint string    `json:"fingerprint,omitempty"`
 	Digest      string    `json:"digest,omitempty"`
 	Destination string    `json:"destination,omitempty"`
+	// MaskedRefs and MaskedAt are the authorised event's.
+	MaskedRefs []string `json:"masked_refs,omitempty"`
+	MaskedAt   string   `json:"masked_at,omitempty"`
 	// Authorisation is the seq of the session-upload/authorised event that
 	// began this upload: it tells apart two authorisations of the same
 	// preview.
@@ -216,8 +228,9 @@ func (s State) Active() bool { return s.Phase == PhaseAuthorised || s.Phase == P
 // Fold is the upload fold over session-upload/*.
 func Fold() views.Definition[State] {
 	return views.Definition[State]{
-		// Version 2: the state names its authorisation event.
-		Key: FoldKey, Version: 2, Stored: true,
+		// Version 2: the state names its authorisation event. Version 3: it has
+		// MaskedRefs and MaskedAt.
+		Key: FoldKey, Version: 3, Stored: true,
 		Types: []string{AuthorisedType.Name(), DeliveredType.Name(), EndedType.Name()},
 		Init: func(h session.Header) State {
 			return State{Phase: PhaseNone, Cut: h.ForkThrough, Forked: h.ForkSource != ""}
@@ -233,7 +246,7 @@ func Fold() views.Definition[State] {
 					return s, false
 				}
 				return State{Phase: PhaseAuthorised, Through: p.Through, Fingerprint: p.Fingerprint, Digest: p.Digest,
-					Destination: p.Destination, Authorisation: ev.Seq(), Cut: s.Cut, Forked: s.Forked}, true
+					Destination: p.Destination, MaskedRefs: p.MaskedRefs, MaskedAt: p.MaskedAt, Authorisation: ev.Seq(), Cut: s.Cut, Forked: s.Forked}, true
 			case DeliveredType.Name():
 				p, err := DeliveredType.As(ev)
 				if err != nil || !s.Active() || p.Through > s.Through || p.Through+1 <= s.Next {
