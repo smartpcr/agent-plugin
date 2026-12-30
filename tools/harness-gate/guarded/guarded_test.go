@@ -550,6 +550,10 @@ func TestBatchesOfDHS50(t *testing.T) {
 	if got := b.AccountClass("DH-E-VIEW-4"); got != "opted-in vendor test account" {
 		t.Errorf("DH-E-VIEW-4 runs on %q", got)
 	}
+	// "none" is a placeholder to the evidence lint, which then refuses the row.
+	if got := u.AccountClass("DH-E-ELECTRONUPDATER-2"); got != "no account" {
+		t.Errorf("DH-E-ELECTRONUPDATER-2 runs on %q", got)
+	}
 }
 
 // Discover reads the protected-resource document of the server's own path, then

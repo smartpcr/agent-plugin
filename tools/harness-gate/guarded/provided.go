@@ -74,7 +74,7 @@ const (
 const ListVersions = "versions"
 
 // AccountClass is the class of the account id runs on, never the account: the
-// client's own sign-in, a provided test account, or none.
+// client's own sign-in, a provided test account, or "no account" (the evidence lint refuses "none").
 func (b Batch) AccountClass(id string) string {
 	if _, ok := RoutePreflight[id]; ok {
 		return "signed-in-route"
@@ -84,7 +84,7 @@ func (b Batch) AccountClass(id string) string {
 			return svc.Account
 		}
 	}
-	return "none"
+	return "no account"
 }
 
 // Unprovided names, for each ID of run that cannot start, every service it needs that

@@ -53,7 +53,8 @@ const (
 // API key), DSH_SCENARIO_STORE4_KEY_ENV (the variable the layer's route reads it
 // from), DSH_SCENARIO_STORE4_ENDPOINT (the vendor's API endpoint) and
 // DSH_SCENARIO_STORE4_LAYER (a headless layer over {workspace}, {ca} and
-// {endpoint} on the vendor's route, with file reading allowed).
+// {endpoint} on the vendor's route; it mounts human.secrets for the key and gives
+// preset.standard the fs.tools child, which the headless profile has not).
 //
 //dsh:scenario DH-E-STORE-4
 func TestTheVendorAcceptsAnOptedInSessionLogAndGetsNothingElse(t *testing.T) {

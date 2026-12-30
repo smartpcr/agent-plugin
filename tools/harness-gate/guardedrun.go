@@ -1111,7 +1111,8 @@ func (g *guardedRun) compareACLs(ctx context.Context, w io.Writer, before map[st
 //
 // A harness:DSH-M5 row of a scenario that ran names the external programs its
 // evidence line in ev lists (versions) and its account class; one that did not
-// run used neither, so its Versions cell is empty and its class none. Its last cells
+// run used neither, so its Versions cell is empty and its class none. A failure reads
+// "fail", the word of the M5 outcome vocabulary (evidence/README.md). The last cells
 // say where it came from: the lane, the run kind and this record. A dropped row's
 // Artifacts cell links the preflight lines of this record (D-M5-5).
 func (g *guardedRun) rows(w io.Writer, got map[string]string, ev []string) {
@@ -1139,6 +1140,9 @@ func (g *guardedRun) rows(w io.Writer, got map[string]string, ev []string) {
 				if g.batch != nil {
 					account = g.batch.AccountClass(id)
 				}
+			}
+			if result == "failed" {
+				result = "fail"
 			}
 			fmt.Fprintf(w, "row: | %s | %s | %s | guarded | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", id, g.batchStep(), variant, environment, commit, result, artifacts, programs, account, lane, g.kind, g.record)
 			return

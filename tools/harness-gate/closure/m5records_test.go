@@ -18,7 +18,8 @@ import (
 // "records --story harness:DSH-M5" while DH-S-48 is open; none reads built. A stage
 // with a guarded batch may hold its rehearsal, which never counts (D-M5-1, P-213):
 // then each of its guarded rows has an outcome of the M5 vocabulary, and every other row
-// is still pending.
+// is still pending; a scenario of a batch's Lanes has a row on each of those lanes, then
+// its macOS row.
 func TestCommittedM5SkeletonRecords(t *testing.T) {
 	root := filepath.Join("..", "..", "..")
 	x, err := acceptance.ReadIndex(root)
@@ -28,10 +29,13 @@ func TestCommittedM5SkeletonRecords(t *testing.T) {
 	if p := CheckM5Records(root, x, StageState{}, nil); len(p) != 0 {
 		t.Errorf("CheckM5Records = %q, want none", p)
 	}
-	guarded := map[string][]string{}
+	guarded, lanes := map[string][]string{}, map[string][]string{}
 	for _, b := range M5GuardedBatches {
 		stage := "DH-S-" + strings.SplitN(b.Step, ".", 2)[0]
 		guarded[stage] = append(guarded[stage], b.Scenarios...)
+		for id, on := range b.Lanes {
+			lanes[id] = append(slices.Clone(on), "macos")
+		}
 	}
 	accStage, ok := x.Stage(acceptance.M5AcceptanceStage)
 	if !ok {
@@ -65,6 +69,7 @@ func TestCommittedM5SkeletonRecords(t *testing.T) {
 			}
 		}
 		var g, acc, later []string
+		ran := map[string][]string{}
 		for _, r := range rec.Scenarios.Rows {
 			if rehearsed && r.Get("venue") == "guarded" {
 				if why := rehearsedProblem(stage, r); why != "" {
@@ -75,7 +80,14 @@ func TestCommittedM5SkeletonRecords(t *testing.T) {
 			}
 			switch r.Get("venue") {
 			case "guarded":
-				g = append(g, r.Get("scenario"))
+				id := r.Get("scenario")
+				if rehearsed && len(lanes[id]) > 0 {
+					ran[id] = append(ran[id], r.Get("lane"))
+					if len(ran[id]) > 1 {
+						continue
+					}
+				}
+				g = append(g, id)
 			case "acceptance":
 				acc = append(acc, r.Get("scenario"))
 			case "later":
@@ -84,6 +96,11 @@ func TestCommittedM5SkeletonRecords(t *testing.T) {
 		}
 		if !slices.Equal(g, guarded[stage]) {
 			t.Errorf("%s: guarded rows %v, want %v", stage, g, guarded[stage])
+		}
+		for id, on := range ran {
+			if !slices.Equal(on, lanes[id]) {
+				t.Errorf("%s: %s has rows on lanes %q, want %q", stage, id, on, lanes[id])
+			}
 		}
 		if stage == acceptance.M5AcceptanceStage && !sameSet(acc, entryIDs(accStage)) {
 			t.Errorf("%s: acceptance rows %v, want the index's %v", stage, acc, entryIDs(accStage))

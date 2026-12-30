@@ -17,16 +17,14 @@ const (
 	// webapp3Tail is the length of the answer a page is drawing now.
 	webapp3Tail = `(document.querySelector('#transcript-live .t-assistant.t-live')?.textContent || '').length`
 
-	// webapp3Notices is what a page's notice area shows, the way a reader sees it.
-	webapp3Notices = `(document.querySelector('#notices')?.innerText || '').trim()`
+	// webapp3SignIns is the number of sign-in notices a page shows (P-266 (3)).
+	webapp3SignIns = `[...document.querySelectorAll('#notices [data-notice="signin"]')].filter((e) => e.checkVisibility()).length`
 
 	// webapp3Gone is true while a page says that the host is not reachable.
 	webapp3Gone = `!!document.querySelector('#product-gone')?.checkVisibility()`
 
-	// webapp3Reload is the reload prompt: the control a page offers in its
-	// notices, outside the "host not reachable" notice, once another release
-	// answers (ui-core.md, module state).
-	webapp3Reload = `[...document.querySelectorAll('#notices button, #notices a')].find((e) => !e.closest('#product-gone') && e.checkVisibility() && /reload/i.test(e.id + ' ' + e.textContent))`
+	// webapp3Offered is true while a page shows the reload prompt (P-266 (2)).
+	webapp3Offered = `!!document.querySelector('#release-notice')?.checkVisibility()`
 )
 
 // TestASecondDeviceFollowsTheSessionAndAReplacedHostOffersAReload is
@@ -41,7 +39,8 @@ const (
 // place of N by hand and started. Then (1) both show the session, the second
 // command said where to look and printed no link, the first page shows a sign-in
 // notice, and the second has no "open in" action and the owner's language; (2)
-// both draw the answer as it streams; (3) the first shows the draft; (4) both say
+// both draw the answer as it streams; (3) the first, opening the session again, shows
+// the draft; (4) both say
 // "host not reachable", then offer the reload, neither reloads by itself, and
 // after choosing it each is a page of N+1 with the draft still in the second's
 // composer.
@@ -106,8 +105,11 @@ func TestASecondDeviceFollowsTheSessionAndAReplacedHostOffersAReload(t *testing.
 		}
 		origin := first.signIn(t, link)
 		sid := first.newSessionOn(t, origin, s.Workspace, route, model)
-		var quiet string
-		first.eval(t, webapp3Notices, &quiet)
+		var before int
+		first.eval(t, webapp3SignIns, &before)
+		if before != 0 {
+			t.Errorf("(1) the first page shows %d sign-in notices before the second machine signs in, want none", before)
+		}
 		r := runDsh(t, 2*time.Minute, []string{"DSH_HOME=" + s.Home}, bin, "--home", s.Home, "web", "--no-open")
 		if out := plainText(r.stdout + r.stderr); r.code != 0 || !strings.Contains(out, "terminal of the host") || launchLink.MatchString(out) {
 			t.Errorf("(1) the second `dsh web --no-open` exited %d, want where to look and no link", r.code)
@@ -122,13 +124,7 @@ func TestASecondDeviceFollowsTheSessionAndAReplacedHostOffersAReload(t *testing.
 		for name, c := range map[string]*chromium{"first": first, "second": second} {
 			c.awaitTrue(t, time.Minute, "(1) the session list on the "+name+" machine", fmt.Sprintf(`document.querySelector('#nav-list a[href*=%s]')`, jsString("/sessions/"+sid)))
 		}
-		if !pollUntil(time.Minute, time.Second, func() bool {
-			var now string
-			first.eval(t, webapp3Notices, &now)
-			return now != "" && now != quiet
-		}) {
-			t.Error("(1) the first page shows no notice of the second machine's sign-in")
-		}
+		first.awaitTrue(t, time.Minute, "(1) the notice of the second machine's sign-in on the first page", webapp3SignIns+` === 1`)
 		second.openSession(t, origin, sid)
 		var there struct {
 			Lang, Browser string
@@ -167,17 +163,29 @@ func TestASecondDeviceFollowsTheSessionAndAReplacedHostOffersAReload(t *testing.
 			c.awaitTrue(t, 10*time.Minute, "(2) the turn's end", uiconvIdle)
 		}
 
-		// (3) The draft typed on the second machine shows on the first.
+		// (3) The draft typed on the second machine is the host's record (DH-ADR-UICHAT-4),
+		// saved after a pause in typing: the first machine shows it on opening the session.
 		const draft = "webapp3 unsent draft"
 		if err := second.active(t).SendKeys("#composer-text", draft); err != nil {
 			t.Fatalf("(3) typing the draft: %v", err)
 		}
 		drafted := fmt.Sprintf(`document.querySelector('#composer-text')?.value === %s`, jsString(draft))
-		first.awaitTrue(t, time.Minute, "(3) the second machine's draft on the first", drafted)
+		var shown bool
+		if !pollUntil(time.Minute, 2*time.Second, func() bool {
+			first.openSession(t, origin, sid)
+			first.eval(t, drafted, &shown)
+			return shown
+		}) {
+			t.Fatal("(3) the first machine, opening the session again, does not show the draft typed on the second")
+		}
 
 		// (4) N+1 takes N's place by hand. The mark is lost by any reload.
 		both := map[string]*chromium{"first": first, "second": second}
-		for _, c := range both {
+		for name, c := range both {
+			var early bool
+			if c.eval(t, webapp3Offered, &early); early {
+				t.Errorf("(4) the %s page offers a reload while N still serves it", name)
+			}
 			var ok bool
 			c.eval(t, `(window.__webapp3 = true)`, &ok)
 		}
@@ -195,7 +203,7 @@ func TestASecondDeviceFollowsTheSessionAndAReplacedHostOffersAReload(t *testing.
 		}
 		for name, c := range both {
 			c.awaitTrue(t, 2*time.Minute, "(4) the "+name+" page reaches the host again", `!(`+webapp3Gone+`)`)
-			c.awaitTrue(t, 2*time.Minute, "(4) the reload prompt on the "+name+" machine", `!!(`+webapp3Reload+`)`)
+			c.awaitTrue(t, 2*time.Minute, "(4) the reload prompt on the "+name+" machine", webapp3Offered)
 		}
 		hold(t, 30*time.Second)
 		for name, c := range both {
@@ -204,8 +212,9 @@ func TestASecondDeviceFollowsTheSessionAndAReplacedHostOffersAReload(t *testing.
 			if !kept {
 				t.Errorf("(4) the %s page reloaded by itself", name)
 			}
-			var clicked bool
-			c.eval(t, `((e) => { setTimeout(() => e.click(), 0); return true; })(`+webapp3Reload+`)`, &clicked)
+			if err := c.active(t).Click("#release-reload"); err != nil {
+				t.Fatalf("(4) choosing the reload on the %s page: %v", name, err)
+			}
 			c.awaitTrue(t, time.Minute, "(4) the reloaded "+name+" page", `window.__webapp3 === undefined && document.querySelector('#composer-text')`)
 			var release string
 			c.eval(t, `document.querySelector('#ui-state')?.dataset.release || ''`, &release)

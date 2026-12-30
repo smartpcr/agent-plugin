@@ -984,7 +984,7 @@ func TestGuardedBatch5214Provided(t *testing.T) {
 			ev = append(ev, "Test2: versions: Chromium 150.0.7000.9", "Test2: versions: Chromium 150.0.7000.9")
 			row("DH-E-EXT-3", "skipped | r.txt |  | none")
 			row("DH-E-CONNECT-3", "passed | r.txt | Chromium 150.0.7000.9 | hosted test account")
-			row("DH-E-UISET-5", "failed | r.txt |  | hosted test account")
+			row("DH-E-UISET-5", "fail | r.txt |  | hosted test account")
 		}
 		g.commit = "0123456789abcdef"
 		for i, id := range run {
@@ -1072,6 +1072,14 @@ func TestGuardedBatch509Provided(t *testing.T) {
 	(&guardedRun{story: closure.M5Story, stage: "DH-S-50", lane: guarded.Windows, batch: &u, commit: "0123456", record: "r.txt", kind: closure.RunKindCounted}).rows(&w, nil, nil)
 	if want := "row: | DH-E-ELECTRONUPDATER-2 | 50.9 | macOS | guarded |  |  | not run (macos-return-stage) | r.txt |  | none | macos | counted | r.txt |\n"; w.String() != want {
 		t.Errorf("50.9u rows:\n%s\nwant %s", w.String(), want)
+	}
+	// A failed scenario's row uses the M5 outcome vocabulary and a class the lint takes.
+	w.Reset()
+	g := &guardedRun{story: closure.M5Story, stage: "DH-S-50", lane: guarded.Windows, batch: &u, commit: "0123456", record: "r.txt", kind: closure.RunKindRehearsal}
+	g.plan.Scenarios = []acceptance.Scenario{{ID: "DH-E-ELECTRONUPDATER-2", Test: "TestIt"}}
+	g.rows(&w, map[string]string{"DH-E-ELECTRONUPDATER-2": "failed"}, []string{"TestIt: versions: N 0.5.0"})
+	if want := "| 0123456 | fail | r.txt | N 0.5.0 | no account | windows | rehearsal | r.txt |\n"; !strings.Contains(w.String(), want) {
+		t.Errorf("a failed updater row:\n%s\nwant %s", w.String(), want)
 	}
 }
 

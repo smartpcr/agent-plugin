@@ -227,6 +227,11 @@ jobs:
           $work = Join-Path $env:RUNNER_TEMP 'updater2'
           $record = "docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-windows-$($env:GITHUB_SHA.Substring(0, 7)).txt"
           $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+          # The runner's own temp path makes the scenario's control socket path longer
+          # than the 108 bytes Windows allows (run 52712737599: "bind: invalid argument").
+          $short = Join-Path (Split-Path -Qualifier $env:RUNNER_TEMP) 't'
+          New-Item -ItemType Directory -Force -Path $short | Out-Null
+          $env:TEMP = $env:TMP = $short
           $server = Start-Process -FilePath $python -ArgumentList @('-m', 'http.server', '8471', '--bind', '127.0.0.1', '--directory', "`"$(Join-Path $work 'feed')`"") -PassThru -RedirectStandardError (Join-Path $work 'feed-server.log')
           try {
             $env:DSH_UPDATE_FEED_URL = 'http://127.0.0.1:8471'
