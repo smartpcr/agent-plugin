@@ -225,6 +225,7 @@ func pwshErrors(t *testing.T, pwsh string, scripts []runScript) []string {
 // on every host, and each pwsh script through the PowerShell parser when pwsh is on
 // PATH. Fixtures prove an unknown label, a bad needs and an unterminated if fail.
 func TestWorkflowsLint(t *testing.T) {
+	t.Parallel()
 	pwsh, _ := exec.LookPath("pwsh")
 	for _, path := range workflowFiles(t) {
 		for _, e := range actionlintErrors(t, path) {

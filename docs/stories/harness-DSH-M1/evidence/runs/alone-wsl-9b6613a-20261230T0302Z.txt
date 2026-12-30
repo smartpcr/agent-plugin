@@ -1,0 +1,35 @@
+run: test TestSessionFeedbackStatusIsOfTheConfirmedUpload
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestSessionFeedbackStatusIsOfTheConfirmedUpload$' ./internal/ui/feedbackui
+limits: GOFLAGS=-p=16 GOMAXPROCS=16 CARGO_BUILD_JOBS=16 RUST_TEST_THREADS=16; go version go1.27.5 linux/amd64
+commit: 9b6613aa7940288ac539b9dafa2421282d3710a8
+tree: clean
+started: 2026-12-30T04:12:12Z
+-test.shuffle 1798603940970460041
+=== RUN   TestSessionFeedbackStatusIsOfTheConfirmedUpload
+--- PASS: TestSessionFeedbackStatusIsOfTheConfirmedUpload (0.66s)
+=== RUN   TestSessionFeedbackStatusIsOfTheConfirmedUpload
+--- PASS: TestSessionFeedbackStatusIsOfTheConfirmedUpload (0.47s)
+=== RUN   TestSessionFeedbackStatusIsOfTheConfirmedUpload
+--- PASS: TestSessionFeedbackStatusIsOfTheConfirmedUpload (0.49s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/feedbackui	2.789s
+ended: 2026-12-30T04:12:23Z
+exit: 0
+run: coverage TestAPinChangeRedrawsTheRowMenu
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set -coverpkg=./... -o /home/dsh/src/s75-9b6613a-alone-out/cov/alone.test github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav
+command: GOWORK=off /home/dsh/src/s75-9b6613a-alone-out/cov/alone.test '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestAPinChangeRedrawsTheRowMenu$' '-test.gocoverdir=/home/dsh/src/s75-9b6613a-alone-out/cov/covdata'
+GOCOVERDIR: /home/dsh/src/s75-9b6613a-alone-out/cov/covdata
+limits: GOFLAGS=-p=16 GOMAXPROCS=16 CARGO_BUILD_JOBS=16 RUST_TEST_THREADS=16; go version go1.27.5 linux/amd64
+commit: 9b6613aa7940288ac539b9dafa2421282d3710a8
+tree: clean
+started: 2026-12-30T04:13:26Z
+=== RUN   TestAPinChangeRedrawsTheRowMenu
+--- PASS: TestAPinChangeRedrawsTheRowMenu (0.02s)
+=== RUN   TestAPinChangeRedrawsTheRowMenu
+--- PASS: TestAPinChangeRedrawsTheRowMenu (0.02s)
+=== RUN   TestAPinChangeRedrawsTheRowMenu
+--- PASS: TestAPinChangeRedrawsTheRowMenu (0.02s)
+PASS
+coverage: 3.1% of statements in ./...
+ended: 2026-12-30T04:13:32Z
+exit: 0

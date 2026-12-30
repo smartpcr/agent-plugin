@@ -1,6 +1,8 @@
 package guarded
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -508,6 +510,142 @@ func TestBatchOfDHS52(t *testing.T) {
 		}
 		if got := b.MissingListings(id, "TestIt", append(lines[1:], "TestOther: "+b.Listings[id][0]+": []")); !slices.Equal(got, b.Listings[id][:1]) {
 			t.Errorf("%s: missing %v, want %v", id, got, b.Listings[id][:1])
+		}
+	}
+}
+
+// The DH-S-54 batch runs the plan's IDs on both lanes and records the macOS rows
+// as not run; DH-E-XFORGE-3 starts only when both test repositories are named,
+// and is dropped once, for the first that is not; DH-E-SUBAGENT-7 starts only when
+// a Codex executable is named.
+func TestBatchOfDHS54(t *testing.T) {
+	b := Batches["54.7"]
+	if want := closure.M5GuardedBatches["54.7"].Scenarios; !slices.Equal(b.IDs, want) {
+		t.Errorf("54.7 runs %v, the closure gate asks for %v", b.IDs, want)
+	}
+	if !b.RunsOn(WSL) || !b.RunsOn(Windows) || !b.MacOS || !b.SecretScan {
+		t.Errorf("54.7 lanes %v, macOS %v, secret scan %v; want both lanes, the macOS rows and the scan", b.Lanes, b.MacOS, b.SecretScan)
+	}
+	if start, dropped := b.Unprovided(b.IDs, func(string) (string, bool) { return "", false }); slices.Contains(start, "DH-E-SUBAGENT-7") || !slices.Equal(dropped["codex"], []string{"DH-E-SUBAGENT-7"}) {
+		t.Errorf("no Codex named: starts %v and drops %v", start, dropped)
+	}
+	for _, tc := range []struct{ github, gitlab, dropped string }{
+		{"", "", "github-test-repo"},
+		{"", "a/b", "github-test-repo"},
+		{"a/b", "", "gitlab-test-repo"},
+		{"a/b", "a/b", ""},
+	} {
+		in := map[string]string{GitHubRepoInput: tc.github, GitLabRepoInput: tc.gitlab, CodexInput: "/opt/codex"}
+		start, dropped := b.Unprovided(b.IDs, func(n string) (string, bool) { v, ok := in[n]; return v, ok })
+		if slices.Contains(start, "DH-E-XFORGE-3") != (tc.dropped == "") || tc.dropped != "" && (len(dropped) != 1 || !slices.Equal(dropped[tc.dropped], []string{"DH-E-XFORGE-3"})) {
+			t.Errorf("%+v: starts %v and drops %v", tc, start, dropped)
+		}
+	}
+	for _, id := range b.IDs {
+		if len(b.Listings[id]) == 0 {
+			t.Errorf("%s names no listing", id)
+		}
+	}
+}
+
+// Every scratch repository and every route owes its own listings: one's never
+// stand for another's, and an after listing that differs from before is no proof
+// of a cleanup.
+func TestMissingListingsPerRepository(t *testing.T) {
+	b := Batches["54.7"]
+	repo := func(by, name string) []string {
+		return []string{
+			by + ": worktrees before: " + name + `: "` + name + ` main"`, by + ": branches before: " + name + `: ["main 1"]`,
+			by + ": worktrees after: " + name + `: "` + name + ` main"`, by + ": branches after: " + name + `: ["main 1"]`,
+		}
+	}
+	cc, cp := "TestIt/claude-code", "TestIt/copilot-cli"
+	const tree = `/r/a/.agents/worktrees/x`
+	gone := func(files string) string {
+		return `TestIt: checkout left behind: a: "` + tree + `" on "dsh-x" with ` + files
+	}
+	// one is repository a with after as its two after listings, and more lines.
+	one := func(trees, branches string, more ...string) []string {
+		return append([]string{`TestIt: worktrees before: a: "/r/a 1 [main]"`, `TestIt: branches before: a: ["main 1"]`,
+			`TestIt: worktrees after: a: ` + trees, `TestIt: branches after: a: ` + branches, "TestIt: versions: git 2"}, more...)
+	}
+	leftTrees, leftBranches := `"/r/a 1 [main]\n`+tree+` 2 [dsh-x]"`, `["dsh-x 2" "main 1"]`
+	differs := []string{"worktrees after: a (differs from before)", "branches after: a (differs from before)"}
+	both := append(append(repo("TestIt", "a"), repo("TestIt", "b")...), "TestIt: versions: git 2")
+	routes := append(append(repo(cc, "a"), repo(cp, "a")...), cc+": versions: git 2", cp+": versions: git 2")
+	for _, tc := range []struct {
+		name  string
+		lines []string
+		want  []string
+	}{
+		{"nothing", nil, worktreeListings},
+		{"both repositories", both, nil},
+		{"one repository's after listing is missing", slices.Delete(slices.Clone(both), 6, 7), []string{"worktrees after: b"}},
+		{"one repository was never listed after", append(slices.Clone(both[:6]), both[8]), []string{"worktrees after: b", "branches after: b"}},
+		{"the after listings are another repository's", append(append(slices.Clone(both[:2]), repo("TestIt", "c")[2:]...), both[8]),
+			[]string{"worktrees after: a", "branches after: a", "worktrees before: c", "branches before: c"}},
+		{"a branch is left", append(slices.Clone(both[:7]), `TestIt: branches after: b: ["dsh-x 2" "main 1"]`, both[8]), []string{"branches after: b (differs from before)"}},
+		{"no listing names a repository", []string{"TestIt: worktrees before: x", "TestIt: branches before: : [\"main 1\"]", "TestIt: worktrees after: x", "TestIt: branches after: x", "TestIt: versions: git 2"},
+			[]string{"worktrees before (malformed)", "worktrees after (malformed)", "branches before (malformed)", "branches after (malformed)"}},
+		{"a listing lists nothing", one(`"/r/a 1 [main]"`, `[]`), []string{"branches after (malformed)", "branches after: a"}},
+		{"a repository is listed twice, differently", append(slices.Clone(both), `TestIt: branches after: b: ["dsh-x 2"]`),
+			[]string{"branches after: b (listed twice, differently)", "branches after: b (differs from before)"}},
+		{"a repository is listed twice, alike", append(slices.Clone(both), both[7]), nil},
+		{"a named dirty checkout is left with its branch", one(leftTrees, leftBranches, gone(`["?? draft.txt"]`)), nil},
+		{"a checkout is left and not named", one(leftTrees, leftBranches), differs},
+		{"a checkout with no file is left", one(leftTrees, leftBranches, gone(`[]`)), append([]string{"checkout left behind: a (names no file)"}, differs...)},
+		{"another branch is left beside the named checkout", one(leftTrees, `["dsh-x 2" "dsh-y 2" "main 1"]`, gone(`["?? draft.txt"]`)), differs[1:]},
+		{"the user's branch went with the named checkout left", one(leftTrees, `["dsh-x 2"]`, gone(`["?? draft.txt"]`)), differs[1:]},
+		{"the named checkout is not there", one(`"/r/a 1 [main]"`, `["main 1"]`, gone(`["?? draft.txt"]`)), differs},
+		{"both routes", routes, nil},
+		{"one route's after listing is missing", slices.Delete(slices.Clone(routes), 7, 8), []string{"branches after of copilot-cli"}},
+		{"one route names no version", routes[:9], []string{"versions of copilot-cli"}},
+	} {
+		if got := b.MissingListings("DH-E-XFORGE-2", "TestIt", tc.lines); !slices.Equal(got, tc.want) && len(got)+len(tc.want) > 0 {
+			t.Errorf("%s: missing %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	for _, id := range []string{"DH-E-XFORGE-1", "DH-E-XFORGE-4", "DH-E-SUBAGENT-7"} {
+		if got := b.AccountClass(id); got != "signed-in-route" {
+			t.Errorf("%s runs on account class %q, want the signed-in route", id, got)
+		}
+	}
+	if got := b.AccountClass("DH-E-XFORGE-2"); got != "none (keyless)" {
+		t.Errorf("DH-E-XFORGE-2 runs on account class %q, want a label the records gate accepts", got)
+	}
+}
+
+// CodeHost asks the client about its sign-in, then about the repository, tells
+// neither the repository nor more than how the client ended, and asks nothing of
+// a name that is no repository.
+func TestCodeHost(t *testing.T) {
+	for _, tc := range []struct {
+		client, repo, fails string
+		asked               int
+		err                 string
+	}{
+		{"gh", "owner/scratch", "", 2, ""},
+		{"glab", "group/sub/scratch", "", 2, ""},
+		{"gh", "owner/scratch", "auth", 1, "gh auth status: exit status 1"},
+		{"glab", "owner/scratch", "repo", 2, "glab repo view: exit status 1"},
+		{"gh", "scratch", "", 0, "not named <owner>/<name>"},
+		{"gh", "--web/scratch", "", 0, "not named <owner>/<name>"},
+		{"gh", "https://user:pw@github.com/owner/scratch", "", 0, "not named <owner>/<name>"},
+		{"hub", "owner/scratch", "", 0, "no code host"},
+	} {
+		var asked []string
+		err := CodeHost(t.Context(), tc.client, tc.repo, func(_ context.Context, name string, args ...string) error {
+			asked = append(asked, name+" "+strings.Join(args, " "))
+			if args[0] == tc.fails {
+				return errors.New("exit status 1")
+			}
+			return nil
+		})
+		if len(asked) != tc.asked || (err != nil) != (tc.err != "") || err != nil && (!strings.Contains(err.Error(), tc.err) || strings.Contains(err.Error(), "scratch")) {
+			t.Errorf("%s %s failing %q: asked %q, %v; want %d questions and %q", tc.client, tc.repo, tc.fails, asked, err, tc.asked, tc.err)
+		}
+		if len(asked) == 2 && !strings.HasSuffix(asked[1], "/"+tc.repo) {
+			t.Errorf("the repository asked about is %q, want %s", asked[1], tc.repo)
 		}
 	}
 }

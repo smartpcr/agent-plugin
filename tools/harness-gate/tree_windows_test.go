@@ -66,6 +66,7 @@ const treeTestWait = 30 * time.Second
 // TestHoldTreeKillWaitsForTheTree: when the kill returns, every process of the
 // tree has ended, so the directory they ran in can be removed at once.
 func TestHoldTreeKillWaitsForTheTree(t *testing.T) {
+	t.Parallel()
 	const rounds = 20
 	script := filepath.Join(t.TempDir(), "tree.cmd")
 	body := "@start /b \"\" cmd /c \"ping -n 60 127.0.0.1 >nul & rem\"\r\n@ping -n 60 127.0.0.1 >nul\r\n"

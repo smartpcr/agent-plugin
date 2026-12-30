@@ -154,7 +154,17 @@ func (r *attachRig) session(dir string) string {
 // returns the turn's events and the approvals' texts.
 func (r *attachRig) turn(sid, step, prompt string) ([]protocol.Event, []string) {
 	r.t.Helper()
-	var last int64
+	evs, asked := r.send(sid, step, r.fill(sid, step, prompt))
+	if end := turnEnd(r.t, evs); end.Reason.Kind != "completed" {
+		r.t.Fatalf("%s: the turn ended %+v, want completed", step, end.Reason)
+	}
+	return evs, asked
+}
+
+// fill opens sid's page and puts prompt into its composer; it returns the
+// session's last event before it.
+func (r *attachRig) fill(sid, step, prompt string) (last int64) {
+	r.t.Helper()
 	for _, e := range storedHistory(r.t, r.s, r.s.Home, sid) {
 		last = max(last, e.Seq)
 	}
@@ -168,6 +178,14 @@ func (r *attachRig) turn(sid, step, prompt string) ([]protocol.Event, []string) 
 		r.t.Fatalf("%s: the page has no composer", step)
 	}
 	uisetAwait(r.t, b, time.Minute, step+": the prompt drawn in the editor", fmt.Sprintf(attachDrawn, jsString(prompt[max(0, len(prompt)-20):])))
+	return last
+}
+
+// send sends what fill put into the composer, allows each approval once and
+// returns the events after last, until the turn's end, and the approvals' texts.
+func (r *attachRig) send(sid, step string, last int64) ([]protocol.Event, []string) {
+	r.t.Helper()
+	b := r.c.active(r.t)
 	if err := b.Click("#composer-send"); err != nil {
 		r.t.Fatalf("%s: sending the prompt: %v", step, err)
 	}
@@ -199,9 +217,6 @@ func (r *attachRig) turn(sid, step, prompt string) ([]protocol.Event, []string) 
 	if !ended {
 		page, _ := browser.Eval[string](b, `(document.querySelector('main') || document.body).innerText.slice(-3000)`)
 		r.t.Fatalf("%s: the turn did not end within %s; approvals: %q; %d events; the page:\n%s", step, attachTurn, asked, len(evs), page)
-	}
-	if end := turnEnd(r.t, evs); end.Reason.Kind != "completed" {
-		r.t.Fatalf("%s: the turn ended %+v, want completed", step, end.Reason)
 	}
 	return evs, asked
 }

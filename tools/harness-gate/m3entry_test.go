@@ -65,6 +65,7 @@ func TestM3EntryStatusOnlyGolden(t *testing.T) {
 // closed, --stage DH-S-22 is refused while the 21.13 rows read not run; m2_closed
 // enters the story.
 func TestM3StageEntryGolden(t *testing.T) {
+	t.Parallel()
 	code, stdout, stderr := runClosureGate(t, "entry", "--story", "harness:DSH-M3", "--stage", "DH-S-22", "--root", m3EntryTree(t, "m2_closed_s21_open"))
 	if code != 1 || stderr != "" {
 		t.Errorf("m2_closed_s21_open --stage DH-S-22: exit %d, want 1; stderr:\n%s", code, stderr)
@@ -88,6 +89,7 @@ func TestM3StageEntryGolden(t *testing.T) {
 // record refuses ready, close and records for harness:DSH-M3, naming the evidence
 // file and every unmet entry condition. The M2 commands are unchanged (their goldens).
 func TestM3RecordsRefusedBeforeEntry(t *testing.T) {
+	t.Parallel()
 	root := m3EntryTree(t, "m2_open")
 	s19 := filepath.Join("testdata", "closure", "m3", "ready_open", "docs", "stories", "harness-DSH-M3", "evidence", "DH-S-19.md")
 	src, err := os.ReadFile(s19)
@@ -138,11 +140,13 @@ func TestM3EntryUsage(t *testing.T) {
 // closure record lists every M2 deliverable, the M2 milestone holds with "M2 reached:
 // yes" and built-through is at least DH-S-18; otherwise it names exactly those unmet.
 func TestM3EntryLiveAgreesWithRecords(t *testing.T) {
+	t.Parallel()
 	code, stdout := assertM3EntryAgrees(t, filepath.Join("..", ".."))
 	t.Logf("live M3 entry (exit %d):\n%s", code, stdout)
 }
 
 func TestM3EntryOracleOverFixtures(t *testing.T) {
+	t.Parallel()
 	for _, tree := range []string{"m2_open", "m2_status_only", "m2_closed", "m2_closed_s21_open"} {
 		t.Run(tree, func(t *testing.T) { assertM3EntryAgrees(t, m3EntryTree(t, tree)) })
 	}
@@ -359,6 +363,7 @@ func oracleBuiltThrough(t *testing.T, root string) int {
 // a deleted owed Windows row, and a DH-S-17 acceptance row deleted (S17 no longer
 // closes in its mode). Each refuses the M3 entry naming that row or stage alone.
 func TestM3EntryOracleOverDamagedMilestone(t *testing.T) {
+	t.Parallel()
 	const s16, s17 = "DH-S-16.md", "DH-S-17.md"
 	for _, tc := range []struct {
 		name, file, old, new, want string
@@ -401,6 +406,7 @@ func TestM3EntryOracleOverDamagedMilestone(t *testing.T) {
 // index among the entry conditions; entry --stage DH-S-22 names the index for both
 // the story and the stage entry. For harness:DSH-M2 a missing index is still exit 2.
 func TestM3EntryNamesAMissingIndex(t *testing.T) {
+	t.Parallel()
 	root := m3EntryTree(t, "m2_open")
 	ev := filepath.Join(root, "docs", "stories", "harness-DSH-M3", "evidence")
 	if err := os.MkdirAll(ev, 0o755); err != nil {

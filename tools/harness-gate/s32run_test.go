@@ -155,6 +155,7 @@ func recordSum(t *testing.T, rec string) {
 // in a failed run or in a --log alone makes the record's exit 1, naming the file,
 // line and kind, never the value; a clean run's record passes.
 func TestS32RunnerSecretScanFailsALeakedKey(t *testing.T) {
+	t.Parallel()
 	const key = "owner-key-0123456789"
 	const token = "session-tok-9876543210"
 	for _, tc := range []struct {

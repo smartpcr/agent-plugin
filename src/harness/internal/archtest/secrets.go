@@ -21,6 +21,11 @@ var RevealCallers = []string{
 	// The keyed routes (DH-D-LLM-4): Reveal() is called once, in keyed.call,
 	// straight into the wire's auth header; the wire packages never see a Value.
 	"internal/llm/provider/keyed",
+	// The remote speech provider (DH-D-XCUA-4): Reveal() is called once per
+	// transcription, in its component's credential resolver, after Store.Resolve
+	// (which releases the value for masking), straight into the Authorization
+	// header of the one request to the endpoint the speech-audio permit allows.
+	"internal/x/speech/remote",
 	// The plugin host (DH-D-EXT-4): Reveal() is called once per start, in
 	// host.credentials, on a lease of a credential.use mapping, straight into
 	// that child's environment entry; the value is masked in its diagnostics

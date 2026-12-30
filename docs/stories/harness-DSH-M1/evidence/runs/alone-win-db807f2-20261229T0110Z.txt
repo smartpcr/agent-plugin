@@ -1,0 +1,19 @@
+run: test TestViewerAccessOverEveryRegisteredRoute
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestViewerAccessOverEveryRegisteredRoute$' ./internal/x/sessionshare
+commit: db807f252e98bde97d1173c82a34eb4991a2e176
+tree: clean
+started: 2026-12-29T06:32:31Z
+-test.shuffle 1798526039953710000
+=== RUN   TestViewerAccessOverEveryRegisteredRoute
+dsh: a browser signed in as owner (Go-http-client/1.1) at 2026-12-28T22:34:00-08:00; to sign every browser out, POST http://127.0.0.1:51966/auth/revoke-all
+--- PASS: TestViewerAccessOverEveryRegisteredRoute (3.94s)
+=== RUN   TestViewerAccessOverEveryRegisteredRoute
+dsh: a browser signed in as owner (Go-http-client/1.1) at 2026-12-28T22:34:05-08:00; to sign every browser out, POST http://127.0.0.1:53324/auth/revoke-all
+--- PASS: TestViewerAccessOverEveryRegisteredRoute (4.76s)
+=== RUN   TestViewerAccessOverEveryRegisteredRoute
+dsh: a browser signed in as owner (Go-http-client/1.1) at 2026-12-28T22:34:10-08:00; to sign every browser out, POST http://127.0.0.1:64022/auth/revoke-all
+--- PASS: TestViewerAccessOverEveryRegisteredRoute (4.21s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare	14.508s
+ended: 2026-12-29T06:34:14Z
+exit: 0

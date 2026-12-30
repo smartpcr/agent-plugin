@@ -54,6 +54,7 @@ func gitScratch(t *testing.T, name string) (string, string) {
 // file exits 2 naming both paths, writes no file and starts no gate (M1-G-TOOL-12;
 // DH-T-TOOLCHAIN-9).
 func TestEvidenceRefusesDirtyTree(t *testing.T) {
+	t.Parallel()
 	root, _ := gitScratch(t, "unformatted-file")
 	if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("draft\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -85,6 +86,7 @@ func TestEvidenceRefusesDirtyTree(t *testing.T) {
 // the teed output, the exit status and a SHA-256 of every byte before it
 // (M1-G-TOOL-12, M1-G-TOOL-18; DH-T-TOOLCHAIN-9).
 func TestEvidenceRecordsHeaderOutputAndDigest(t *testing.T) {
+	t.Parallel()
 	root, head := gitScratch(t, "unformatted-file")
 	record := filepath.Join(t.TempDir(), "run.txt")
 	var stdout, stderr bytes.Buffer
@@ -151,6 +153,7 @@ func TestEvidenceRecordsHeaderOutputAndDigest(t *testing.T) {
 // TestEvidenceChildrenRunWithCI: every child of an evidence run sees CI=1, a passing
 // run records exit 0, and a failed write is a setup error (DH-T-TOOLCHAIN-9).
 func TestEvidenceChildrenRunWithCI(t *testing.T) {
+	t.Parallel()
 	root, head := gitScratch(t, "race-seeded")
 	cfg := newTestConfig(t, root)
 	cfg.Environ = setEnv(cfg.Environ, "CI=")
@@ -186,6 +189,7 @@ func TestEvidenceChildrenRunWithCI(t *testing.T) {
 // still ends its output with the first failed gate, so the record's last output line
 // classifies it as a run that stopped there would.
 func TestEvidenceKeepGoingRecordsEveryGate(t *testing.T) {
+	t.Parallel()
 	root, head := gitScratch(t, "race-seeded")
 	cfg := newTestConfig(t, root)
 	cfg.KeepGoing = true

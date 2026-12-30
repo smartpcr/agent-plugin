@@ -39,6 +39,7 @@ func runClosureGate(t *testing.T, args ...string) (int, string, string) {
 // implementation-plan Stage 1.1 step 5: open and not ready, open and ready, closed
 // and ready, closed and not ready.
 func TestStageClosureGolden(t *testing.T) {
+	t.Parallel()
 	trees := []string{"open_not_ready", "open_ready", "closed_ready", "closed_not_ready"}
 	var got strings.Builder
 	for _, tree := range trees {
@@ -72,6 +73,7 @@ func TestStageClosureGolden(t *testing.T) {
 // The exit codes the golden records, asserted directly so a regenerated golden
 // cannot silently flip a refusal into a pass.
 func TestStageClosureExitCodes(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		tree, sub string
 		code      int
@@ -102,6 +104,7 @@ func TestStageClosureExitCodes(t *testing.T) {
 // states. closed_not_ready (one row not run, status closed) is refused
 // closed-but-not-ready.
 func TestStageClosureS17Golden(t *testing.T) {
+	t.Parallel()
 	trees := []string{"open_not_ready", "open_ready", "closed_ready", "closed_not_ready"}
 	var got strings.Builder
 	for _, tree := range trees {
@@ -135,6 +138,7 @@ func TestStageClosureS17Golden(t *testing.T) {
 // The DH-S-17 exit codes, asserted directly so a regenerated golden cannot flip a
 // refusal into a pass.
 func TestStageClosureS17ExitCodes(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		tree, sub string
 		code      int
@@ -223,6 +227,7 @@ func s18Tree(t *testing.T, status string, ready bool) string {
 // states, against the committed index and variants.md. The committed record itself is
 // judged by TestRecordLiveS18 once its runs are recorded.
 func TestStageClosureS18Golden(t *testing.T) {
+	t.Parallel()
 	var got strings.Builder
 	for _, st := range s18States {
 		for _, sub := range []string{"ready", "close"} {
@@ -255,6 +260,7 @@ func TestStageClosureS18Golden(t *testing.T) {
 // The DH-S-18 exit codes, asserted directly so a regenerated golden cannot flip a
 // refusal into a pass; a not-ready state names the variant not run (M2-DOD-4).
 func TestStageClosureS18ExitCodes(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		state, sub string
 		code       int
@@ -436,6 +442,7 @@ func TestRecordLiveS18(t *testing.T) {
 // block (closed_ready records LLM-3's as failed); a missing or not-run leg does, even
 // while the claude-code leg of the same scenario passed.
 func TestS17CopilotLegKept(t *testing.T) {
+	t.Parallel()
 	const tree = "closed_ready"
 	recPath := filepath.FromSlash(closure.RecordPath(closure.DefaultStory, "DH-S-17"))
 	src, err := os.ReadFile(filepath.Join("testdata", "closure", tree, recPath))
@@ -530,6 +537,7 @@ func TestStageClosureUsage(t *testing.T) {
 // TestRecordsCreated: the seven records and closure.md as Stage 1.1 created them
 // hold their shape, and a record missing a sec. 7.3 field is refused.
 func TestRecordsCreated(t *testing.T) {
+	t.Parallel()
 	root := closureTree(t, filepath.Join("testdata", "records", "created"))
 	if code, stdout, stderr := runClosureGate(t, "records", "--root", root); code != 0 {
 		t.Fatalf("records on the created tree: exit %d\n%s%s", code, stdout, stderr)
