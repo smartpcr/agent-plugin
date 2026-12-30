@@ -957,6 +957,31 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_updater_post_merge_evidence_on_main$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
   quoted in the body of #1020 under *Filtered e2e command (P-195)*, which the suite leaves out of what it judges.
+- `evidence_record_repair_recovery_page_notices_and_feedback_dialog_repair_on_main` (prefix `pnf`) proves Stage 22.16
+  (P-266, P-267, P-270, P-271): the reload prompt, the sign-in notice, the feedback dialog, the prompt helper and the browser lane's
+  split. Merged #1026's head X is also its proof commit C: the review fix `54f930e5` changed `src/harness` after the
+  first C, so the whole proof was made again on X, and only this stage's e2e commits may follow C. Scenarios 4 to 8
+  run the stage's browser tests at X, scenario 4 and 5's in Chrome on the Windows lane host and in its WSL
+  distribution. A step that says what a test finds reads that check in the source of the test that ran. Scenario 1 judges
+  both `lane.json` files of the lane run on C, scenario 2 #1026's *Page repairs (P-266)* block; both need a signed-in `gh`
+  and fail once GitHub drops the artifacts (2027-03-29). A run that failed only because Chrome did not start within its
+  10 s is made again, at most three times in all, and each attempt is printed; any other failure stands. All runs end
+  120 s before the test's deadline, like the other suites'. **Keep `-timeout 30m`** (P-195 (7)): the runs of all scenarios
+  then go one after another. Under go test's default 10 minutes they overlap in three rows. The
+  suite holds itself to the lane's first 16 cores, the fast ones of the lane machine: the prompt run then took 263 s, and
+  480 s without. On a loaded machine Chrome can still start too late or a run be cut off, and the suite fails.
+  **Scenario 9 runs at R270, not at X** (P-270 (6)): R270 is the squash commit of Stage 22.19, which the suite looks up with
+  `gh` by that stage's branch. At X `TestLaneOpenInAndCreatePlugin` has a race: it finds `#session-panel-toggle` and clicks
+  it in a later call, and the redraw of `#shell-header` after a connect can replace it in between (`Could not find node with
+  given id`). The suite refuses a test that still opens the panel that way. It also reads the *Lane click repair (P-270)* block
+  of Stage 22.19's PR. It is #1034. When R270 cannot be read, scenarios 2 and 9 fail with `fail (dependency: R270)`; they never skip.
+  Scenario 3 judges the independent review of the merged sign-in files, which a reviewer agent posted on #1026 (P-271); the
+  suite reads it and never writes one.
+  A run filtered to one scenario starts only what that one needs. `TestPnf*` hold
+  the negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_page_notices_and_feedback_dialog_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is quoted in the
+  body of #1026 under *Filtered e2e command (P-195)*.
 - `external_children_client_tools_connectors_and_authored_plugins_plugin_and_connector_guarded_rehearsal`
   (prefix `pcg`) proves Stage 5.10 (DH-S-52, P-213, P-214). The sign-out scenarios run `mcp.fleet`, the
   connections page's routes and a stored session in process, on the kit's stub MCP servers and fake issuer.
@@ -1231,6 +1256,18 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `settled by P-264.` When two runs have the same D, the *Dispatches* rows decide which one counts. The suite uses
   the `wte`, `hrd`, `mcr`, `mapc`, `blr`, `sab`, `dbc`, `wct` and `pts` suites' helpers:
   `GOWORK=off go -C src/harness test -v -timeout 30m -tags e2e -run '^TestE2E_senders_uploads_importer_and_updater_updater_and_page_update_status$' ./test/e2e/harness-DSH-M5/`.
+- `evidence_record_repair_recovery_browser_lane_open_in_click_repair_on_main` (prefix `lor`) proves Stage 22.19
+  (P-270): both openings of the session panel in `TestLaneOpenInAndCreatePlugin`, and the board's turn-on press, are one
+  wait each that no redraw can part. Scenario 1 runs the repaired tests in a clean worktree of merged #1034's head, ten
+  times per site, while an overlay redraws `#shell-header` through `htmx.swap`; it needs the Windows lane machine with
+  Chrome and Go 1.27.5 and fails elsewhere. The probe is `testdata/lor/forced_probe.txt`, byte for byte the one the PR
+  quotes. Scenarios 2 to 4 check git and #1034's *Lane click repair (P-270)* block: the audit's verdicts by the plan's
+  rule, no weakened check, and the quoted sessions, which the same judges read as scenario 1's. Scenarios 2 and 4 need a
+  signed-in `gh`; all need a full-history clone, and 2 to 4 fetch `origin/main`. The suite uses `mcr`'s command runner,
+  `gh` reads and step trace, `pts`'s worktree and `tcr`'s source reader. `TestLor*` hold the negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_browser_lane_open_in_click_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
+  quoted in the body of #1034 under *Filtered e2e command (P-195)*.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
