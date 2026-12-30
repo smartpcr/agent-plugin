@@ -63,6 +63,10 @@ type Service interface {
 	// Removed is the session's operations whose checkout a cleanup removed, or
 	// somebody by hand (still Done): each is one Restore can put back.
 	Removed(ctx context.Context, id session.ID) ([]Op, error)
+	// Missing is the worktree the session is in when its directory is gone and
+	// Restore can bring it back, does so now or was cut short; "" otherwise. The
+	// session would go on in its project without it.
+	Missing(ctx context.Context, id session.ID) (string, error)
 	// Inspect reads the checkout a live session works in. It changes nothing, so
 	// a read-only session's is read too.
 	Inspect(ctx context.Context, id session.ID, lim ReadLimits) (Checkout, error)
@@ -503,9 +507,8 @@ func record(ctx context.Context, x session.Session, p Payload, types ...*event.T
 
 // guard is the seam's workdir.Guard. It keeps a move of the seam's own from
 // undoing somebody else's, and has a session that somebody else moved out of its
-// worktree leave it. It refuses the recovery of a session whose worktree was
-// removed while Restore can bring it back: whether to go on in the project is the
-// user's choice.
+// worktree leave it. It refuses the recovery of a session whose worktree is
+// Missing: whether to go on in the project is the user's choice.
 func (s *Seam) guard(ctx context.Context, id session.ID, _ string) (settled func(), err error) {
 	if from, own := ctx.Value(ownMove{}).(string); own {
 		x, err := s.live(id)
@@ -533,9 +536,9 @@ func (s *Seam) guard(ctx context.Context, id session.ID, _ string) (settled func
 	}, nil
 }
 
-// restorable is an error when Restore can bring back the directory id is in, the
-// top of its worktree. A session deeper in it is not held back: its directory
-// need not be on the branch.
+// restorable is an error when the directory id is in, the top of its worktree, is
+// Missing. A session deeper in it is not held back: its directory need not be on
+// the branch.
 func (s *Seam) restorable(ctx context.Context, id session.ID) error {
 	x, ok := s.d.Sessions.Get(id)
 	if !ok {
@@ -548,15 +551,15 @@ func (s *Seam) restorable(ctx context.Context, id session.ID) error {
 	if at, err := s.where(ctx, x); err != nil || !same(at, st.Current.Path) {
 		return err
 	}
-	ops, err := s.Removed(ctx, id)
-	if slices.ContainsFunc(ops, func(o Op) bool { return o.Path == st.Current.Path }) {
-		return herr.Newf(workdir.CodeUnavailable, "worktree %s was removed; restore it or leave it", st.Current.Path)
+	path, err := s.Missing(ctx, id)
+	if path != "" {
+		return herr.Newf(workdir.CodeUnavailable, "worktree %s was removed; restore it or leave it", path)
 	}
 	return err
 }
 
 // siteOf is the site Restore puts op back from. A session that is still in the
-// removed checkout has no directory to resolve its policy in, and a new one there
+// missing checkout has no directory to resolve its policy in, and a new one there
 // is not what its owner let the sandbox write. So the policy is resolved with an
 // empty directory in place for that long, which keeps the session's mode, its
 // network and its refusals, and Git then writes op's repository, the root op was
@@ -571,7 +574,7 @@ func (s *Seam) siteOf(ctx context.Context, id session.ID, op Op) (*site, error) 
 	if err != nil {
 		return nil, err
 	}
-	if !op.removed() || !same(at, op.Path) || !within(op.Repository, filepath.Dir(op.Path)) {
+	if !same(at, op.Path) || !within(op.Repository, filepath.Dir(op.Path)) {
 		return s.site(ctx, id, op.Repository)
 	}
 	for _, dir := range []string{op.Repository, op.CommonDir} {
@@ -584,7 +587,7 @@ func (s *Seam) siteOf(ctx context.Context, id session.ID, op Op) (*site, error) 
 		return nil, err
 	}
 	if err := os.Mkdir(op.Path, 0o755); errors.Is(err, os.ErrExist) {
-		return s.site(ctx, id, op.Repository) // somebody's: Restore refuses it
+		return s.site(ctx, id, op.Repository) // op's own, or somebody's, which Restore refuses
 	} else if err != nil {
 		unmake()
 		return nil, err

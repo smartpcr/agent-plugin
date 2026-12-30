@@ -37,10 +37,17 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree"
 )
 
-// box stands in for a probed sandbox backend: it starts the command unconfined.
-type box struct{ sandbox.Service }
+// box stands in for a probed sandbox backend: it starts the command unconfined,
+// and before, when set, sees it first.
+type box struct {
+	sandbox.Service
+	before func(argv []string)
+}
 
-func (box) Prepare(context.Context, sandbox.Policy, []string) (sandbox.Launch, error) {
+func (b *box) Prepare(_ context.Context, _ sandbox.Policy, argv []string) (sandbox.Launch, error) {
+	if b.before != nil {
+		b.before(argv)
+	}
 	return sandbox.Untrusted("forge panel test: the probed backend's stand-in"), nil
 }
 
@@ -51,7 +58,8 @@ func (a *app) realTrees() {
 	a.use(workdir.Component, cordis.None{})
 	wd := must(workdir.ServiceKey.Get(a.root))
 	must(sandbox.ResolverKey.Provide(a.root, sandbox.Resolver(&sandboxtest.Resolver{Default: sandbox.WorkspaceWrite, Workdir: wd})))
-	must(sandbox.ServiceKey.Provide(a.root, sandbox.Service(box{})))
+	a.box = &box{}
+	must(sandbox.ServiceKey.Provide(a.root, sandbox.Service(a.box)))
 	a.use(worktree.Component, worktree.Config{})
 }
 
@@ -458,7 +466,7 @@ func TestControlsOfAStoredSession(t *testing.T) {
 // TestRestoreOfAWorktreeRemovedByHand: with the real worktree service, the panel
 // offers Restore once the directory is gone, before and after the session leaves,
 // and either press checks the branch out again (DH-E-XFORGE-4). Until the user chose,
-// a turn is blocked and the session stays where it is.
+// a turn is blocked and the session stays where it is, also while Restore runs.
 func TestRestoreOfAWorktreeRemovedByHand(t *testing.T) {
 	l, repo := home.New(t.TempDir()), t.TempDir()
 	if err := home.Ensure(l); err != nil {
@@ -516,18 +524,29 @@ func TestRestoreOfAWorktreeRemovedByHand(t *testing.T) {
 		op, _, _ = strings.Cut(op, `"`)
 		post(path+"/restore", url.Values{"op": {op}})
 	}
+	const blocked = event.ReasonBlocked + " " + event.ReasonBlocked
+	a.box.before = func(argv []string) {
+		if line := strings.Join(argv, " "); strings.Contains(line, "--no-checkout") {
+			a.box.before = nil
+			prompt("r2", blocked)
+			a.idle(id)
+		}
+	}
 	bring()
+	if n := len(tr.Requests()); n != 0 || a.ends(id) != blocked {
+		t.Fatalf("a prompt during the restore: turns %q and %d model requests, want %q and none", a.ends(id), n, blocked)
+	}
 	if now := must(ws.Of(bg, session.ID(id))).Current; now == nil || now.Path != tree {
 		t.Fatalf("after the restore the session is in %+v, want %s", now, tree)
 	}
-	prompt("r2", event.ReasonBlocked+" "+event.ReasonCompleted)
+	prompt("r3", blocked+" "+event.ReasonCompleted)
 	a.idle(id)
 
 	if err := os.RemoveAll(tree); err != nil {
 		t.Fatal(err)
 	}
 	post(path+"/leave", nil)
-	prompt("r3", event.ReasonBlocked+" "+event.ReasonCompleted+" "+event.ReasonCompleted)
+	prompt("r4", blocked+" "+event.ReasonCompleted+" "+event.ReasonCompleted)
 	a.idle(id)
 	s := a.draw(a.who, id)
 	has(t, s, "Removed: <code>", restore)

@@ -151,6 +151,22 @@ type rig struct {
 	// active are the sessions whose archive mark was cleared again.
 	active map[session.ID]bool
 	flaky  *flakyFlush
+	// onStat, when set, runs after each look of the directory check at a path.
+	onStat func(path string)
+}
+
+// watchedFS is the local file system, which tells the rig of each Stat.
+type watchedFS struct {
+	fs.FS
+	r *rig
+}
+
+func (w watchedFS) Stat(ctx context.Context, ref fs.Ref) (fs.Info, error) {
+	info, err := w.FS.Stat(ctx, ref)
+	if w.r.onStat != nil {
+		w.r.onStat(ref.Path)
+	}
+	return info, err
 }
 
 // flakyFlush is a session whose next fail flushes fail after the append.
@@ -244,14 +260,15 @@ func openHost(t *testing.T, l home.Layout, repo string) *rig {
 	reg := views.New()
 	must(views.Key.Provide(root, reg))
 	must(session.StoreKey.Provide(root, st))
-	must(fs.Key.Provide(root, fs.FS(local.New())))
+	r := &rig{repo: repo, root: root, views: reg, st: st, box: &seam{}}
+	must(fs.Key.Provide(root, fs.FS(watchedFS{local.New(), r})))
 	if err := must(root.Use(workdir.Component, cordis.None{})).Wait(); err != nil {
 		t.Fatal(err)
 	}
-	wd := must(workdir.ServiceKey.Get(root))
-	return &rig{repo: repo, root: root, views: reg, st: st, wd: wd, box: &seam{},
-		res: &sandboxtest.Resolver{Default: sandbox.WorkspaceWrite, Workdir: wd},
-		svc: session.NewService(root, st, session.Config{Folder: reg})}
+	r.wd = must(workdir.ServiceKey.Get(root))
+	r.res = &sandboxtest.Resolver{Default: sandbox.WorkspaceWrite, Workdir: r.wd}
+	r.svc = session.NewService(root, st, session.Config{Folder: reg})
+	return r
 }
 
 func openRig(t *testing.T, cfg worktree.Config, l home.Layout, repo string) *rig {
@@ -602,6 +619,110 @@ func TestRestoreAfterRemovalByHand(t *testing.T) {
 				t.Fatalf("after the restore the session is in the worktree: %v", in)
 			}
 		})
+	}
+}
+
+// refused checks that a tool call of the session finds no directory, and that the
+// session stays in its worktree at path.
+func (r *rig) refused(t *testing.T, id session.ID, path string) {
+	t.Helper()
+	wd, err := r.wd.Ensure(bg, id)
+	if !herr.Has(err, workdir.CodeUnavailable) || wd.Path != path {
+		t.Errorf("a tool call went on in %q: %v, want %s", wd.Path, err, workdir.CodeUnavailable)
+	}
+	if now := must(r.Of(bg, id)).Current; now == nil || now.Path != path {
+		t.Errorf("the session is in worktree %+v, want %s", now, path)
+	}
+}
+
+// A tool call that comes while Restore brings the checkout back does not move the
+// session to its project, nor does one that finds the directory missing just
+// before Restore, or whatever it makes there on the way, puts one in place.
+func TestNoRecoveryWhileRestoreRuns(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, worktree.Config{})
+	h := r.session(t)
+	p := must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"}))
+	if err := os.RemoveAll(p.Path); err != nil {
+		t.Fatal(err)
+	}
+	r.onStat = func(path string) {
+		if path == p.Path && !exists(path) {
+			if err := os.Mkdir(path, 0o755); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	r.refused(t, h.ID(), p.Path)
+	r.onStat = nil
+	if err := os.Remove(p.Path); err != nil {
+		t.Fatal(err)
+	}
+
+	asked := false
+	r.box.before = func(_ sandbox.Policy, argv []string) error {
+		if slices.Contains(argv, "add") {
+			asked = true
+			r.refused(t, h.ID(), p.Path)
+			if got := must(r.Missing(bg, h.ID())); got != p.Path {
+				t.Errorf("missing %q, want %s", got, p.Path)
+			}
+		}
+		return nil
+	}
+	got, err := r.Restore(bg, h.ID(), must(r.Removed(bg, h.ID()))[0].ID)
+	if err != nil || !got.Completed || !asked {
+		t.Fatalf("restore: %+v %v, asked meanwhile %v", got, err, asked)
+	}
+	if in := r.at(t, h.ID()); in != p.Path || must(r.Missing(bg, h.ID())) != "" {
+		t.Fatalf("after the restore the session is at %s, want %s", in, p.Path)
+	}
+}
+
+// A session whose host died during its Restore is held in the missing worktree
+// too, before the sweep and after it, and Restore finishes from inside.
+func TestNoRecoveryAfterACrashedRestore(t *testing.T) {
+	t.Parallel()
+	a, b := twoHosts(t)
+	h := b.session(t)
+	p := must(b.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"}))
+	if err := os.RemoveAll(p.Path); err != nil {
+		t.Fatal(err)
+	}
+	op := must(b.Removed(bg, h.ID()))[0].ID
+	b.box.before = func(_ sandbox.Policy, argv []string) error {
+		if !slices.Contains(argv, "add") {
+			return nil
+		}
+		if err := b.st.Close(bg); err != nil {
+			t.Error(err)
+		}
+		return errRefused
+	}
+	if _, err := b.Restore(bg, h.ID(), op); err == nil {
+		t.Fatal("the restore of a stopped host succeeded")
+	}
+
+	again, _, err := a.svc.Open(bg, nil, h.ID(), session.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = again.Close(bg) })
+	if _, err := a.wd.Attach(bg, again, nil); !herr.Has(err, workdir.CodeUnavailable) {
+		t.Fatalf("attached with %v, want %s", err, workdir.CodeUnavailable)
+	}
+	for _, want := range []worktree.OpState{worktree.Running, worktree.Uncertain} {
+		if ps := must(a.Pending(bg, h.ID())); len(ps) != 1 || ps[0].ID != op || ps[0].State != want {
+			t.Fatalf("pending %+v, want the restore %s", ps, want)
+		}
+		a.refused(t, h.ID(), p.Path)
+		if err := a.Sweep(bg, func(worktree.Op) {}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := a.Restore(bg, h.ID(), op)
+	if err != nil || !got.Completed || !exists(filepath.Join(p.Path, "a.txt")) || a.at(t, h.ID()) != p.Path {
+		t.Fatalf("restore: %+v %v, the session at %s", got, err, a.at(t, h.ID()))
 	}
 }
 

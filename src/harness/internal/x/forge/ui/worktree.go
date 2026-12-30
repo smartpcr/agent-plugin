@@ -5,7 +5,6 @@ import (
 	"context"
 	"net/http"
 	"os"
-	"slices"
 	"sync"
 	"time"
 
@@ -169,22 +168,13 @@ func (p *panel) preStep(_ *cordis.Context, req agent.PreStepRequest, next func(a
 	return agent.Reject{By: Name, Reason: "the worktree of this session could not be created; retry it or continue in the project" + prefixed(": ", m.Error)}, nil
 }
 
-// gone is the worktree id is in when somebody removed it and Restore can bring it
-// back, else "". The next tool call would move the session to its project.
+// gone is the worktree id is in when it is worktree.Service's Missing, else "".
 func (p *panel) gone(id session.ID) (string, error) {
 	ws, ok := p.worktrees()
 	if !ok {
 		return "", nil
 	}
-	st, err := ws.Of(p.life, id)
-	if err != nil || st.Current == nil {
-		return "", err
-	}
-	removed, err := ws.Removed(p.life, id)
-	if slices.ContainsFunc(removed, func(o worktree.Op) bool { return o.Path == st.Current.Path }) {
-		return st.Current.Path, err
-	}
-	return "", err
+	return ws.Missing(p.life, id)
 }
 
 func prefixed(p, s string) string {
