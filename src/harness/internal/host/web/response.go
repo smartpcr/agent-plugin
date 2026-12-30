@@ -316,9 +316,8 @@ var onwardPage = template.Must(template.New("onward").Parse(`<!doctype html>
 <body><main><a href="{{.URL}}">{{.Text}}</a></main></body></html>
 `))
 
-// writeOnward writes onwardPage to url, a path on this origin.
-func writeOnward(w http.ResponseWriter, req *http.Request, url string) {
-	lang := resolveLang(req)
+// writeOnward writes onwardPage in lang to url, a path on this origin.
+func writeOnward(w http.ResponseWriter, lang, url string) {
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
@@ -378,12 +377,11 @@ func (p *Problem) valid() bool {
 // Codes, a status the code does not carry, a status outside the list, or a 429 or
 // 503 without Retry-After (or Retry-After on any other) is replaced by 500
 // web/internal: no route answers outside tech-spec §7.3. A Problem with a Key
-// carries that message in the request's language as its Detail.
-func writeProblem(w http.ResponseWriter, req *http.Request, p *Problem) {
+// carries that message in lang, the request's language, as its Detail.
+func writeProblem(w http.ResponseWriter, req *http.Request, lang string, p *Problem) {
 	if !p.valid() {
 		p = &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: p.RequestID}
 	}
-	lang := resolveLang(req)
 	if p.Key != "" {
 		q := *p
 		r := ui.Req{Lang: lang}

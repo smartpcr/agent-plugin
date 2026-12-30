@@ -42,7 +42,8 @@ func (scenarioOwner) FormToken() string           { return "form-p1" }
 // proves product.Changed replaces the displayed #product-status in the DOM, and
 // that the page's stop entry loads the confirmation, posts it, answers
 // "stopping", and then, the stop having failed (no host.launch is loaded),
-// draws the failure and the form again.
+// draws the failure and the form again. Last, the unload of ui.product in this
+// host, which keeps running, takes the host-gone notice out of the DOM.
 func TestProductInABrowser(t *testing.T) {
 	root := scenario.Tree(t)
 	var origin string
@@ -78,11 +79,12 @@ func TestProductInABrowser(t *testing.T) {
 		}
 	}
 	hub, _ := stream.Key.Lookup(root)
-	sf, err := root.Apply("shell.source", func(ctx *cordis.Context) error { return hub.Register(ctx, shell.Source(sh)) })
+	sf, err := root.Apply("shell.source", func(ctx *cordis.Context) error { return hub.Register(ctx, shell.Source(sh, nil)) })
 	if err != nil || sf.Wait() != nil {
 		t.Fatal(err, sf.Wait())
 	}
-	if pf, err := root.Use(product.Component, product.Config{}); err != nil || pf.Wait() != nil {
+	pf, err := root.Use(product.Component, product.Config{})
+	if err != nil || pf.Wait() != nil {
 		t.Fatal(err, pf.Wait())
 	}
 	s, ok := product.Key.Lookup(root)
@@ -135,4 +137,10 @@ func TestProductInABrowser(t *testing.T) {
 	}
 	await("the stopping notice", is(`!!document.querySelector('#host-stopping')`))
 	await("the failed stop, offered again", is(`!!document.querySelector('#host-stop-failed') && !!document.querySelector('#host-stop-confirm')`))
+
+	if !is(`!!document.querySelector('#shell-notices #product-gone')`)() {
+		t.Fatal("the page has no host-gone notice before the unload")
+	}
+	pf.Dispose()
+	await("the host-gone notice to leave the page with ui.product", is(`!!document.querySelector('#shell-notices') && !document.querySelector('#product-gone')`))
 }

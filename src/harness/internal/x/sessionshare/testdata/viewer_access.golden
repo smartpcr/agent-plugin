@@ -253,6 +253,7 @@ tree.read GET /sessions/{sid}/tree shared:403
 ui.appearance POST /ui/appearance shared:403
 ui.frame.dsh-terminal GET /ui/frames/dsh-terminal shared:403
 ui.keymap GET /ui/keymap shared:403
+ui.language POST /ui/language shared:403
 ui.settings GET /settings shared:403
 ui.shortcuts GET /ui/shortcuts shared:403
 web.provider PUT /settings/connections shared:403

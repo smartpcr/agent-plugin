@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -23,16 +24,28 @@ type Redactor struct {
 	Apply   func(Record) (Record, error)
 }
 
-// Masker masks the values the secret store holds (secret.Store.MaskString).
+// Masker gives what masks the secret store's values: each call looks the store
+// up as it is mounted now and returns every value it has released, with the
+// store itself; with no store the snapshot is empty and the store nil. A pass
+// over a session's records takes one snapshot before its first record and masks
+// every record with it.
 type Masker interface {
-	MaskString(string) string
+	Snapshot() (secret.Snapshot, *secret.Store)
+}
+
+// look is one lookup of the secret store: the store, nil when none is mounted,
+// and what it had released.
+type look struct {
+	known secret.Snapshot
+	store *secret.Store
 }
 
 // BaselineID is the baseline redactor's id; it always runs, and runs last.
 const BaselineID = "baseline"
 
-// baselineVersion is bumped whenever the baseline's patterns change.
-const baselineVersion = 1
+// baselineVersion is bumped whenever the baseline's patterns change, or how it
+// masks. Version 2: released values that overlap are masked as one.
+const baselineVersion = 2
 
 // Mask is what the baseline writes over a secret.
 const Mask = "[redacted]"
@@ -50,18 +63,14 @@ var secretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9\-]{10,}`),
 }
 
-// Baseline is the redactor every upload runs last: it masks the secret store's
-// values (when m is not nil) and credentials of well-known shapes in each
-// payload.
-func Baseline(m Masker) Redactor {
+// Baseline is the redactor every upload runs last: it masks known's values and
+// credentials of well-known shapes in each payload.
+func Baseline(known secret.Snapshot) Redactor {
 	return Redactor{ID: BaselineID, Version: baselineVersion, Apply: func(r Record) (Record, error) {
 		if r.Withheld || len(r.Payload) == 0 {
 			return r, nil
 		}
-		text := string(r.Payload)
-		if m != nil {
-			text = m.MaskString(text)
-		}
+		text := known.MaskString(string(r.Payload))
 		for _, p := range secretPatterns {
 			text = p.ReplaceAllString(text, Mask)
 		}
@@ -74,13 +83,14 @@ func Baseline(m Masker) Redactor {
 // Fingerprint names the rule set: adding, removing or re-versioning a
 // redactor changes it, and an authorised upload then needs reconfirmation.
 type Registry struct {
-	mu       sync.Mutex
-	list     []Redactor
-	baseline Redactor
+	mu     sync.Mutex
+	list   []Redactor
+	masker Masker
 }
 
-// NewRegistry returns a registry holding only the baseline over m.
-func NewRegistry(m Masker) *Registry { return &Registry{baseline: Baseline(m)} }
+// NewRegistry returns a registry holding only the baseline over m; with a nil m
+// it masks no released value.
+func NewRegistry(m Masker) *Registry { return &Registry{masker: m} }
 
 // Add mounts r after the redactors added before it (the baseline stays last).
 func (g *Registry) Add(r Redactor) error {
@@ -103,13 +113,23 @@ func (g *Registry) Add(r Redactor) error {
 
 // Fingerprint is "sha256:" and the hex SHA-256 over each mounted redactor's
 // "id@version" line, in the order they run.
-func (g *Registry) Fingerprint() string { return fingerprint(g.rules()) }
+func (g *Registry) Fingerprint() string { return fingerprint(g.rules(secret.Snapshot{})) }
 
-// rules returns the mounted redactors in their running order.
-func (g *Registry) rules() []Redactor {
+// rules returns the mounted redactors in their running order, the baseline over
+// known.
+func (g *Registry) rules(known secret.Snapshot) []Redactor {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return append(append(make([]Redactor, 0, len(g.list)+1), g.list...), g.baseline)
+	return append(append(make([]Redactor, 0, len(g.list)+1), g.list...), Baseline(known))
+}
+
+// look looks the masker's store up as it is mounted now.
+func (g *Registry) look() look {
+	if g.masker == nil {
+		return look{}
+	}
+	known, st := g.masker.Snapshot()
+	return look{known, st}
 }
 
 func fingerprint(rules []Redactor) string {

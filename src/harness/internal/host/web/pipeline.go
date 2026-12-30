@@ -158,6 +158,7 @@ type Request struct {
 	decision  access.Decision
 	resources []access.Resource
 	tabs      *Tabs
+	language  *Language
 }
 
 // tabID is the tab the request names: the tab header, else the tab= query.
@@ -278,12 +279,13 @@ func (rq *Request) URL() url.URL { return *rq.http.URL }
 func (rq *Request) Header(name string) string { return rq.http.Header.Get(name) }
 
 // Env is the view environment of the request, resolved on the host
-// (DH-ADR-GOUISTACK-8): the language from the lang cookie, else Accept-Language,
-// else English; its direction; the zone and theme cookies; the tab; the platform
+// (DH-ADR-GOUISTACK-8): the language the principal stored, else the lang cookie,
+// else Accept-Language, else English; its direction; the zone and theme cookies;
+// the tab; the platform
 // from the user agent; Partial for an htmx request; and the admitted principal
 // and its form token.
 func (rq *Request) Env() ui.Req {
-	env := envOf(rq.http)
+	env := envOf(rq.http, rq.lang())
 	p := rq.Principal()
 	env.Principal = ui.Principal{Kind: string(p.Kind), ID: p.ID}
 	if rq.peer != nil {
@@ -291,6 +293,9 @@ func (rq *Request) Env() ui.Req {
 	}
 	return env
 }
+
+// lang is the language of the request, its problem answers included.
+func (rq *Request) lang() string { return langOf(rq.http, rq.peer, rq.language) }
 
 // newRequestID is 16 random hex characters.
 func newRequestID() string {
@@ -304,7 +309,7 @@ var errHandlerTimeout = errors.New("web: the handler timeout passed")
 // serve is the pipeline of one matched request: forgery, access, form,
 // activation, then Handle, and the rendering of its Response.
 func (r *Routes) serve(w http.ResponseWriter, req *http.Request, e *entry) {
-	rq := &Request{ctx: req.Context(), http: req, route: &e.route, requestID: newRequestID(), access: r.accessService(), tabs: r.tabs.Load()}
+	rq := &Request{ctx: req.Context(), http: req, route: &e.route, requestID: newRequestID(), access: r.accessService(), tabs: r.tabs.Load(), language: r.language.Load()}
 	w.Header().Set(HeaderRequestID, rq.requestID)
 	w.Header().Set("Cache-Control", "no-store")
 	switch e.route.Kind {
@@ -819,7 +824,7 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 	case *Problem:
 		p := *v
 		p.RequestID = rq.requestID
-		writeProblem(w, req, &p)
+		writeProblem(w, req, rq.lang(), &p)
 	case viewResponse:
 		env := rq.Env()
 		html, err := v.render(env)
@@ -840,7 +845,7 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 		}
 		if err != nil {
 			r.opts.Log("web: route %q (request %s): view: %v", e.route.Name, rq.requestID, err)
-			writeProblem(w, req, &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: rq.requestID})
+			writeProblem(w, req, rq.lang(), &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: rq.requestID})
 			if v.then != nil {
 				v.then(false)
 			}
@@ -879,7 +884,7 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 	case goResponse:
 		if !localPath(v.url) {
 			r.opts.Log("web: route %q (request %s): Go to %q, not a local path", e.route.Name, rq.requestID, v.url)
-			writeProblem(w, req, &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: rq.requestID})
+			writeProblem(w, req, rq.lang(), &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: rq.requestID})
 			return
 		}
 		for _, c := range v.cookies {
@@ -897,7 +902,7 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 			return
 		}
 		if v.exchange {
-			writeOnward(w, req, v.url)
+			writeOnward(w, rq.lang(), v.url)
 			return
 		}
 		h.Set("Location", v.url)
@@ -922,7 +927,7 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 			}
 			if cw.refused != 0 {
 				h.Del("Content-Length")
-				writeProblem(w, req, contentProblem(cw.refused, rq.requestID))
+				writeProblem(w, req, rq.lang(), contentProblem(cw.refused, rq.requestID))
 			}
 			return
 		}
@@ -941,13 +946,13 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 		}
 	case upgradeResponse:
 		if e.route.Kind != Socket || v.serve == nil {
-			writeProblem(w, req, &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: rq.requestID})
+			writeProblem(w, req, rq.lang(), &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: rq.requestID})
 			return
 		}
 		v.serve(w, req)
 	case hijackResponse:
 		if e.route.Kind != Stream || v.serve == nil {
-			writeProblem(w, req, &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: rq.requestID})
+			writeProblem(w, req, rq.lang(), &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: rq.requestID})
 			return
 		}
 		// An event stream is never stored, and a proxy must pass each event on as
@@ -957,7 +962,7 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 		h.Set("X-Accel-Buffering", "no")
 		v.serve(w)
 	default:
-		writeProblem(w, req, &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: rq.requestID,
+		writeProblem(w, req, rq.lang(), &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: rq.requestID,
 			Detail: fmt.Sprintf("unknown response %T", resp)})
 	}
 }

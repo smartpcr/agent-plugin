@@ -110,7 +110,7 @@ func TestASetRedrawsTheShellStream(t *testing.T) {
 		if err := sh.Declare(c, shell.Region{Name: shell.RegionNav, Kind: shell.List}); err != nil {
 			return err
 		}
-		return hub.Register(c, shell.Source(sh))
+		return hub.Register(c, shell.Source(sh, nil))
 	})
 	f, err := root.Use(prefs.Component, cordis.None{})
 	if err == nil {

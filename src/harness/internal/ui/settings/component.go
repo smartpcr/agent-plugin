@@ -42,11 +42,15 @@ const Name = "ui.settings"
 
 // Component is ui.settings: it registers the settings page on host.web and
 // provides its live cards as the settings interest's view, reading the live
-// settings form, the appearance preferences and the sharing gate of its tree on
-// each draw; the sharing section's live interest is registered on host.stream.
+// settings form, the appearance and language preferences and the sharing gate of
+// its tree on each draw; the sharing section's live interest is registered on host.stream.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
 	routes, err := web.Key.Get(ctx)
 	if err != nil {
+		return err
+	}
+	var language atomic.Pointer[Language]
+	if _, err := ctx.Use(languageComponent(&language), cordis.None{}); err != nil {
 		return err
 	}
 	d := Deps{
@@ -57,6 +61,13 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 				return ui.SafeHTML{}, nil
 			}
 			return p.Section(c, rq)
+		},
+		Language: func(c context.Context, rq ui.Req) (ui.SafeHTML, error) {
+			l := language.Load()
+			if l == nil {
+				return ui.SafeHTML{}, nil
+			}
+			return l.Section(c, rq)
 		},
 		Keymap:  keyhelp.KeymapRoutePattern,
 		Browser: product.BrowserPath,

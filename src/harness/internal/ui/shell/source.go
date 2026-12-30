@@ -36,14 +36,19 @@ var oobView = ui.Register[oob]("shell.oob", template.Must(ui.Template("shell.oob
 // per region carrying the epoch it was drawn at. A page composed before a
 // component loaded or unloaded so catches up without a reload, and a reconnect
 // catches up on a change it missed. The listener ends with the subscription.
-func Source(s Shell) stream.Source {
+//
+// stopping is the app's Stopping(), closed before the tree unloads; nil never
+// closes. From then on the source draws nothing, so the unload of the components
+// takes nothing off a page: it keeps its last composition, with the notice that
+// the host is not reachable, which the stylesheet shows when the stream ends.
+func Source(s Shell, stopping <-chan struct{}) stream.Source {
 	return stream.Source{Topic: stream.EventShell, Class: stream.State, Access: access.Owner(),
 		Open: func(sub stream.Subscription) error {
 			if sub.Key() != "" {
 				return nil
 			}
 			changed := s.Changed()
-			redraw(s, sub)
+			redraw(s, sub, stopping)
 			go func() {
 				for {
 					select {
@@ -52,24 +57,44 @@ func Source(s Shell) stream.Source {
 					case <-changed:
 					}
 					changed = s.Changed()
-					redraw(s, sub)
+					redraw(s, sub, stopping)
 				}
 			}()
 			return nil
 		}}
 }
 
-// redraw replaces every streamed region of sub; each draws when it is written,
-// so the latest composition wins.
-func redraw(s Shell, sub stream.Subscription) {
+// redraw replaces every streamed region of sub, unless the app is stopping; each
+// draws when it is written, so the latest composition wins.
+func redraw(s Shell, sub stream.Subscription, stopping <-chan struct{}) {
+	if closed(stopping) {
+		return
+	}
 	for _, r := range streamed {
 		sc := Scope{Session: string(sub.Session())}
 		if r.keyed {
 			sc.Key = sub.Env().Side
 		}
 		sub.Replace("#"+r.id, func() (ui.SafeHTML, error) {
+			// The page ignores an empty event.
+			if closed(stopping) {
+				return ui.SafeHTML{}, nil
+			}
 			inner := s.RenderRegion(sub.Context(), sub.Env(), r.region, sc, ui.SafeHTML{})
+			// Asked again after drawing: the unload may have begun meanwhile.
+			if closed(stopping) {
+				return ui.SafeHTML{}, nil
+			}
 			return oobView.HTML(sub.Env(), oob{ID: r.id, Epoch: s.Epoch(), Inner: inner})
 		})
+	}
+}
+
+func closed(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
 	}
 }
