@@ -921,9 +921,16 @@ func (s *spdState) nonePrinted() {
 	s.must(err)
 	printed, err := spdPrinted.sofar()
 	s.must(err)
-	s.need(strings.Contains(printed, "\nScenario: Every pointer on the PR fits"), "this run's output was not captured: %d bytes", len(printed))
+	s.need(spdOwnTitle(printed), "this run's output was not captured: %d bytes", len(printed))
 	s.must(spdSilent(printed, tokens))
 	fmt.Printf("    | %d tokens and the form of any other looked for in the %d bytes this run has printed\n", len(tokens), len(printed))
+}
+
+// spdOwnTitle reports whether printed has the title of nonePrinted's scenario at
+// the start of a line. It is the first text of all when the scenario runs alone.
+func spdOwnTitle(printed string) bool {
+	const title = "Scenario: Every pointer on the PR fits"
+	return strings.HasPrefix(printed, title) || strings.Contains(printed, "\n"+title)
 }
 
 // spdTokens are the launch tokens the three files held before they were redacted.

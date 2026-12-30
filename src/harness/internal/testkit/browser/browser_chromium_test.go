@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	//lint:ignore scenarioimport tests the kit's own browser driver, which testkit/scenario wraps, so it bounds its wait with internal/testkit/procwait
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 )
 

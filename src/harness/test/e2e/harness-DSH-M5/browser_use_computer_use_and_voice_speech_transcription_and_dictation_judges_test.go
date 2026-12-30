@@ -222,6 +222,27 @@ func TestSpeechOutputIsKept(t *testing.T) {
 	}
 }
 
+// The scenario that reads this run's output finds its own title at the start of
+// the output, when it runs alone, or of a later line, and nowhere else.
+func TestSpeechOwnTitleIsFound(t *testing.T) {
+	const title = "Scenario: Every pointer on the PR fits its comment"
+	for _, c := range []struct {
+		name, printed string
+		want          bool
+	}{
+		{"at the start", title + "\n  -> done.\n", true},
+		{"after a line break", "Scenario: x\n  -> done.\n" + title + "\n", true},
+		{"empty", "", false},
+		{"no title", "Scenario: x\n  -> done.\n", false},
+		{"in the middle of the first line", "x " + title + "\n  -> done.\n", false},
+		{"in the middle of a later line", "Scenario: x\n  " + title + "\n", false},
+	} {
+		if got := spdOwnTitle(c.printed); got != c.want {
+			t.Errorf("%s: found is %t, want %t", c.name, got, c.want)
+		}
+	}
+}
+
 // A step's error reaches the log through godog, not through the copy.
 func TestSpeechStepErrorsHoldNoToken(t *testing.T) {
 	plain := errors.New("exit code 1")
