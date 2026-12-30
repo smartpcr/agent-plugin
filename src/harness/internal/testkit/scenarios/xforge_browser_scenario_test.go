@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 )
@@ -26,6 +27,27 @@ func xfNoModel(t *testing.T, step, why string, evs []protocol.Event) {
 		t.Errorf("%s: the blocked turn asked the model %d times", step, len(asked))
 	}
 	t.Logf("evidence: DH-E-XFORGE-4 %s: %s", step, end[0].Data)
+}
+
+// xfPress presses the control at sel of b's session page once, where ready holds. A
+// redraw closes the session panel and draws its forms new, so opening the panel,
+// finding the control, setting what it sends and pressing it are one evaluation.
+func xfPress(t *testing.T, b *browser.Browser, step, sel, ready string) {
+	t.Helper()
+	tcWait(t, b, step+": the live page", tcComposerReady)
+	once := browser.PressControl(sel, ready)
+	if !uisetPoll(t, time.Minute, func() bool {
+		ok, err := browser.Eval[bool](b, once)
+		return err == nil && ok
+	}) {
+		page, _ := browser.Eval[string](b, browser.PressState)
+		t.Fatalf("%s: %s was not pressed within a minute; the page: %s", step, sel, page)
+	}
+}
+
+// xfNamed is the ready that has the create form send name.
+func xfNamed(name string) string {
+	return `(b.form.elements.name.value = ` + jsString(name) + `) === ` + jsString(name) + ` && new FormData(b.form).get('name') === ` + jsString(name)
 }
 
 // TestSessionStartsInAWorktreeFromTheBrowser is the DH-E-XFORGE-4 scenario
@@ -80,22 +102,6 @@ func TestSessionStartsInAWorktreeFromTheBrowser(t *testing.T) {
 		}
 		sid := c.newSessionOn(t, r.origin, repo, claudeCodeRoute.ID, model)
 
-		// press shows the session panel, when it is not in view, and clicks sel there.
-		press := func(step, sel string) {
-			t.Helper()
-			b := c.active(t)
-			tcWait(t, b, step+": the live page", tcComposerReady)
-			inView := `(document.querySelector('` + sel + `')?.offsetParent ?? null) !== null`
-			if !uisetEval[bool](t, b, inView) {
-				if err := b.Click("#session-panel-toggle"); err != nil {
-					t.Fatalf("%s: opening the session panel: %v", step, err)
-				}
-			}
-			uisetAwait(t, b, time.Minute, step+": "+sel+" in view", inView)
-			if err := b.Click(sel); err != nil {
-				t.Fatalf("%s: pressing %s: %v", step, sel, err)
-			}
-		}
 		write := func(name string) string {
 			return "Create a new file named " + name + " in your working directory, with the single line: written by the session. Give the file tool that relative name. Do nothing else."
 		}
@@ -108,10 +114,7 @@ func TestSessionStartsInAWorktreeFromTheBrowser(t *testing.T) {
 
 		last := r.fill(sid, "taken", write("first.txt"))
 		b := c.active(t)
-		if !uisetEval[bool](t, b, `(document.querySelector('#forge-worktree-name').value = 'taken') === 'taken'`) {
-			t.Fatal("the panel has no name field")
-		}
-		press("taken", "#forge-worktree-create")
+		xfPress(t, b, "taken", "#forge-worktree-create", xfNamed("taken"))
 		// The creation holds the agent from here on; a prompt before it would start a turn.
 		uisetAwait(t, b, 3*time.Minute, "the creation begun or refused", `document.querySelector('#forge-worktree-op') && !document.querySelector('#forge-worktree-op').hidden`)
 		evs, _ := r.send(sid, "taken", last)
@@ -124,11 +127,8 @@ func TestSessionStartsInAWorktreeFromTheBrowser(t *testing.T) {
 		b = c.active(t)
 		uisetAwait(t, b, time.Minute, "the failed card", failed+` !== ''`)
 		why, branches := uisetEval[string](t, b, failed), isoBranches(t, repo)
-		if !uisetEval[bool](t, b, `(document.querySelector('.fg-retry').dataset.pressed = 'yes') === 'yes'`) {
-			t.Fatal("the failed card has no Retry")
-		}
-		press("retry", ".fg-retry button")
-		uisetAwait(t, b, 3*time.Minute, "the retry refused on a card of its own", `(document.querySelector('.fg-retry') ?? {dataset: {pressed: 'yes'}}).dataset.pressed !== 'yes'`)
+		xfPress(t, b, "retry", ".fg-retry button", `(b.form.dataset.pressed = 'yes') === 'yes'`)
+		uisetAwait(t, b, 3*time.Minute, "the retry refused on a card of its own", `dshAnswers.some((a) => a.includes('/worktree/retry ')) && (document.querySelector('.fg-retry') ?? {dataset: {pressed: 'yes'}}).dataset.pressed !== 'yes'`)
 		again := uisetEval[string](t, b, failed)
 		t.Logf("evidence: DH-E-XFORGE-4 retry: refused with %q, first with %q", again, why)
 		if again != why || !strings.Contains(again, "taken") {
@@ -138,10 +138,7 @@ func TestSessionStartsInAWorktreeFromTheBrowser(t *testing.T) {
 			t.Errorf("the refused retry left something behind: branches %q, before %q", isoBranches(t, repo), branches)
 		}
 
-		if !uisetEval[bool](t, b, `(document.querySelector('#forge-worktree-name').value = '') === '' && new FormData(document.querySelector('.fg-create')).get('name') === ''`) {
-			t.Fatal("the create form does not send an empty name")
-		}
-		press("generated name", "#forge-worktree-create")
+		xfPress(t, c.active(t), "generated name", "#forge-worktree-create", xfNamed(""))
 		const current = `document.querySelector('.fg-current')?.dataset.worktree`
 		uisetAwait(t, c.active(t), 4*time.Minute, "the session in a worktree of a generated name", current)
 		checkout := uisetEval[string](t, c.active(t), current)
@@ -166,7 +163,7 @@ func TestSessionStartsInAWorktreeFromTheBrowser(t *testing.T) {
 			t.Error("the turn after the removal wrote in the project or made the checkout again")
 		}
 
-		press("restore", ".fg-cleanup .fg-restore button")
+		xfPress(t, c.active(t), "restore", ".fg-cleanup .fg-restore button", "true")
 		uisetAwait(t, c.active(t), 4*time.Minute, "nothing left to restore", `!document.querySelector('.fg-restore') && `+current+` === `+jsString(checkout))
 		if !xcExists(filepath.Join(checkout, "README.md")) || !isoListed(t, repo, checkout) {
 			t.Fatalf("Restore did not bring %s back", checkout)
