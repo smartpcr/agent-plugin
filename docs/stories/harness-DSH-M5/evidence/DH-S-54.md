@@ -183,13 +183,14 @@ both files passed.
 
   No Windows lane was started on `ecfa5c96` (0 of 3). The `modules` gate reads the source surface
   (`surface.Read`) once for each of five build tags; on `ecfa5c96` the first two took 2 h 1 min and
-  2 h 35 min. Stage 22.17 repairs that reader on `main`; its squash commit is R268, which is not on `main`
-  yet, and no lane starts on a commit without it. The files of the three runs are in
-  `docs/stories/harness-DSH-M1/evidence/runs/interrupted/`, filed by `a2336b2c`, a commit that holds nothing
-  else (P-62 (B6), P-227 (3a)). What is left, in this order:
+  2 h 35 min. Stage 22.17 repaired that reader on `main`; its squash commit is R268,
+  `b5da924af4829336eec2efb0ec40c3db55163862` (#1029), and no lane starts on a commit without it. The files
+  of the three runs are in `docs/stories/harness-DSH-M1/evidence/runs/interrupted/`, filed by `a2336b2c`, a
+  commit that holds nothing else (P-62 (B6), P-227 (3a)). What is left, in this order:
 
-  1. The final evidence commit is the first pushed head that holds those files and has R268 as an ancestor
-     (P-268 (5)). Its counts start at zero.
+  1. The final evidence commit is the first pushed head that holds those files, has R268 as an ancestor
+     (P-268 (5)) and has `lanediag_test.go` and `policytext_test.go` of `tools/harness-gate` as `main` has
+     them, because Stage 22.18 owns them (P-269 (7)). Its counts start at zero.
   2. Both lanes run on it, each under `lanerun` with the lane lock (P-268 (8) (d)), and their two records are
      committed in `docs/stories/harness-DSH-M1/evidence/runs/`, named by that commit.
 
