@@ -220,6 +220,7 @@ func TestParsePackageResultsTakesTheSeedAndTimeoutOfEachPackage(t *testing.T) {
 // TestLanediagClassesEveryTimeout (P-44 (5), (6), (10)): each package timeout is
 // classed by its own runs, and the verdict is the one rule over all classes.
 func TestLanediagClassesEveryTimeout(t *testing.T) {
+	t.Parallel()
 	head, base, headSHA, baseSHA := diagRepo(t)
 	other := repoImportPrefix + "src/m/o"
 	tail := []string{"harness-gate: FAIL test (31m)", testGateFailed}
@@ -262,6 +263,7 @@ func TestLanediagClassesEveryTimeout(t *testing.T) {
 			[]string{"load 1", "main 2"}, verdictLoad, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			out := t.TempDir()
 			record := diagRecord(t, out, headSHA, append(slices.Clone(c.output), tail...)...)
 			var calls []string
@@ -312,6 +314,7 @@ func TestLanediagClassesEveryTimeout(t *testing.T) {
 // run whose lanerun log is unsealed or disagrees with lanerun's own exit (a log
 // failure), ends the attempt with no class file, however the log reads.
 func TestLanediagStopsOnALockOrTreeError(t *testing.T) {
+	t.Parallel()
 	for name, run := range map[string]diagResult{
 		"tree not emptied":                  notEmpty,
 		"an unsealed log saying exit 0":     with(passed, func(r *diagResult) { r.sealed = false }),
@@ -322,7 +325,8 @@ func TestLanediagStopsOnALockOrTreeError(t *testing.T) {
 		}),
 	} {
 		t.Run(name, func(t *testing.T) {
-			head, base, headSHA, _ := diagRepo(t)
+			t.Parallel()
+			head, base, headSHA, _ := leasedDiagRepo(t)
 			out := t.TempDir()
 			record := diagRecord(t, out, headSHA, append(timedOut(diagPkg, "1"), testGateFailed)...)
 			var calls []string
@@ -348,6 +352,7 @@ func TestLanediagStopsOnALockOrTreeError(t *testing.T) {
 // merge base of origin/main and the commit, and both worktrees clean; otherwise
 // nothing runs and no file is written.
 func TestLanediagChecksItsWorktrees(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name  string
 		setup func(t *testing.T, head, base, headSHA string) (string, string)
@@ -373,6 +378,7 @@ func TestLanediagChecksItsWorktrees(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			head, base, headSHA, _ := diagRepo(t)
 			out := t.TempDir()
 			record := diagRecord(t, out, headSHA, append(timedOut(diagPkg, "1"), testGateFailed)...)
@@ -396,6 +402,7 @@ func TestLanediagChecksItsWorktrees(t *testing.T) {
 
 // TestLanediagNumbersAttemptsAndKeepsItsBound (P-44 (5), (7), (10)).
 func TestLanediagNumbersAttemptsAndKeepsItsBound(t *testing.T) {
+	t.Parallel()
 	head, base, headSHA, _ := diagRepo(t)
 	out := t.TempDir()
 	record := diagRecord(t, out, headSHA, append(timedOut(diagPkg, "1"), testGateFailed)...)
@@ -450,6 +457,7 @@ func TestLanediagNumbersAttemptsAndKeepsItsBound(t *testing.T) {
 // WSL run whose Linux supervisor hit its deadline says `lanerun: exit 122`, not
 // `killed at`; three such logs are three attempts.
 func TestLanediagCountsAPropagatedExit122(t *testing.T) {
+	t.Parallel()
 	head, base, headSHA, _ := diagRepo(t)
 	out := t.TempDir()
 	record := diagRecord(t, out, headSHA, append(timedOut(diagPkg, "1"), testGateFailed)...)
@@ -861,6 +869,7 @@ func checkIn(d *lanediag, out, head string) *lanediag {
 // TestLanediagCheckRecomputesEveryClass (P-44 (5), (6), (10)): --check fails when
 // a class, a verdict, a file list or a seal does not follow from the files.
 func TestLanediagCheckRecomputesEveryClass(t *testing.T) {
+	t.Parallel()
 	head, base, headSHA, _ := diagRepo(t)
 	sha7 := headSHA[:7]
 	classFile := fmt.Sprintf("class-win-%s-20261211T0811Z-a1.txt", sha7)
@@ -998,6 +1007,7 @@ func TestLanediagCheckRecomputesEveryClass(t *testing.T) {
 		}, "does not match"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			out := t.TempDir()
 			record := diagRecord(t, out, headSHA, append(append(timedOut(diagPkg, "1"), timedOut(diagPkg, "2")...), "harness-gate: FAIL test (31m)", testGateFailed)...)
 			var calls []string
@@ -1234,6 +1244,7 @@ func fixtureOutput(t *testing.T, name string) []string {
 // classifies the committed fixture whose test gate timed out in stdio (seed
 // 1765432101) and then archtest (seed 1765432177), replaying each seed.
 func TestLanediagClassesTheCommittedTwoTimeoutRecord(t *testing.T) {
+	t.Parallel()
 	head, base, headSHA, _ := diagRepo(t)
 	const internal = repoImportPrefix + "src/harness/internal/"
 	stdio, archtest := internal+"connect/lsp/stdio", internal+"archtest"
@@ -1266,6 +1277,7 @@ func TestLanediagClassesTheCommittedTwoTimeoutRecord(t *testing.T) {
 			[]string{"class " + stdio + " load", "class " + archtest + " load", verdictNot}, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			out := t.TempDir()
 			record := diagRecord(t, out, headSHA, c.output...)
 			var calls []string
@@ -1300,6 +1312,7 @@ func TestLanediagClassesTheCommittedTwoTimeoutRecord(t *testing.T) {
 		{"load-interrupted over an own class", "class-win-%s-20261211T0811Z-a1.txt", verdictNot, verdictLoad},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			out := t.TempDir()
 			record := diagRecord(t, out, headSHA, fixture...)
 			var calls []string
@@ -1641,8 +1654,7 @@ func TestLanediagPassesItsTicketAndYields(t *testing.T) {
 	t.Run("the queue lock is busy at its yield", func(t *testing.T) {
 		t.Parallel()
 		f := newLaneQueueFixture(t, 0)
-		at := time.Now().Add(40*time.Second - f.window)
-		before := setState(t, f, laneQueueState{kind: "released", gen: 3, stamp: at, next: own})
+		before := setState(t, f, laneQueueState{kind: "released", gen: 3, stamp: time.Now(), next: own})
 		hold := f.holdQueue()
 		out := t.TempDir()
 		var calls []string
@@ -1658,7 +1670,7 @@ func TestLanediagPassesItsTicketAndYields(t *testing.T) {
 		}
 		code, log := f.try(other)
 		wantTurn(t, other+" in the unyielded turn", code, log, own)
-		sleepUntil(at.Add(f.window + 500*time.Millisecond))
+		f.pass(f.window + 500*time.Millisecond)
 		code, log = f.try(other)
 		wantExit(t, other+" after the turn's window", code, 0, log)
 	})

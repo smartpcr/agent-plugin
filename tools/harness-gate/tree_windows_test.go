@@ -20,6 +20,7 @@ import (
 // its first act and exits runs nothing before holdTree has put it in its job,
 // and the grandchild dies with the job although its parent is gone.
 func TestHoldTreeOwnsAnImmediateGrandchild(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	started, late := filepath.Join(dir, "started"), filepath.Join(dir, "late")
 	script := filepath.Join(dir, "spawn.cmd")
@@ -66,6 +67,7 @@ const treeTestWait = 30 * time.Second
 // TestHoldTreeKillWaitsForTheTree: when the kill returns, every process of the
 // tree has ended, so the directory they ran in can be removed at once.
 func TestHoldTreeKillWaitsForTheTree(t *testing.T) {
+	t.Parallel()
 	const rounds = 20
 	script := filepath.Join(t.TempDir(), "tree.cmd")
 	body := "@start /b \"\" cmd /c \"ping -n 60 127.0.0.1 >nul & rem\"\r\n@ping -n 60 127.0.0.1 >nul\r\n"

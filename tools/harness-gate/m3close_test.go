@@ -66,6 +66,7 @@ func m3EnteredTree(t *testing.T, tree string) string {
 // TestM3ClosureGolden runs ready, close and milestone over the M3 fixture trees; the
 // committed golden is the oracle for each command's exit code and stdout.
 func TestM3ClosureGolden(t *testing.T) {
+	t.Parallel()
 	var got strings.Builder
 	for _, tree := range m3Trees {
 		for _, cmd := range m3Commands {
@@ -97,6 +98,7 @@ func TestM3ClosureGolden(t *testing.T) {
 // The outcomes the golden records, asserted directly so a regenerated golden cannot
 // silently flip a refusal into a pass.
 func TestM3ClosureExitCodes(t *testing.T) {
+	t.Parallel()
 	s22, s21, s19, close19, milestone := m3Commands[0], m3Commands[1], m3Commands[2], m3Commands[3], m3Commands[4]
 	cases := []struct {
 		tree    string
@@ -180,6 +182,7 @@ func TestM3ReadyBuiltLiveRecordS19(t *testing.T) {
 // breaking one condition the gate owns), so the live check is not vacuous while the
 // repository holds no M3 record.
 func TestM3ReadyBuiltOracleOverFixtures(t *testing.T) {
+	t.Parallel()
 	for _, tree := range m3Trees {
 		t.Run(tree, func(t *testing.T) { assertM3S19ReadyAgrees(t, m3EnteredTree(t, tree)) })
 	}
@@ -471,6 +474,7 @@ func TestM3S20CloseProtocol(t *testing.T) {
 // walk unrecorded, DH-S-19 not built (tech-spec sec. 3.1 table (b)) and the M3 entry
 // unmet (M3-DEC-1).
 func TestM3S20ReadyNamesEachBlocker(t *testing.T) {
+	t.Parallel()
 	const cov = "Coverage: ui/shell 88.1%, ui/kit 90.4%, ui/gallery 86.0%, host/inventory 85.2% (go test -cover; fixture)\n"
 	for _, tc := range []struct{ name, stage, old, new, want string }{
 		{"step without commit", "DH-S-20", "| 20.7 | DH-D-UICORE-5 | 0a1b2c3 |", "| 20.7 | DH-D-UICORE-5 |  |", "step 20.7"},
@@ -627,7 +631,9 @@ var m3S20Defaults = []string{"On-screen name `dsh` with a neutral mark", "Phones
 func m3S20GateOracle(s20, s19 string, s19ok bool) []m3Condition {
 	var out []m3Condition
 	add := func(what string, match func(string) bool) { out = append(out, m3Condition{what, true, match}) }
-	norm := func(s string) string { return strings.ToLower(strings.Join(strings.Fields(strings.ReplaceAll(s, "`", "")), " ")) }
+	norm := func(s string) string {
+		return strings.ToLower(strings.Join(strings.Fields(strings.ReplaceAll(s, "`", "")), " "))
+	}
 
 	steps := m3Table(s20, "## Steps")
 	for i := 1; i <= 15; i++ {
@@ -644,7 +650,9 @@ func m3S20GateOracle(s20, s19 string, s19ok bool) []m3Condition {
 	manual := m3Table(s20, "## Manual checks register")
 	j := slices.IndexFunc(manual, func(r map[string]string) bool { return r["step"] == "20.15" && norm(r["check"]) == norm(check) })
 	if j < 0 || manual[j]["seen"] == "" || manual[j]["operator"] == "" || !oracleSHA.MatchString(manual[j]["commit"]) || manual[j]["label"] != "manual" {
-		add("the 20.15 gallery walk recorded", func(l string) bool { return strings.Contains(l, check) || strings.Contains(l, "## Manual checks register") })
+		add("the 20.15 gallery walk recorded", func(l string) bool {
+			return strings.Contains(l, check) || strings.Contains(l, "## Manual checks register")
+		})
 	}
 
 	for _, c := range m3DefaultsCited(s20, m3S20Defaults, true) {
@@ -679,7 +687,9 @@ func m3S20GateOracle(s20, s19 string, s19ok bool) []m3Condition {
 // present row citing m3-unconfirmed-defaults in some cell (M3-DOD-5).
 func m3DefaultsCited(src string, defaults []string, confirm bool) []m3Condition {
 	var out []m3Condition
-	norm := func(s string) string { return strings.ToLower(strings.Join(strings.Fields(strings.ReplaceAll(s, "`", "")), " ")) }
+	norm := func(s string) string {
+		return strings.ToLower(strings.Join(strings.Fields(strings.ReplaceAll(s, "`", "")), " "))
+	}
 	rows := m3Table(src, "## Owner defaults")
 	for _, d := range defaults {
 		i := slices.IndexFunc(rows, func(r map[string]string) bool { return norm(r["default"]) == norm(d) })

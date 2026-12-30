@@ -102,6 +102,7 @@ func TestThroughVetStopsBeforeStaticcheck(t *testing.T) {
 
 // A failure inside the prefix still fails the run and names the gate.
 func TestThroughVetStillFailsOnGofmt(t *testing.T) {
+	t.Parallel()
 	out, code := runGateArgs(t, "--root", scratch(t, "unformatted-file"), "--through", "vet")
 	assertStoppedAt(t, out, code, "gofmt")
 	if strings.Contains(out, "not a full gate pass") {

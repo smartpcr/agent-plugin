@@ -226,6 +226,7 @@ func TestM5RecordsRefuseCountedWhileDHS48Open(t *testing.T) {
 // added to either skeleton, passes a gate row and the empty skeletons, and the same
 // run is admitted once DH-S-48 closes.
 func TestM5RecordsRefuseLateStageRunsWhileDHS48Open(t *testing.T) {
+	t.Parallel()
 	const run = "| DH-E-CODEX-1 | Windows | acceptance | win | 0123abcd | passed | `run` | codex 0.40.0 | ChatGPT Plus |\n"
 	const gate = "| DH-E-UTIL-1 | Windows | gate | win | 0123abcd | passed | `gate` | -- | -- |\n"
 	for _, stage := range []string{"DH-S-58", "DH-S-59"} {

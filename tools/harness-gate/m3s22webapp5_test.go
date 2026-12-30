@@ -61,6 +61,7 @@ func m3S22Webapp5Tree(t *testing.T) string {
 // replay kind, the two Stage 5.2 rows make ready exit 0; either row alone, or a
 // Windows row that did not run, names the OS row still owed.
 func TestM3S22Webapp5NeedsBothOSRows(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		rows string
