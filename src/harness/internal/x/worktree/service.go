@@ -560,7 +560,8 @@ func (s *Seam) restorable(ctx context.Context, id session.ID) error {
 // is not what its owner let the sandbox write. So the policy is resolved with an
 // empty directory in place for that long, which keeps the session's mode, its
 // network and its refusals, and Git then writes op's repository, the root op was
-// made under, instead of the checkout.
+// made under, instead of the checkout. A repository that is gone is refused before
+// anything is made, and no directory made here outlasts the resolution.
 func (s *Seam) siteOf(ctx context.Context, id session.ID, op Op) (*site, error) {
 	x, err := s.live(id)
 	if err != nil {
@@ -573,16 +574,25 @@ func (s *Seam) siteOf(ctx context.Context, id session.ID, op Op) (*site, error) 
 	if !op.removed() || !same(at, op.Path) || !within(op.Repository, filepath.Dir(op.Path)) {
 		return s.site(ctx, id, op.Repository)
 	}
-	if err := os.MkdirAll(filepath.Dir(op.Path), 0o755); err != nil {
+	for _, dir := range []string{op.Repository, op.CommonDir} {
+		if _, err := os.Stat(dir); err != nil {
+			return nil, herr.Newf(CodeNotRepository, "%s is in no Git repository: %v", op.Repository, err)
+		}
+	}
+	unmake, err := makePool(filepath.Dir(op.Path))
+	if err != nil {
 		return nil, err
 	}
 	if err := os.Mkdir(op.Path, 0o755); errors.Is(err, os.ErrExist) {
 		return s.site(ctx, id, op.Repository) // somebody's: Restore refuses it
 	} else if err != nil {
+		unmake()
 		return nil, err
 	}
 	p, err := s.d.Resolver.Resolve(ctx, sandbox.Request{Session: id})
-	if err = errors.Join(err, os.Remove(op.Path)); err != nil {
+	err = errors.Join(err, os.Remove(op.Path))
+	unmake() // restore makes the pool again once nothing refuses it
+	if err != nil {
 		return nil, err
 	}
 	switch p.Mode() {
@@ -599,6 +609,34 @@ func (s *Seam) siteOf(ctx context.Context, id session.ID, op Op) (*site, error) 
 		return nil, errReadOnly()
 	}
 	return s.under(ctx, x, p, op.Repository, s.cfg)
+}
+
+// makePool makes dir and its missing parents. unmake removes those it made that
+// are still empty.
+func makePool(dir string) (unmake func(), err error) {
+	var missing, made []string // missing is deepest first, made the reverse
+	for d := dir; ; d = filepath.Dir(d) {
+		if _, err := os.Stat(d); err == nil || d == filepath.Dir(d) {
+			break
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		missing = append(missing, d)
+	}
+	unmake = func() {
+		for _, d := range slices.Backward(made) {
+			_ = os.Remove(d) // one somebody has used since is not empty and stays
+		}
+	}
+	for _, d := range slices.Backward(missing) {
+		if err := os.Mkdir(d, 0o755); err == nil {
+			made = append(made, d)
+		} else if !errors.Is(err, os.ErrExist) {
+			unmake()
+			return nil, err
+		}
+	}
+	return unmake, nil
 }
 
 func errReadOnly() error {

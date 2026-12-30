@@ -639,6 +639,78 @@ func TestFailedRestoreAfterRemovalByHandCanBeRepeated(t *testing.T) {
 	}
 }
 
+// A Restore from inside a removed checkout that is refused leaves no directory
+// behind, neither where the repository was nor in its pool, and can be repeated
+// once what refused it is over.
+func TestRefusedRestoreLeavesNoDirectory(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		refuse, allow func(t *testing.T, r *rig, id session.ID)
+		want          herr.Reason
+		gone          string // what must not be there after the refusal, in the repository
+	}{
+		"repository moved away": {
+			refuse: func(t *testing.T, r *rig, _ session.ID) { rename(t, r.repo, r.repo+"-moved") },
+			allow:  func(t *testing.T, r *rig, _ session.ID) { rename(t, r.repo+"-moved", r.repo) },
+			want:   worktree.CodeNotRepository,
+		},
+		"Git directory gone": { // as at the mount point of an unmounted volume
+			refuse: func(t *testing.T, r *rig, _ session.ID) {
+				rename(t, filepath.Join(r.repo, ".git"), r.repo+"-git")
+			},
+			allow: func(t *testing.T, r *rig, _ session.ID) {
+				rename(t, r.repo+"-git", filepath.Join(r.repo, ".git"))
+			},
+			want: worktree.CodeNotRepository,
+			gone: ".agents",
+		},
+		"read-only session": {
+			refuse: func(t *testing.T, r *rig, id session.ID) { setMode(t, r, id, sandbox.ReadOnly) },
+			allow:  func(t *testing.T, r *rig, id session.ID) { setMode(t, r, id, sandbox.WorkspaceWrite) },
+			want:   worktree.CodeOutsideRoots,
+			gone:   ".agents",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, worktree.Config{})
+			h := r.session(t)
+			p := must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"}))
+			if err := os.RemoveAll(filepath.Join(r.repo, ".agents")); err != nil {
+				t.Fatal(err)
+			}
+			c.refuse(t, r, h.ID())
+			ops := must(r.Removed(bg, h.ID()))
+			if len(ops) != 1 {
+				t.Fatalf("listed %+v, want the create alone", ops)
+			}
+			_, err := r.Restore(bg, h.ID(), ops[0].ID)
+			wantReason(t, err, c.want)
+			if left := filepath.Join(r.repo, c.gone); exists(left) {
+				t.Fatalf("the refused restore left %s behind", left)
+			}
+			c.allow(t, r, h.ID())
+			if got, err := r.Restore(bg, h.ID(), ops[0].ID); err != nil || !got.Completed || !exists(filepath.Join(p.Path, "a.txt")) {
+				t.Fatalf("restore once it is allowed: %+v %v", got, err)
+			}
+		})
+	}
+}
+
+func rename(t *testing.T, from, to string) {
+	t.Helper()
+	if err := os.Rename(from, to); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func setMode(t *testing.T, r *rig, id session.ID, m sandbox.Mode) {
+	t.Helper()
+	if err := r.res.SetMode(bg, id, m); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // An archive whose event no host acted on, or whose cleanup an unload cut short,
 // is made good by the next start's sweep, for a session that is still archived.
 func TestSweepCleansUpAfterALostArchive(t *testing.T) {
