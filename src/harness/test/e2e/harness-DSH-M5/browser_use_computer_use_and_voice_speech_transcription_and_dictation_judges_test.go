@@ -84,6 +84,7 @@ func TestSpeechEvidenceJudgesRefuse(t *testing.T) {
 	}
 	tokens := []string{"abc123", "def456"}
 	silent := func(b string) error { return spdSilent(b, tokens) }
+	posted := func(b string) error { _, err := spdPostsHold("reviews", b, tokens); return err }
 
 	log := "lanerun: build " + spdE + "\nlanerun: lock C:\\ProgramData\\dsh-lanes\\lanes.lock\nlanerun: stand 24h0m0s\nlanerun: acquired after 0.1 s\nlanerun: exit 1\n"
 	// The seal is made after the change, so that only the change is refused.
@@ -147,6 +148,7 @@ func TestSpeechEvidenceJudgesRefuse(t *testing.T) {
 			{"\n====\n" + afterHead, "\n====\nids"}, {"\n====\n", "\n====\nSee:\n"}, {"comment 7", "comment 8"}, {"\n\nids", "\n\nids\n\n### Other\n"}, {"\n====\n", "\n\n"}}},
 		{"merge commit", mergedAs, `{"state":"MERGED","mergeCommit":{"oid":"` + spdSquash + `"}}`, [][2]string{{spdSquash, spdHead}, {"MERGED", "OPEN"}, {`{"oid":"` + spdSquash + `"}`, "null"}}},
 		{"this run's output", silent, "Scenario: x\n  -> done.\n", [][2]string{{"x", "http://127.0.0.1/?token=abc123"}, {"done.", "error: def456"}, {"x", "http://127.0.0.1/?token=other-host"}, {"x", "http://127.0.0.1/?a=b&token=other-host"}}},
+		{"posts on the PR", posted, `[[{"id":7,"body":"one"},{"id":8,"body":"two"}],[{"id":9,"body":"three"}]]`, [][2]string{{"one", "x abc123"}, {"two", "def456"}, {"three", "?token=abc123"}, {"]]", ""}}},
 		{"launcher log", stood, log, [][2]string{{"stand 24h0m0s\n", "queue head none\nlanerun: stand 24h0m0s\n"}, {"stand 24h0m0s", "stand 1h0m0s"}, {"lanerun: acquired after 0.1 s\n", ""}, {"exit 1", "exit 123"},
 			{"lanerun: exit 1", "lanerun: set-up error: x\nlanerun: exit 1"}, {"lanerun: exit 1\n", ""}, {"lanerun: build " + spdE + "\n", ""}}},
 		{"merge", merged, "0123\na/x.go\nb/y.go\n\nAuto-merging c/z.go\n", [][2]string{{"b/y.go\n", ""}, {"b/y.go\n\n", "\nb/y.go\n"}, {"0123\na/x.go", "a/x.go"}}},
@@ -176,6 +178,9 @@ func TestSpeechEvidenceJudgesRefuse(t *testing.T) {
 	}
 	if err := silent("abc123"); err == nil || strings.Contains(err.Error(), "abc123") {
 		t.Errorf("this run's output: the refusal quotes the token: %v", err)
+	}
+	if err := posted(`[[],[{"id":9,"body":"abc123"}]]`); err == nil || !strings.Contains(err.Error(), "reviews: 9 holds launch token 1 ") || strings.Contains(err.Error(), "abc123") {
+		t.Errorf("posts on the PR: the refusal lacks the post's id or the token's number, or quotes the token: %v", err)
 	}
 	if covers([2]string{id, "0" + id[1:]})(after) == nil || covers([2]string{})(after) == nil {
 		t.Error("after the merge: ids that differ or are empty are accepted")

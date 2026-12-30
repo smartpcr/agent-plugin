@@ -1280,7 +1280,8 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   P-241, P-275) and run no lane: each launch's heading is held to its ticket, its checkout and the command its filed
   log gives. The merge commit is GitHub's own answer, and the block on it counts only in the evidence comment its
   pointer line names. The suite redacts the launch tokens in the output and errors of the commands it runs, keeps a copy of
-  what it prints, and fails when that still holds one. `TestSpeechEvidenceJudgesRefuse` holds the evidence judges'
+  what it prints, and fails when that still holds one, or when #913's description or any of its comments, reviews or
+  inline review comments holds one of the redacted files' tokens. `TestSpeechEvidenceJudgesRefuse` holds the evidence judges'
   negative cases; `TestSpeechOutputIsKept` and `TestSpeechStepErrorsHoldNoToken` check the copy and the errors. The recorded run is this command, with `DSH_BROWSER` set to the installed Chrome (P-209 (7)):
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_browser_use_computer_use_and_voice_speech_transcription_and_dictation$' ./...`.
   Its output is not committed (P-195 (3)): it is quoted in an evidence comment on #913, under *Filtered e2e command

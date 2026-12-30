@@ -879,7 +879,39 @@ func (s *spdState) oneByteMore() {
 func (s *spdState) noToken() {
 	tokens, err := spdTokens()
 	s.must(err)
-	s.must(spdNoToken(fmt.Sprintf("a text of #%d", spdPR), s.pr.Body+s.desc, tokens))
+	held, listed := spdNoToken(fmt.Sprintf("the description of #%d", spdPR), s.pr.Body, tokens), []string{}
+	for _, of := range []string{"issues/%d/comments", "pulls/%d/reviews", "pulls/%d/comments"} {
+		of = fmt.Sprintf(of, spdPR)
+		raw, err := s.s.gh("api", "--paginate", "--slurp", "repos/"+mcrSlug+"/"+of+"?per_page=100")
+		s.must(err)
+		ids, err := spdPostsHold(of, raw, tokens)
+		held = errors.Join(held, err)
+		fmt.Printf("    | %d of %s searched\n", len(ids), of)
+		if strings.HasPrefix(of, "issues/") {
+			listed = ids
+		}
+	}
+	s.must(held)
+	for _, c := range s.pr.comments {
+		s.need(slices.Contains(listed, c.id), "the evidence comment %s is not among the %d comments searched", c.id, len(listed))
+	}
+}
+
+// spdPostsHold searches the pages gh lists of one kind of post, and names a post
+// that holds a token by its id.
+func spdPostsHold(of, raw string, tokens []string) (ids []string, err error) {
+	var pages [][]struct {
+		ID   int64
+		Body string
+	}
+	if err := spdJSON(raw, &pages); err != nil {
+		return nil, fmt.Errorf("the list of %s: %w", of, err)
+	}
+	for _, p := range slices.Concat(pages...) {
+		ids = append(ids, fmt.Sprint(p.ID))
+		err = errors.Join(err, spdNoToken(fmt.Sprintf("%s: %d", of, p.ID), p.Body, tokens))
+	}
+	return ids, err
 }
 
 // nonePrinted reads what this run has printed up to here; the test reads the
