@@ -105,23 +105,43 @@ func TestLaneTerminalSurvivesReload(t *testing.T) {
 	// A mouse click, as a person's: nothing (the header's toolbar) may cover it.
 	r.waitFor(t, "New terminal pressed", laneNewTerm("t1"))
 	r.waitFor(t, "the attached terminal", `/[?&]side=term(%3A|:)/.test(location.search) && !!`+laneTermFrame)
-	if fit, err := scenario.Eval[bool](r.b, `(() => { const el = (`+laneTermFrame+`).querySelector('dsh-terminal'); const p = el.fit.proposeDimensions(); return !!p && p.cols === el.term.cols && p.rows === el.term.rows; })()`); err != nil || !fit {
-		t.Errorf("the terminal does not fit its pane (%v)", err)
-	}
+	// The stream can draw the aside again at any moment, which puts a new frame
+	// with a new island in the old one's place. So each look at the island finds
+	// it and acts on it in one evaluation, which no redraw can part.
+	island := `(` + laneTermFrame + `)?.querySelector('dsh-terminal')`
+	r.waitFor(t, "the terminal fitted to its pane", `(() => { const el = `+island+`; const p = el?.fit.proposeDimensions(); return !!p && p.cols === el.term.cols && p.rows === el.term.rows; })()`)
 	// Status, cursor, attribute, mode, version, window, setting and color
-	// queries written to the screen produce no input.
-	if _, err := scenario.Eval[bool](r.b, `(() => { const term = (`+laneTermFrame+`).querySelector('dsh-terminal').term; const got = []; const d = term.onData((s) => got.push(s)); window.laneReplies = undefined; term.write('\x1b[6n\x1b[5n\x1b[c\x1b[>c\x1b[?25$p\x1b[>q\x1b[14t\x1b]11;?\x07\x1bP$qm\x1b\\', () => setTimeout(() => { d.dispose(); window.laneReplies = JSON.stringify(got); }, 50)); return true; })()`); err != nil {
-		t.Fatal(err)
-	}
-	r.waitFor(t, "the queries written", `window.laneReplies !== undefined`)
-	if got, err := scenario.Eval[string](r.b, `window.laneReplies`); err != nil || got != "[]" {
+	// queries written to the screen produce no input. They are written once for
+	// each island, when it shows the host's screen: the modes that come with the
+	// screen make xterm report its focus, which answers no query. A reply of any
+	// island stays in the page's list.
+	r.waitFor(t, "the queries written", `(() => {
+  const el = `+island+`;
+  if (!el?.querySelector('.xterm-rows').textContent.trim()) return false;
+  const got = window.laneReplies ||= [];
+  if (!el.laneAsked) {
+    el.laneAsked = true;
+    const d = el.term.onData((s) => got.push(s));
+    el.term.write('\x1b[6n\x1b[5n\x1b[c\x1b[>c\x1b[?25$p\x1b[>q\x1b[14t\x1b]11;?\x07\x1bP$qm\x1b\\', () => setTimeout(() => { d.dispose(); el.laneAnswered = true; }, 50));
+  }
+  return !!el.laneAnswered;
+})()`)
+	if got, err := scenario.Eval[string](r.b, `JSON.stringify(window.laneReplies)`); err != nil || got != "[]" {
 		t.Errorf("the island answered terminal queries: %s %v", got, err)
 	}
 	// xterm's own input path (onData, then the socket), as a key typed into it:
 	// CDP's synthetic key events reach xterm twice (keydown text and keypress).
-	if _, err := scenario.Eval[bool](r.b, `((`+laneTermFrame+`).querySelector('dsh-terminal').term.input('echo lanemark\r', true), true)`); err != nil {
-		t.Fatalf("type into the terminal: %v", err)
-	}
+	// The island drops what is typed before the host has made it the owner. The
+	// mark is the page's, so the command is sent once whatever is drawn after it:
+	// a new island's screen can be behind the host, so it is not asked.
+	r.waitFor(t, "the command typed into the terminal", `(() => {
+  if (window.laneTyped) return true;
+  const el = `+island+`;
+  if (!el?.matches('[data-state="connected"][data-owner="true"]') || el.term.options.disableStdin || el.ws?.readyState !== WebSocket.OPEN) return false;
+  window.laneTyped = true;
+  el.term.input('echo lanemark\r', true);
+  return true;
+})()`)
 	// The command line and its output: the shell ran it.
 	r.waitFor(t, "the command's output", laneTermCount+` >= 2`)
 
@@ -133,7 +153,6 @@ func TestLaneTerminalSurvivesReload(t *testing.T) {
 	// A later attach of the same terminal (another page) takes input: the
 	// island becomes a read-only viewer that follows the host's grid, and
 	// "Take control" makes it the owner again, fitted to its pane.
-	island := `(` + laneTermFrame + `)?.querySelector('dsh-terminal')`
 	if _, err := scenario.Eval[bool](r.b, `(() => { const el = `+island+`; const u = new URL(el.socketPath, location.href); u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:'; u.searchParams.set('ctl', '1'); const ws = new WebSocket(u); ws.binaryType = 'arraybuffer'; window.laneOther = ws; ws.onmessage = (e) => { const b = new Uint8Array(e.data); if (b[0] === 1) { window.laneOtherCtl = JSON.parse(new TextDecoder().decode(b.subarray(1))); } }; return true; })()`); err != nil {
 		t.Fatal(err)
 	}
