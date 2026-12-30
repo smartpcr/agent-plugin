@@ -29,6 +29,7 @@ const laneReady = `document.readyState === 'complete' && !!window.htmx && docume
 // and again after a dropped network comes back; a layout another page puts
 // is drawn here by the stream. No tripwire fires.
 func TestLaneSidePanesSplit(t *testing.T) {
+	besideAnother(t)
 	r := startLane(t)
 	if err := r.b.Viewport(1440, 900); err != nil {
 		t.Fatal(err)

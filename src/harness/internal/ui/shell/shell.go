@@ -633,6 +633,7 @@ type layout struct {
 	Headers, Product                  string
 	HTMX, HTMXConfig, Stream          string
 	HTMXIntegrity, StreamIntegrity    string
+	PageState, PageStateIntegrity     string
 	ImportMap                         ui.SafeHTML
 	State                             ui.SafeHTML
 	Head, Notices, Nav, Header, Aside ui.SafeHTML
@@ -650,10 +651,11 @@ type layout struct {
 const htmxConfig = `{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"attributesToSettle":["class","width","height"]}`
 
 var views = template.Must(ui.Template("shell").Parse(`{{define "shell.unavailable"}}<div class="unavailable" data-contribution="{{.}}">{{t "shell.unavailable"}}</div>{{end}}` +
+	`{{define "shell.release"}}<div id="release-notice" data-release="{{.}}" role="status" hidden>{{t "shell.release.changed"}} <button type="button" id="release-reload">{{t "shell.release.reload"}}</button></div>{{end}}` +
 	`{{define "shell.look"}}data-appearance="{{.Scheme}}"{{with .Size}} data-text-size="{{.}}"{{end}}{{with .Font}} data-font="{{.}}"{{end}}{{end}}` +
 	`{{define "shell.page"}}<!doctype html>
 <html lang="{{.Env.Lang}}" dir="{{.Env.Dir}}" {{template "shell.look" .Look}}>
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="{{.Look.ColorScheme}}"><title>{{with .Page.Title}}{{.}} · {{end}}{{with .Product}}{{.}}{{else}}{{t "shell.product"}}{{end}}</title><meta name="htmx-config" content="{{.HTMXConfig}}">{{.ImportMap.HTML}}<script src="{{.HTMX}}" integrity="{{.HTMXIntegrity}}" defer></script><script src="{{.Stream}}" integrity="{{.StreamIntegrity}}" defer></script>{{.Head.HTML}}</head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="{{.Look.ColorScheme}}"><title>{{with .Page.Title}}{{.}} · {{end}}{{with .Product}}{{.}}{{else}}{{t "shell.product"}}{{end}}</title><meta name="htmx-config" content="{{.HTMXConfig}}">{{.ImportMap.HTML}}<script src="{{.HTMX}}" integrity="{{.HTMXIntegrity}}" defer></script><script src="{{.Stream}}" integrity="{{.StreamIntegrity}}" defer></script><script src="{{.PageState}}" integrity="{{.PageStateIntegrity}}" defer></script>{{.Head.HTML}}</head>
 <body hx-headers="{{.Headers}}"{{with .Page.Session}} data-session="{{.}}"{{end}}{{if .Page.Session}} data-cursor="{{.Page.Cursor}}"{{end}}{{with .Dock}}{{if .Rail}} data-nav="rail"{{end}}{{with .NavWidth}} data-nav-width="{{.}}"{{end}}{{with .AsideWidth}} data-aside-width="{{.}}"{{end}}{{if .MainFront}} data-main-front{{end}}{{end}}>
 <a class="skip" href="#main">{{t "shell.skip"}}</a>
 <k-dock class="frame-dock" data-island><a class="frame-drawer-open" href="#nav" aria-controls="nav" aria-expanded="false"{{if .NoNav}} hidden{{end}}>{{t "shell.nav"}}</a><a class="frame-drawer-close" href="#main">{{t "kit.close"}}</a></k-dock>
@@ -672,14 +674,25 @@ var views = template.Must(ui.Template("shell").Parse(`{{define "shell.unavailabl
 
 var (
 	unavailableView = ui.Register[string]("shell.unavailable", views)
+	releaseView     = ui.Register[string]("shell.release", views)
 	pageView        = ui.Register[layout]("shell.page", views)
 )
+
+// ReleaseNotice is the reload prompt (P-266): drawn hidden with the host's
+// release, and shown by the page state script on a page another release drew.
+func ReleaseNotice(release string) Contribution {
+	return Contribution{Region: RegionNotices, ID: "release",
+		Render: func(_ context.Context, rq ui.Req, _ Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
+			return releaseView.HTML(rq, release)
+		}}
+}
 
 // Render writes p for rq. A full document carries the tab id (rq.Tab, else a new
 // one) and the form token in the body's hx-headers, so every htmx request names
 // its tab. Its only inline script is the import map of the table generation the
 // request was served over, admitted by its hash in that generation's CSP; the
-// head loads htmx and the stream script from ui/assets with their integrity, and #ui-state carries the reconnect plan, hidden until the
+// head loads htmx, the stream script and the page state script from ui/assets
+// with their integrity, and #ui-state carries the reconnect plan, hidden until the
 // stream script starts.
 func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) error {
 	if rq.Partial {
@@ -724,6 +737,7 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 		Env: rq, Look: look, Page: p, Headers: string(headers), Product: s.productName(), State: state, Dock: dock.BodyOf(look.Dock), NoNav: s.noNav(ctx, rq),
 		HTMX: assets.URL(assets.HTMX), HTMXConfig: htmxConfig, Stream: assets.URL(assets.Stream),
 		HTMXIntegrity: assets.Integrity(assets.HTMX), StreamIntegrity: assets.Integrity(assets.Stream),
+		PageState: assets.URL(assets.PageState), PageStateIntegrity: assets.Integrity(assets.PageState),
 		ImportMap: web.ImportMapOf(ctx).Script(),
 		Head:      s.RenderRegion(ctx, rq, RegionHead, sc, ui.SafeHTML{}),
 		Notices:   s.RenderRegion(ctx, rq, RegionNotices, sc, ui.SafeHTML{}),
@@ -859,6 +873,9 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		if err := s.Declare(ctx, r); err != nil {
 			return err
 		}
+	}
+	if err := s.Contribute(ctx, ReleaseNotice(release)); err != nil {
+		return err
 	}
 	if err := hub.Register(ctx, Source(s)); err != nil {
 		return err

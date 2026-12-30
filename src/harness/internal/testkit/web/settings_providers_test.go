@@ -20,6 +20,7 @@ import (
 // key is never carried over. A save made stale by another tab's models keeps
 // its draft, marked as a conflict beside the accepted models.
 func TestLaneSettingsProvidersFromAFreshHome(t *testing.T) {
+	besideAnother(t)
 	in := Start(t, Options{Home: scenario.Home(shortT{t})})
 	r := &laneRun{in: in, b: in.Browser, proxy: newLaneProxy(t, in.URL)}
 	t.Cleanup(func() { in.Stop() })

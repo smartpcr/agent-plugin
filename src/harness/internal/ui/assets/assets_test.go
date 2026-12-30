@@ -135,6 +135,18 @@ func TestStreamScriptIsPlain(t *testing.T) {
 	if len(frame) > scriptCap {
 		t.Errorf("frame.js is %d bytes, over its %d cap", len(frame), scriptCap)
 	}
+	page, err := fs.ReadFile(assets.Files(), assets.PageState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, banned := range []string{"eval", "Function(", "innerHTML", "outerHTML", "document.write", "insertAdjacentHTML", "setTimeout("} {
+		if strings.Contains(string(page), banned) {
+			t.Errorf("state.js contains %q", banned)
+		}
+	}
+	if len(page) > 4<<10 {
+		t.Errorf("state.js is %d bytes, over its 4 KiB cap", len(page))
+	}
 }
 
 // ReconnectPlan(8) is exactly 1s, 2s, 4s, 8s, 16s, 30s, 30s, 30s, and Delays

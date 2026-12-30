@@ -33,10 +33,10 @@ var shellTab = regexp.MustCompile(`(X-Dsh-Tab&#34;:&#34;)[0-9a-f]+`)
 // host's composition changes that depends on start-up timing, replaced by EPOCH.
 var shellEpoch = regexp.MustCompile(`(<div id="ui-state" [^>]*data-epoch=")[0-9]+"`)
 
-// shellRelease is the connection indicator's release, the build's version stamp
-// (it moves with every commit), replaced by RELEASE; TestWebappShellGolden checks
-// it against /about before normalising.
-var shellRelease = regexp.MustCompile(`(<div id="ui-state" [^>]*data-release=")[^"]*"`)
+// shellRelease is the release of the connection indicator and of the reload
+// prompt, the build's version stamp (it moves with every commit), replaced by
+// RELEASE; TestWebappShellGolden checks it against /about before normalising.
+var shellRelease = regexp.MustCompile(`(<div id="(?:ui-state|release-notice)" [^>]*data-release=")[^"]*"`)
 
 // aboutRelease is /about's release row.
 var aboutRelease = regexp.MustCompile(`<dd id="about-release">([^<]*)</dd>`)
