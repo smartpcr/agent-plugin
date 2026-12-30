@@ -68,6 +68,21 @@ func laneNewTerm(before string) string {
 	return lanePress("#aside form.side-new button", `new URLSearchParams(location.search).get('side') !== `+strconv.Quote(before), `true`)
 }
 
+// laneType is the expression that types input, a JavaScript expression, into
+// the attached terminal once for each page, by mark on the page's window. It
+// waits for an island that the host has made the owner and whose socket is
+// open: any other drops what is typed.
+func laneType(mark, input string) string {
+	return `(() => {
+  if (window.` + mark + `) return true;
+  const el = (` + laneTermFrame + `)?.querySelector('dsh-terminal');
+  if (!el?.matches('[data-state="connected"][data-owner="true"]') || el.term.options.disableStdin || el.ws?.readyState !== WebSocket.OPEN) return false;
+  window.` + mark + ` = true;
+  el.term.input(` + input + `, true);
+  return true;
+})()`
+}
+
 // laneCloseTab is the expression that presses "close" on the side panel's
 // terminal tab, once for each tab element the stream draws and only while no
 // "close a busy tab?" question shows. It presses a button that htmx has wired
@@ -200,9 +215,7 @@ func TestLaneTerminalSurvivesReload(t *testing.T) {
   }
   return el.term.cols === 97 && el.term.rows === 23;
 })()`)
-	if _, err := scenario.Eval[bool](r.b, `(`+island+`.control.click(), true)`); err != nil {
-		t.Fatalf("take control: %v", err)
-	}
+	r.waitFor(t, "take control pressed", `window.laneControl || (() => { const el = `+island+`; if (!el) return false; window.laneControl = true; el.control.click(); return true; })()`)
 	r.waitFor(t, "the island the owner again, fitted", `window.laneOtherCtl?.owner === false && `+island+`?.dataset.owner === 'true' && !`+island+`.term.options.disableStdin && (() => { const el = `+island+`; const p = el.fit.proposeDimensions(); return !!p && p.cols === el.term.cols && p.rows === el.term.rows && el.control.hidden; })()`)
 	if _, err := scenario.Eval[bool](r.b, `(window.laneOther.close(), true)`); err != nil {
 		t.Fatal(err)
@@ -211,19 +224,44 @@ func TestLaneTerminalSurvivesReload(t *testing.T) {
 	// The network drops the terminal's socket and stays down: the island
 	// shows it disconnected, and what is typed meanwhile is dropped, never
 	// sent later. Back up, the island reattaches by itself and takes input.
-	r.proxy.HoldSockets()
-	if n := r.proxy.CutSockets(); n == 0 {
-		t.Fatal("no terminal socket open at the proxy")
-	}
-	r.waitFor(t, "the island disconnected", `(() => { const f = document.querySelector('#aside dsh-terminal > iframe:not([hidden])'); return f?.contentDocument?.querySelector('dsh-terminal')?.dataset.state === 'disconnected'; })()`)
-	if _, err := scenario.Eval[bool](r.b, `(() => { const f = document.querySelector('#aside dsh-terminal > iframe:not([hidden])'); f.contentDocument.querySelector('dsh-terminal').term.input('echo lanegone\r', true); return true; })()`); err != nil {
-		t.Fatalf("type while disconnected: %v", err)
+	// The island attached at the cut has to show it. A redraw's new island opens
+	// its socket while the network is down, or just before: held at the proxy or
+	// missed by the cut, it is never closed. When such an island shows no
+	// disconnect half a second after it was first seen, the network comes back
+	// and drops again for it.
+	for cut, cuts := 0, 1; ; cuts++ {
+		r.waitFor(t, "the island attached before the cut", `(() => { const el = `+island+`; if (el?.dataset.owner !== 'true' || el.ws?.readyState !== WebSocket.OPEN) return false; el.laneUp = true; return true; })()`)
+		r.proxy.HoldSockets()
+		cut += r.proxy.CutSockets()
+		r.waitFor(t, "the island disconnected", `window.laneDropped || (() => {
+  const el = document.querySelector('#aside dsh-terminal > iframe:not([hidden])')?.contentDocument?.querySelector('dsh-terminal');
+  if (!el?.term) return false;
+  if (el.dataset.state === 'disconnected') {
+    window.laneDropped = true;
+    el.term.input('echo lanegone\r', true);
+    return true;
+  }
+  el.laneSeen ??= performance.now();
+  return !el.laneUp && performance.now() - el.laneSeen > 500;
+})()`)
+		dropped, err := scenario.Eval[bool](r.b, `!!window.laneDropped`)
+		if err != nil {
+			t.Fatalf("type while disconnected: %v", err)
+		}
+		if dropped {
+			if cut == 0 {
+				t.Fatal("no terminal socket open at the proxy")
+			}
+			break
+		}
+		if cuts == 5 {
+			t.Fatal("a new island after each of 5 cuts")
+		}
+		r.proxy.ReleaseSockets()
 	}
 	r.proxy.ReleaseSockets()
 	r.waitFor(t, "the island reattached", `!!`+laneTermFrame+` && `+island+`?.dataset.owner === 'true'`)
-	if _, err := scenario.Eval[bool](r.b, `(`+island+`.term.input('echo laneback\r', true), true)`); err != nil {
-		t.Fatalf("type after the reconnect: %v", err)
-	}
+	r.waitFor(t, "the command typed after the reconnect", laneType("laneBack", `'echo laneback\r'`))
 	r.waitFor(t, "the command after the reconnect", laneScreenCount("laneback")+` >= 2`)
 	if n, err := scenario.Eval[int](r.b, laneScreenCount("lanegone")); err != nil || n != 0 {
 		t.Errorf("keys typed while disconnected reached the shell (%d, %v)", n, err)
@@ -232,9 +270,7 @@ func TestLaneTerminalSurvivesReload(t *testing.T) {
 	// A full-screen program on the alternate screen draws its size on its
 	// last row: resizing the owner's pane resizes the terminal and the
 	// program redraws at the new size; a reload restores its screen.
-	if _, err := scenario.Eval[bool](r.b, `(`+island+`.term.input(`+"`"+laneFullScreen()+"`"+` + '\r', true), true)`); err != nil {
-		t.Fatalf("start the full-screen program: %v", err)
-	}
+	r.waitFor(t, "the full-screen program started", laneType("laneFull", "`"+laneFullScreen()+"`"+` + '\r'`))
 	drawn := `(() => { const el = ` + island + `; return !!el && el.term.buffer.active.type === 'alternate' && ((` + laneTermFrame + `)?.querySelector('.xterm-rows')?.textContent || '').includes('lanefull=' + el.term.cols + 'x' + el.term.rows); })()`
 	r.waitFor(t, "the full-screen program drawn at the pane's size", drawn)
 	// The owner's pane narrows and shortens (as a split or a dragged edge does).
@@ -257,9 +293,7 @@ func TestLaneTerminalSurvivesReload(t *testing.T) {
 		t.Fatalf("reload: %v", err)
 	}
 	r.waitFor(t, "the full-screen program restored after the reload", `!!`+laneTermFrame+` && `+drawn)
-	if _, err := scenario.Eval[bool](r.b, `(`+island+`.term.input('\x03', true), true)`); err != nil {
-		t.Fatalf("interrupt the program: %v", err)
-	}
+	r.waitFor(t, "the program's interrupt typed", laneType("laneInterrupt", `'\x03'`))
 	r.waitFor(t, "the program interrupted, back on the normal screen", island+`?.term.buffer.active.type === 'normal'`)
 
 	gone := `!document.querySelector('#aside .side-tab') && !document.querySelector('#aside dsh-terminal')`
