@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	//lint:ignore scenarioimport the pages are driven through the kit's CDP browser driver, as in host_browser_test.go
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
