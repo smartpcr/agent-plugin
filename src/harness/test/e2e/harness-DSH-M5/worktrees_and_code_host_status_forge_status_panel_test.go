@@ -189,6 +189,7 @@ func (w fspTrees) Of(ctx context.Context, id session.ID) (worktree.State, error)
 }
 func (fspTrees) Pending(context.Context, session.ID) ([]worktree.Op, error) { return nil, nil }
 func (fspTrees) Removed(context.Context, session.ID) ([]worktree.Op, error) { return nil, nil }
+func (fspTrees) Missing(context.Context, session.ID) (string, error)        { return "", nil }
 func (fspTrees) Inspect(context.Context, session.ID, worktree.ReadLimits) (worktree.Checkout, error) {
 	return worktree.Checkout{}, errors.New("no repository")
 }

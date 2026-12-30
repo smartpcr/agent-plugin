@@ -1,0 +1,184 @@
+run: test TestStubBrowserServer
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestStubBrowserServer$' ./internal/x/browsermcp
+commit: b54c8a7cca8253e29fb47a20ca763073923cfa12
+tree: clean
+started: 2026-12-30T05:52:27Z
+-test.shuffle 1798609965961367200
+=== RUN   TestStubBrowserServer
+=== RUN   TestStubBrowserServer/conforms
+=== RUN   TestStubBrowserServer/conforms/status
+=== RUN   TestStubBrowserServer/conforms/navigate
+=== RUN   TestStubBrowserServer/conforms/snapshot-and-click
+=== RUN   TestStubBrowserServer/conforms/snapshot-truncation
+=== RUN   TestStubBrowserServer/conforms/stale-reference
+=== RUN   TestStubBrowserServer/conforms/tabs
+=== RUN   TestStubBrowserServer/conforms/screenshot
+=== RUN   TestStubBrowserServer/conforms/guard-redirect
+=== RUN   TestStubBrowserServer/conforms/guard-submission
+=== RUN   TestStubBrowserServer/conforms/credential-field
+=== RUN   TestStubBrowserServer/conforms/download
+=== RUN   TestStubBrowserServer/conforms/isolation
+=== RUN   TestStubBrowserServer/conforms/close
+=== RUN   TestStubBrowserServer/guard-proxy-refuses-ungranted-origin
+=== RUN   TestStubBrowserServer/loopback-goes-through-the-guard-proxy
+=== RUN   TestStubBrowserServer/https-through-the-guard-proxy
+=== RUN   TestStubBrowserServer/one-server-per-session
+=== RUN   TestStubBrowserServer/origin-without-permit
+=== RUN   TestStubBrowserServer/session-state
+=== RUN   TestStubBrowserServer/field-turned-credential-is-not-typed-into
+=== RUN   TestStubBrowserServer/unconfirmed-stop-is-kept-and-retried
+=== RUN   TestStubBrowserServer/get-form-to-ungranted-origin-is-refused
+=== RUN   TestStubBrowserServer/server-closed-tab-keeps-the-other-ids
+=== RUN   TestStubBrowserServer/server-replaced-tab-takes-no-old-id
+=== RUN   TestStubBrowserServer/cut-off-wait-returns-at-its-deadline
+=== RUN   TestStubBrowserServer/credential-checks-are-bounded
+=== RUN   TestStubBrowserServer/ref-less-target-is-refused
+--- PASS: TestStubBrowserServer (12.02s)
+    --- PASS: TestStubBrowserServer/conforms (1.26s)
+        --- PASS: TestStubBrowserServer/conforms/status (0.00s)
+        --- PASS: TestStubBrowserServer/conforms/navigate (0.27s)
+        --- PASS: TestStubBrowserServer/conforms/snapshot-and-click (0.08s)
+        --- PASS: TestStubBrowserServer/conforms/snapshot-truncation (0.07s)
+        --- PASS: TestStubBrowserServer/conforms/stale-reference (0.07s)
+        --- PASS: TestStubBrowserServer/conforms/tabs (0.07s)
+        --- PASS: TestStubBrowserServer/conforms/screenshot (0.08s)
+        --- PASS: TestStubBrowserServer/conforms/guard-redirect (0.07s)
+        --- PASS: TestStubBrowserServer/conforms/guard-submission (0.06s)
+        --- PASS: TestStubBrowserServer/conforms/credential-field (0.08s)
+        --- PASS: TestStubBrowserServer/conforms/download (0.07s)
+        --- PASS: TestStubBrowserServer/conforms/isolation (0.14s)
+        --- PASS: TestStubBrowserServer/conforms/close (0.21s)
+    --- PASS: TestStubBrowserServer/guard-proxy-refuses-ungranted-origin (0.09s)
+    --- PASS: TestStubBrowserServer/loopback-goes-through-the-guard-proxy (0.08s)
+    --- PASS: TestStubBrowserServer/https-through-the-guard-proxy (0.15s)
+    --- PASS: TestStubBrowserServer/one-server-per-session (0.17s)
+    --- PASS: TestStubBrowserServer/origin-without-permit (0.10s)
+    --- PASS: TestStubBrowserServer/session-state (0.37s)
+    --- PASS: TestStubBrowserServer/field-turned-credential-is-not-typed-into (0.09s)
+    --- PASS: TestStubBrowserServer/unconfirmed-stop-is-kept-and-retried (0.06s)
+    --- PASS: TestStubBrowserServer/get-form-to-ungranted-origin-is-refused (0.09s)
+    --- PASS: TestStubBrowserServer/server-closed-tab-keeps-the-other-ids (0.16s)
+    --- PASS: TestStubBrowserServer/server-replaced-tab-takes-no-old-id (0.09s)
+    --- PASS: TestStubBrowserServer/cut-off-wait-returns-at-its-deadline (5.73s)
+    --- PASS: TestStubBrowserServer/credential-checks-are-bounded (0.11s)
+    --- PASS: TestStubBrowserServer/ref-less-target-is-refused (0.07s)
+=== RUN   TestStubBrowserServer
+=== RUN   TestStubBrowserServer/conforms
+=== RUN   TestStubBrowserServer/conforms/status
+=== RUN   TestStubBrowserServer/conforms/navigate
+=== RUN   TestStubBrowserServer/conforms/snapshot-and-click
+=== RUN   TestStubBrowserServer/conforms/snapshot-truncation
+=== RUN   TestStubBrowserServer/conforms/stale-reference
+=== RUN   TestStubBrowserServer/conforms/tabs
+=== RUN   TestStubBrowserServer/conforms/screenshot
+=== RUN   TestStubBrowserServer/conforms/guard-redirect
+=== RUN   TestStubBrowserServer/conforms/guard-submission
+=== RUN   TestStubBrowserServer/conforms/credential-field
+=== RUN   TestStubBrowserServer/conforms/download
+=== RUN   TestStubBrowserServer/conforms/isolation
+=== RUN   TestStubBrowserServer/conforms/close
+=== RUN   TestStubBrowserServer/guard-proxy-refuses-ungranted-origin
+=== RUN   TestStubBrowserServer/loopback-goes-through-the-guard-proxy
+=== RUN   TestStubBrowserServer/https-through-the-guard-proxy
+=== RUN   TestStubBrowserServer/one-server-per-session
+=== RUN   TestStubBrowserServer/origin-without-permit
+=== RUN   TestStubBrowserServer/session-state
+=== RUN   TestStubBrowserServer/field-turned-credential-is-not-typed-into
+=== RUN   TestStubBrowserServer/unconfirmed-stop-is-kept-and-retried
+=== RUN   TestStubBrowserServer/get-form-to-ungranted-origin-is-refused
+=== RUN   TestStubBrowserServer/server-closed-tab-keeps-the-other-ids
+=== RUN   TestStubBrowserServer/server-replaced-tab-takes-no-old-id
+=== RUN   TestStubBrowserServer/cut-off-wait-returns-at-its-deadline
+=== RUN   TestStubBrowserServer/credential-checks-are-bounded
+=== RUN   TestStubBrowserServer/ref-less-target-is-refused
+--- PASS: TestStubBrowserServer (9.41s)
+    --- PASS: TestStubBrowserServer/conforms (1.20s)
+        --- PASS: TestStubBrowserServer/conforms/status (0.00s)
+        --- PASS: TestStubBrowserServer/conforms/navigate (0.24s)
+        --- PASS: TestStubBrowserServer/conforms/snapshot-and-click (0.07s)
+        --- PASS: TestStubBrowserServer/conforms/snapshot-truncation (0.06s)
+        --- PASS: TestStubBrowserServer/conforms/stale-reference (0.06s)
+        --- PASS: TestStubBrowserServer/conforms/tabs (0.07s)
+        --- PASS: TestStubBrowserServer/conforms/screenshot (0.07s)
+        --- PASS: TestStubBrowserServer/conforms/guard-redirect (0.08s)
+        --- PASS: TestStubBrowserServer/conforms/guard-submission (0.09s)
+        --- PASS: TestStubBrowserServer/conforms/credential-field (0.07s)
+        --- PASS: TestStubBrowserServer/conforms/download (0.07s)
+        --- PASS: TestStubBrowserServer/conforms/isolation (0.15s)
+        --- PASS: TestStubBrowserServer/conforms/close (0.17s)
+    --- PASS: TestStubBrowserServer/guard-proxy-refuses-ungranted-origin (0.06s)
+    --- PASS: TestStubBrowserServer/loopback-goes-through-the-guard-proxy (0.08s)
+    --- PASS: TestStubBrowserServer/https-through-the-guard-proxy (0.16s)
+    --- PASS: TestStubBrowserServer/one-server-per-session (0.11s)
+    --- PASS: TestStubBrowserServer/origin-without-permit (0.06s)
+    --- PASS: TestStubBrowserServer/session-state (0.37s)
+    --- PASS: TestStubBrowserServer/field-turned-credential-is-not-typed-into (0.12s)
+    --- PASS: TestStubBrowserServer/unconfirmed-stop-is-kept-and-retried (0.06s)
+    --- PASS: TestStubBrowserServer/get-form-to-ungranted-origin-is-refused (0.10s)
+    --- PASS: TestStubBrowserServer/server-closed-tab-keeps-the-other-ids (0.15s)
+    --- PASS: TestStubBrowserServer/server-replaced-tab-takes-no-old-id (0.12s)
+    --- PASS: TestStubBrowserServer/cut-off-wait-returns-at-its-deadline (5.73s)
+    --- PASS: TestStubBrowserServer/credential-checks-are-bounded (0.11s)
+    --- PASS: TestStubBrowserServer/ref-less-target-is-refused (0.07s)
+=== RUN   TestStubBrowserServer
+=== RUN   TestStubBrowserServer/conforms
+=== RUN   TestStubBrowserServer/conforms/status
+=== RUN   TestStubBrowserServer/conforms/navigate
+=== RUN   TestStubBrowserServer/conforms/snapshot-and-click
+=== RUN   TestStubBrowserServer/conforms/snapshot-truncation
+=== RUN   TestStubBrowserServer/conforms/stale-reference
+=== RUN   TestStubBrowserServer/conforms/tabs
+=== RUN   TestStubBrowserServer/conforms/screenshot
+=== RUN   TestStubBrowserServer/conforms/guard-redirect
+=== RUN   TestStubBrowserServer/conforms/guard-submission
+=== RUN   TestStubBrowserServer/conforms/credential-field
+=== RUN   TestStubBrowserServer/conforms/download
+=== RUN   TestStubBrowserServer/conforms/isolation
+=== RUN   TestStubBrowserServer/conforms/close
+=== RUN   TestStubBrowserServer/guard-proxy-refuses-ungranted-origin
+=== RUN   TestStubBrowserServer/loopback-goes-through-the-guard-proxy
+=== RUN   TestStubBrowserServer/https-through-the-guard-proxy
+=== RUN   TestStubBrowserServer/one-server-per-session
+=== RUN   TestStubBrowserServer/origin-without-permit
+=== RUN   TestStubBrowserServer/session-state
+=== RUN   TestStubBrowserServer/field-turned-credential-is-not-typed-into
+=== RUN   TestStubBrowserServer/unconfirmed-stop-is-kept-and-retried
+=== RUN   TestStubBrowserServer/get-form-to-ungranted-origin-is-refused
+=== RUN   TestStubBrowserServer/server-closed-tab-keeps-the-other-ids
+=== RUN   TestStubBrowserServer/server-replaced-tab-takes-no-old-id
+=== RUN   TestStubBrowserServer/cut-off-wait-returns-at-its-deadline
+=== RUN   TestStubBrowserServer/credential-checks-are-bounded
+=== RUN   TestStubBrowserServer/ref-less-target-is-refused
+--- PASS: TestStubBrowserServer (10.02s)
+    --- PASS: TestStubBrowserServer/conforms (1.30s)
+        --- PASS: TestStubBrowserServer/conforms/status (0.00s)
+        --- PASS: TestStubBrowserServer/conforms/navigate (0.30s)
+        --- PASS: TestStubBrowserServer/conforms/snapshot-and-click (0.09s)
+        --- PASS: TestStubBrowserServer/conforms/snapshot-truncation (0.07s)
+        --- PASS: TestStubBrowserServer/conforms/stale-reference (0.08s)
+        --- PASS: TestStubBrowserServer/conforms/tabs (0.10s)
+        --- PASS: TestStubBrowserServer/conforms/screenshot (0.08s)
+        --- PASS: TestStubBrowserServer/conforms/guard-redirect (0.08s)
+        --- PASS: TestStubBrowserServer/conforms/guard-submission (0.08s)
+        --- PASS: TestStubBrowserServer/conforms/credential-field (0.06s)
+        --- PASS: TestStubBrowserServer/conforms/download (0.09s)
+        --- PASS: TestStubBrowserServer/conforms/isolation (0.12s)
+        --- PASS: TestStubBrowserServer/conforms/close (0.15s)
+    --- PASS: TestStubBrowserServer/guard-proxy-refuses-ungranted-origin (0.07s)
+    --- PASS: TestStubBrowserServer/loopback-goes-through-the-guard-proxy (0.07s)
+    --- PASS: TestStubBrowserServer/https-through-the-guard-proxy (0.10s)
+    --- PASS: TestStubBrowserServer/one-server-per-session (0.20s)
+    --- PASS: TestStubBrowserServer/origin-without-permit (0.10s)
+    --- PASS: TestStubBrowserServer/session-state (0.38s)
+    --- PASS: TestStubBrowserServer/field-turned-credential-is-not-typed-into (0.08s)
+    --- PASS: TestStubBrowserServer/unconfirmed-stop-is-kept-and-retried (0.06s)
+    --- PASS: TestStubBrowserServer/get-form-to-ungranted-origin-is-refused (0.09s)
+    --- PASS: TestStubBrowserServer/server-closed-tab-keeps-the-other-ids (0.17s)
+    --- PASS: TestStubBrowserServer/server-replaced-tab-takes-no-old-id (0.11s)
+    --- PASS: TestStubBrowserServer/cut-off-wait-returns-at-its-deadline (5.72s)
+    --- PASS: TestStubBrowserServer/credential-checks-are-bounded (0.21s)
+    --- PASS: TestStubBrowserServer/ref-less-target-is-refused (0.08s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/browsermcp	32.719s
+ended: 2026-12-30T05:53:18Z
+exit: 0

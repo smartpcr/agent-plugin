@@ -1,0 +1,37 @@
+run: coverage TestThreeConcurrentStreams
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set '-coverpkg=./...' -o E:\work\lanes\s65-alone-win-2e5d37d-20261228T1438Z-cov-1\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh
+command: GOWORK=off E:\work\lanes\s65-alone-win-2e5d37d-20261228T1438Z-cov-1\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestThreeConcurrentStreams$' '-test.gocoverdir=E:\work\lanes\s65-alone-win-2e5d37d-20261228T1438Z-cov-1\covdata'
+GOCOVERDIR: E:\work\lanes\s65-alone-win-2e5d37d-20261228T1438Z-cov-1\covdata
+commit: 2e5d37d2ba7a71ce1958b86287920ae24b414636
+tree: clean
+started: 2026-12-28T20:09:44Z
+=== RUN   TestThreeConcurrentStreams
+--- PASS: TestThreeConcurrentStreams (4.09s)
+=== RUN   TestThreeConcurrentStreams
+    conn_test.go:123: test/run: exit 0, output "error: coverage meta-data emit failed: writing E:\\work\\lanes\\s65-alone-win-2e5d37d-20261228T1438Z-cov-1\\covdata\\covmeta.0f24856a2a56a245ab2f657cb85189a9: rename from E:\\work\\lanes\\s65-alone-win-2e5d37d-20261228T1438Z-cov-1\\covdata\\tmp.covmeta.0f24856a2a56a245ab2f657cb85189a91798488618544591800 failed: rename E:\\work\\lanes\\s65-alone-win-2e5d37d-20261228T1438Z-cov-1\\covdata\\tmp.covmeta.0f24856a2a56a245ab2f657cb85189a91798488618544591800 E:\\work\\lanes\\s65-alone-win-2e5d37d-20261228T1438Z-cov-1\\covdata\\covmeta.0f24856a2a56a245ab2f657cb85189a9: Access is denied.\n\necho: ok\r\nbye\r\n"
+--- FAIL: TestThreeConcurrentStreams (2.29s)
+=== RUN   TestThreeConcurrentStreams
+--- PASS: TestThreeConcurrentStreams (0.56s)
+FAIL
+coverage: 9.5% of statements in ./...
+ended: 2026-12-28T20:10:20Z
+exit: 1
+run: budget TestBudgetLaunchToURL
+command: go -C src/harness test -v -count=3 -p=1 -timeout 25m -run '^TestBudgetLaunchToURL$' ./test/bench/web
+environment: BudgetEnv: DSH_* and GO* removed; GOENV=off GOFLAGS= GOWORK=off GOTOOLCHAIN=local (go version go1.27.5 windows/amd64); TMP=TEMP=TMPDIR=E:\work\lanes\s65-2e5d37d-al1\.budget-tmp-20261228T195738Z; RUNNER_TEMP unset
+commit: 2e5d37d2ba7a71ce1958b86287920ae24b414636
+tree: clean
+started: 2026-12-28T20:11:21Z
+=== RUN   TestBudgetLaunchToURL
+    startup_test.go:134: ok launch-to-url samples=[591.2375ms 430.567ms 771.5144ms] median=591.2375ms limit=3s workload=232e02a093e7
+--- PASS: TestBudgetLaunchToURL (34.40s)
+=== RUN   TestBudgetLaunchToURL
+    startup_test.go:134: ok launch-to-url samples=[560.7762ms 1.3006073s 440.0094ms] median=560.7762ms limit=3s workload=232e02a093e7
+--- PASS: TestBudgetLaunchToURL (2.94s)
+=== RUN   TestBudgetLaunchToURL
+    startup_test.go:134: ok launch-to-url samples=[360.7276ms 370.2445ms 1.3512618s] median=370.2445ms limit=3s workload=232e02a093e7
+--- PASS: TestBudgetLaunchToURL (2.95s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/bench/web	41.010s
+ended: 2026-12-28T20:13:02Z
+exit: 0

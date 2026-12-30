@@ -95,13 +95,14 @@ const (
 	referrerExchange = "no-referrer"
 )
 
-// setSecurityHeaders writes the six security headers with policy as the CSP and
-// referrer as the Referrer-Policy.
-func setSecurityHeaders(h http.Header, policy, referrer string) {
+// setSecurityHeaders writes the six security headers with policy as the CSP,
+// referrer as the Referrer-Policy and permissions (permissionsPolicy with the
+// allowances held, Routes.AllowFeature) as the Permissions-Policy.
+func setSecurityHeaders(h http.Header, policy, referrer, permissions string) {
 	h.Set(HeaderCSP, policy)
 	h.Set(HeaderContentTypeOptions, "nosniff")
 	h.Set(HeaderReferrerPolicy, referrer)
 	h.Set(HeaderOpenerPolicy, "same-origin")
 	h.Set(HeaderResourcePolicy, "same-origin")
-	h.Set(HeaderPermissionsPolicy, permissionsPolicy)
+	h.Set(HeaderPermissionsPolicy, permissions)
 }

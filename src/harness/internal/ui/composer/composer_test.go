@@ -3,19 +3,23 @@ package composer_test
 import (
 	"context"
 	"errors"
+	"html/template"
 	"strings"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/modelpicker"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 )
 
 var bg = context.Background()
@@ -316,5 +320,70 @@ func TestComposerDrawsTheModelPickerInPlace(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `hx-get="/sessions/s1/model" hx-trigger="load"`) {
 		t.Errorf("no picker load without controls: %s", out)
+	}
+}
+
+var laterView = ui.Register[string]("composer.test.later", template.Must(ui.Template("composer.test").Parse(
+	`{{define "composer.test.later"}}<span class="later-control" data-session="{{.}}"></span>{{end}}`)))
+
+// composer.controls is a List region the composer declares (P-35): the model
+// picker is its entry at Order 10 and another component's control is drawn
+// after it, for the composer's session; a picker that cannot be drawn is left
+// to load in its place, ahead of the other controls.
+//
+//dsh:test DH-T-UICHAT-1
+func TestComposerControlsRegion(t *testing.T) {
+	cat, err := llm.NewCatalogue("m1", llm.Entry{ID: "m1", Route: "r", Model: "m1", Wire: llm.WireAnthropic, DisplayName: "Model One", ContextWindow: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name  string
+		deps  modelpicker.Deps
+		first string
+	}{
+		{"drawn", modelpicker.Deps{Catalogue: func() (*llm.Catalogue, bool) { return cat, true }}, `id="model-picker"`},
+		{"left to load", modelpicker.Deps{Sessions: func() (modelpicker.Reader, bool) { return unreadable{}, true }}, `hx-get="/sessions/s1/model" hx-trigger="load" hx-swap="outerHTML"`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			sh := shell.New()
+			f, err := testkit.Tree(t).Apply("composer", func(ctx *cordis.Context) error {
+				if err := composer.DeclareControls(ctx, sh); err != nil {
+					return err
+				}
+				if err := sh.Contribute(ctx, composer.PickerSeat(c.deps)); err != nil {
+					return err
+				}
+				return sh.Contribute(ctx, shell.Contribution{Region: composer.RegionControls, ID: "test.later", Order: 50,
+					Render: func(_ context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
+						return laterView.HTML(rq, sc.Session)
+					}})
+			})
+			if err != nil || f.Wait() != nil {
+				t.Fatal(err, f.Wait())
+			}
+			var kind shell.Kind = -1
+			for _, r := range sh.Regions() {
+				if r.Name == composer.RegionControls {
+					kind = r.Kind
+				}
+			}
+			if kind != shell.List {
+				t.Fatalf("composer.controls declared as kind %d, want List", kind)
+			}
+			env := ui.Req{Lang: ui.Langs[0]}
+			form := composer.Form{Session: sid, Token: "tok"}
+			form.Controls = composer.RegionOf(sh)(bg, env, sid, "tok")
+			out, err := composer.HTML(env, form)
+			if err != nil {
+				t.Fatal(err)
+			}
+			html := out.String()
+			region := html[strings.Index(html, `data-region="composer.controls"`):]
+			first, later := strings.Index(region, c.first), strings.Index(region, `<span class="later-control" data-session="s1">`)
+			if first < 0 || later < 0 || later < first {
+				t.Fatalf("composer.controls draws the picker at %d and the later control at %d: %s", first, later, region)
+			}
+		})
 	}
 }

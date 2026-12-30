@@ -368,8 +368,29 @@ func wantTurn(t *testing.T, what string, code int, log, ticket string) time.Time
 
 func stamp(t time.Time) string { return t.UTC().Format(laneQueueStamp) }
 
-// sleepUntil sleeps until at.
-func sleepUntil(at time.Time) { time.Sleep(time.Until(at)) }
+// pass moves every stamp of the queue folder d back, as d passing would, so a
+// window ends without a wait and without a race against this host's speed. No
+// launcher runs meanwhile.
+func (f *laneQueueFixture) pass(d time.Duration) {
+	f.t.Helper()
+	q, err := openLaneQueue(f.queue)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer q.close()
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(f.queue, name), []byte(body), 0o644); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	s := q.state
+	s.stamp = s.stamp.Add(-d)
+	write(laneQueueStateName, s.String()+"\n")
+	for _, tk := range q.tickets {
+		tk.first, tk.latest = tk.first.Add(-d), tk.latest.Add(-d)
+		write(tk.name+laneTicketSuffix, tk.body())
+	}
+}
 
 // TestLaneQueueSerializesTheHandover (P-90 (C1) (e) (1)): a try made while the
 // holder is releasing gets no answer until the holder lets the queue lock go,
@@ -596,7 +617,7 @@ func TestLaneQueueKeepsFirstComeOrder(t *testing.T) {
 // the lane lock after B's window ends.
 func TestLaneQueueLapsesUnclaimedWindows(t *testing.T) {
 	t.Parallel()
-	f := newLaneQueueFixture(t, 6*time.Second)
+	f := newLaneQueueFixture(t, 0)
 	A, B, C := "aaaaaaa-win", "bbbbbbb-win", "ccccccc-win"
 	h := f.start("0000000-wsl", "release pause", nil)
 	h.reached(t)
@@ -607,8 +628,8 @@ func TestLaneQueueLapsesUnclaimedWindows(t *testing.T) {
 	h.resume(t)
 	code, log := h.wait(t)
 	wantExit(t, "holder", code, 0, log)
+	f.pass(f.window + 500*time.Millisecond)
 	released := f.parsedState().stamp
-	sleepUntil(released.Add(f.window + 500*time.Millisecond))
 	code, log = f.try(C)
 	if end := wantTurn(t, "C after A's window", code, log, B); !end.Equal(released.Add(2 * f.window)) {
 		t.Errorf("B's window ends %s, want %s, a window from A's window end", stamp(end), stamp(released.Add(2*f.window)))
@@ -616,7 +637,7 @@ func TestLaneQueueLapsesUnclaimedWindows(t *testing.T) {
 	if s := f.parsedState(); f.hasTicket(A) || !s.stamp.Equal(released.Add(f.window)) {
 		t.Errorf("A's lapse: ticket kept %v, state %q", f.hasTicket(A), f.state())
 	}
-	sleepUntil(released.Add(2*f.window + 500*time.Millisecond))
+	f.pass(f.window)
 	code, log = f.try(C)
 	wantExit(t, "C after B's window", code, 0, log)
 	if f.hasTicket(B) || f.hasTicket(C) {
@@ -674,9 +695,9 @@ func TestLaneQueueKeepsADiagnosisTurn(t *testing.T) {
 	})
 	t.Run("A never claims", func(t *testing.T) {
 		t.Parallel()
-		f := newLaneQueueFixture(t, 6*time.Second)
-		released := probe(t, f)
-		sleepUntil(released.Add(f.window + 500*time.Millisecond))
+		f := newLaneQueueFixture(t, 0)
+		probe(t, f)
+		f.pass(f.window + 500*time.Millisecond)
 		code, log := f.try(B)
 		wantExit(t, "B after A's window", code, 0, log)
 	})
@@ -971,17 +992,34 @@ func TestLanerunStandLogsOnlyChanges(t *testing.T) {
 	B := "bbbbbbb-win"
 	a := f.start("aaaaaaa-win", "release pause", nil)
 	a.reached(t)
-	code, log := f.stand(B, 1500*time.Millisecond).wait(t)
-	wantExit(t, "stand behind a busy lock", code, laneExitNotAcquired, log)
-	if tk := f.readTicket(B); tk.latest.Sub(tk.first) < time.Second {
-		t.Errorf("the ticket's tries span %s, want many tries over the stand", tk.latest.Sub(tk.first))
+	b := f.stand(B, 5*time.Minute)
+	b.logged(t, "\nlanerun: standing: ticket "+B+" first ")
+	for end := time.Now().Add(2 * time.Minute); ; time.Sleep(20 * time.Millisecond) {
+		q, err := openLaneQueue(f.queue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tk, ok := q.ticket(B)
+		q.close()
+		if ok && tk.latest.Sub(tk.first) >= time.Second {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the ticket's tries span %s, want many tries over the stand", tk.latest.Sub(tk.first))
+		}
 	}
-	if h, s := strings.Count(log, "lanerun: queue "+f.queue+" head "), strings.Count(log, "lanerun: queue state "); h != 1 || s != 1 {
-		t.Errorf("the log holds %d head and %d state queue lines, want one pair:\n%s", h, s, log)
+	got, err := os.ReadFile(b.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if log := string(got); strings.Count(log, "lanerun: queue "+f.queue+" head ") != 1 || strings.Count(log, "lanerun: queue state ") != 1 {
+		t.Errorf("the log does not hold one pair of queue lines:\n%s", log)
 	}
 	a.resume(t)
-	code, log = a.wait(t)
+	code, log := a.wait(t)
 	wantExit(t, "holder", code, 0, log)
+	code, log = b.wait(t)
+	wantExit(t, "stand after the holder", code, 0, log)
 }
 
 // TestLanerunStandKeepsAnEarlierTicket (P-172 (1)): a ticket written at T by an

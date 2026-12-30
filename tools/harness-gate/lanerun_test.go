@@ -131,6 +131,24 @@ func lanerunIn(t *testing.T, log string, args ...string) (int, string) {
 	return code, string(b)
 }
 
+// lanerunProcess is lanerunIn in a helper process, for a test that runs in
+// parallel: it sets no variable of this process.
+func lanerunProcess(t *testing.T, log string, args ...string) (int, string) {
+	t.Helper()
+	h := laneHelper(append([]string{"lanerun", "--log", log}, args...)...)
+	cmd := exec.Command(h[0], h[1:]...)
+	cmd.Env = append(os.Environ(), laneHelperEnv+"=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil && cmd.ProcessState == nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("lanerun log: %v (output %s)", err, out)
+	}
+	return cmd.ProcessState.ExitCode(), string(b)
+}
+
 // checkLaneLogSeal fails unless log's last line is the sha256: line of the bytes
 // before it.
 func checkLaneLogSeal(t *testing.T, log string) {
@@ -405,11 +423,12 @@ func TestLanerunRefusesABuildWithoutACleanRevision(t *testing.T) {
 // the build line; only a process that held the queue lock writes a queue line,
 // and an exit 124 names the turn and every live ticket, oldest first.
 func TestLanerunWritesItsBuildLineFirst(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	lock, queue, marker := filepath.Join(dir, "lanes.lock"), filepath.Join(dir, "queue"), filepath.Join(dir, "marker")
 	build, head := "lanerun: build "+laneTestRevision+"\n", "lanerun: queue "+queue+" head "
 	try := func(name, ticket string) (int, string) {
-		return lanerunIn(t, filepath.Join(dir, name), append([]string{"--lock", lock, "--ticket", ticket, "--wait", "0s", "--hold", "60s", "--"}, laneHelper("marker", marker)...)...)
+		return lanerunProcess(t, filepath.Join(dir, name), append([]string{"--lock", lock, "--ticket", ticket, "--wait", "0s", "--hold", "60s", "--"}, laneHelper("marker", marker)...)...)
 	}
 	if code, log := try("run", "aaaaaaa-win"); code != 0 || !strings.HasPrefix(log, build) || !strings.Contains(log, head+"none\n") {
 		t.Errorf("run: exit %d, want 0 with the build line first and the queue line:\n%s", code, log)

@@ -243,6 +243,46 @@ func TestRefusedEditsChangeNothing(t *testing.T) {
 	}
 }
 
+// Several changes are one edit: all are written at one revision, a null among
+// them resets its field, and one refused change writes none of them.
+//
+//dsh:test DH-T-STORAGE-20
+func TestApplyAllIsOneEdit(t *testing.T) {
+	f := newFixture(t)
+	value := func(path string) string {
+		t.Helper()
+		form, err := f.form.Describe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		field, _ := form.Field("probe", path)
+		return string(field.Value)
+	}
+	rev := f.config.Revision()
+	res := f.form.ApplyAll(t.Context(), rev, "probe", []settings.Change{
+		{Path: "config.level", Value: json.RawMessage(`"debug"`)}, {Path: "config.mode", Value: json.RawMessage(`"fast"`)}})
+	if res.Status != settings.Applied || value("config.level") != `"debug"` || value("config.mode") != `"fast"` {
+		t.Fatalf("both changes: %+v, level %s, mode %s", res, value("config.level"), value("config.mode"))
+	}
+	before := read(t, f.profile)
+	for name, bad := range map[string]settings.Change{
+		"invalid":  {Path: "config.mode", Value: json.RawMessage(`7`)},
+		"not live": {Path: "config.port", Value: json.RawMessage(`2`)},
+	} {
+		if r := f.form.ApplyAll(t.Context(), res.Revision, "probe", []settings.Change{{Path: "config.level", Value: json.RawMessage(`"warn"`)}, bad}); r.Status != settings.Failed {
+			t.Errorf("%s: %+v", name, r)
+		}
+	}
+	if read(t, f.profile) != before {
+		t.Fatal("a refused pair changed the file")
+	}
+	res = f.form.ApplyAll(t.Context(), res.Revision, "probe", []settings.Change{
+		{Path: "config.level", Value: json.RawMessage(`"warn"`)}, {Path: "config.mode", Value: json.RawMessage("null")}})
+	if res.Status != settings.Applied || value("config.level") != `"warn"` || value("config.mode") != `"auto"` {
+		t.Fatalf("set and reset: %+v, level %s, mode %s", res, value("config.level"), value("config.mode"))
+	}
+}
+
 // A live field no layer sets shows the component's default, from the default layer.
 func TestDescribeShowsDefaults(t *testing.T) {
 	f := newFixture(t)

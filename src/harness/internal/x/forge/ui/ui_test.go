@@ -167,6 +167,8 @@ func (w *trees) Removed(context.Context, session.ID) ([]worktree.Op, error) {
 	return w.removed, nil
 }
 
+func (*trees) Missing(context.Context, session.ID) (string, error) { return "", nil }
+
 func (w *trees) Inspect(_ context.Context, _ session.ID, lim worktree.ReadLimits) (worktree.Checkout, error) {
 	w.mu.Lock()
 	c, hold, err := w.checkout, w.hold, w.unread
@@ -284,6 +286,7 @@ type app struct {
 	bind     *bind.Service
 	gh       *host
 	trees    *trees
+	box      *box // of the real worktree service
 	views    *views.Registry
 	who      access.Principal
 	accept   string // the Accept header of do

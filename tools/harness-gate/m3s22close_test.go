@@ -130,6 +130,7 @@ func TestM3S22MilestoneNamesOpenSteps(t *testing.T) {
 // (M3-C-7) and a passed row with no artifacts (M2-DEC-5) each leave the step open, so
 // the refusal still names 22.9 (M3-DOD-7: every open step is named).
 func TestM3S22OpenStepsFollowEvidenceRules(t *testing.T) {
+	t.Parallel()
 	const human = "| DH-E-HUMAN-1 | chromium | acceptance | required | real-model | windows/amd64; Chromium 138.0.7204.49; claude-sonnet-4-5 | 0a1b2c3 | passed | evidence/runs/DH-S-22-DH-E-HUMAN-1-chromium-0a1b2c3.txt |"
 	for _, tc := range []struct{ name, row string }{
 		{"replay evidence", strings.Replace(human, "| real-model |", "| replay |", 1)},

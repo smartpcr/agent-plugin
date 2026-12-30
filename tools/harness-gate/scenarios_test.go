@@ -126,6 +126,7 @@ func TestScenarioIndexGateFailsWithoutIndex(t *testing.T) {
 // TestScenarioIndexGateNamesUnindexedScenario: an authored scenario file the index
 // does not list fails the gate, named.
 func TestScenarioIndexGateNamesUnindexedScenario(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "go.mod"), "module example.com/x\n\ngo 1.27.5\n")
 	writeFile(t, filepath.Join(root, "test", "harness", "acceptance-index.yaml"), "built-through: DH-S-1\nstages:\n  DH-S-18: []\n")

@@ -94,6 +94,7 @@ func m3S22Step12Tree(t *testing.T, rows string) string {
 // venue acceptance, leg required) and it is their results alone that keep 22.12 open;
 // the leg "manual" the binding printed before Stage 5.11 meets no obligation.
 func TestM3S22Step12StaysOpen(t *testing.T) {
+	t.Parallel()
 	var want []string
 	for _, id := range m3S22Step12IDs {
 		want = append(want, fmt.Sprintf("%s [firefox]: result %q: a manual run is recorded, never passed; it leaves its step open (M3-C-7)", id, m3S22Step12Walk(id)))
