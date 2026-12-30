@@ -1317,6 +1317,17 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_rehearsal_finding_repair_recovery_browser_lane_sharing_endpoint_typing_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
   This is also the recorded run. Its output is not committed (P-195 (3)): it is quoted in the body of #1055 under
   *Filtered e2e command (P-195)*.
+- `rehearsal_finding_repair_recovery_upload_resume_language_and_host_notice_repair_on_main` (prefix `uln`) proves
+  Stage 23.1 (P-273): a confirmed upload with a masked value goes on after a kill, the owner's language follows every
+  browser, and an open page keeps its host notice through a normal stop. Scenarios 1 to 6 run the product from two
+  tests of this suite that a build overlay adds to `internal/cli` and `internal/session/upload`; those tests print what
+  they saw and the steps judge it. Scenario 2 also builds `dsh` at the merge base B, and scenario 8 runs the stage's
+  browser test there, where it must fail. Scenario 11 runs the gate through `vet` only. The browser scenarios need
+  Chrome or Chromium; the last two need a signed-in `gh` and read #1052's *Rehearsal repairs (P-273)* block and its
+  hosted run. A full-history clone is needed; the suite fetches `origin/main` and #1052's head. All fail elsewhere
+  rather than skip. `TestUln*` hold the negative cases. It takes about 12 minutes, about 7 of them `vet`:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_rehearsal_finding_repair_recovery_upload_resume_language_and_host_notice_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+  Its output is not committed (P-195 (3)): it is quoted in the body of #1052 under *Filtered e2e command (P-195)*.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
