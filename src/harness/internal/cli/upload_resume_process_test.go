@@ -26,6 +26,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/upload"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
@@ -59,9 +60,10 @@ type uploadCollector struct {
 	mu       sync.Mutex
 	hold     bool
 	first    event.Seq // the last seq of the first window
+	came     int       // every request, a refused one too
 	requests [][]upload.Record
-	bodies   []string
-	bad      []string
+	bodies   []string // what came, a refused request's too
+	bad      []string // why a request was refused
 	held     chan struct{}
 }
 
@@ -79,8 +81,9 @@ func newUploadCollector(t *testing.T) *uploadCollector {
 func (c *uploadCollector) serve(w http.ResponseWriter, r *http.Request) {
 	body, recs, err := uploadRecords(r)
 	c.mu.Lock()
+	c.came, c.bodies = c.came+1, append(c.bodies, body)
 	if err != nil || len(recs) == 0 {
-		c.bad = append(c.bad, fmt.Sprintf("%s %s: %d records, %v", r.Method, r.URL.Path, len(recs), err))
+		c.bad = append(c.bad, fmt.Sprintf("request %d, %s %s: %d records, %v", c.came, r.Method, r.URL.Path, len(recs), err))
 		c.mu.Unlock()
 		http.Error(w, "bad", http.StatusBadRequest)
 		return
@@ -88,7 +91,7 @@ func (c *uploadCollector) serve(w http.ResponseWriter, r *http.Request) {
 	if len(c.requests) == 0 {
 		c.first = recs[len(recs)-1].Seq
 	}
-	c.requests, c.bodies = append(c.requests, recs), append(c.bodies, body)
+	c.requests = append(c.requests, recs)
 	hold := c.hold && recs[len(recs)-1].Seq > c.first
 	c.mu.Unlock()
 	if hold {
@@ -103,7 +106,8 @@ func (c *uploadCollector) serve(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, "{}")
 }
 
-// uploadRecords decodes an OTLP/JSON request.
+// uploadRecords decodes an OTLP/JSON request; it gives the body it read with an
+// error too.
 func uploadRecords(r *http.Request) (string, []upload.Record, error) {
 	in := io.Reader(r.Body)
 	if r.Header.Get("Content-Encoding") == "gzip" {
@@ -115,7 +119,7 @@ func uploadRecords(r *http.Request) (string, []upload.Record, error) {
 	}
 	body, err := io.ReadAll(in)
 	if err != nil {
-		return "", nil, err
+		return string(body), nil, err
 	}
 	var env struct {
 		ResourceLogs []struct {
@@ -129,7 +133,7 @@ func uploadRecords(r *http.Request) (string, []upload.Record, error) {
 		} `json:"resourceLogs"`
 	}
 	if err := json.Unmarshal(body, &env); err != nil {
-		return "", nil, err
+		return string(body), nil, err
 	}
 	var out []upload.Record
 	for _, rl := range env.ResourceLogs {
@@ -137,7 +141,7 @@ func uploadRecords(r *http.Request) (string, []upload.Record, error) {
 			for _, lr := range sl.LogRecords {
 				var rec upload.Record
 				if err := json.Unmarshal([]byte(lr.Body.StringValue), &rec); err != nil {
-					return "", nil, err
+					return string(body), nil, err
 				}
 				out = append(out, rec)
 			}
@@ -149,7 +153,7 @@ func uploadRecords(r *http.Request) (string, []upload.Record, error) {
 func (c *uploadCollector) seen() (requests [][]upload.Record, bodies string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return slices.Clone(c.requests), strings.Join(append(slices.Clone(c.bodies), c.bad...), "\n")
+	return slices.Clone(c.requests), strings.Join(c.bodies, "\n")
 }
 
 // answerAll makes the collector answer everything from now on.
@@ -166,6 +170,7 @@ type uploadRun struct {
 	log       string
 	values    map[string]string // by reference
 	collector *uploadCollector
+	had       []string        // every value a reference has had
 	keys      func() []string // the model's requests' keys, in order
 	host      *procHost
 	token     string
@@ -241,9 +246,31 @@ func newUploadRun(t *testing.T, alpha, zulu string) *uploadRun {
 	return r
 }
 
+// redact takes every part of a value a reference has had out of text: what a
+// failure prints goes through it.
+func (r *uploadRun) redact(text string) string {
+	for _, v := range r.had {
+		text = strings.NewReplacer(v[:8], "[part]", v[8:], "[part]").Replace(text)
+	}
+	return text
+}
+
+func (r *uploadRun) fatalf(format string, args ...any) {
+	r.t.Helper()
+	r.t.Fatal(r.redact(fmt.Sprintf(format, args...)))
+}
+
+func (r *uploadRun) errorf(format string, args ...any) {
+	r.t.Helper()
+	r.t.Error(r.redact(fmt.Sprintf(format, args...)))
+}
+
 // set stores the value of ref in the home's managed store; "" removes it.
 func (r *uploadRun) set(ref, value string) {
 	r.t.Helper()
+	if value != "" {
+		r.had = append(r.had, value)
+	}
 	store := secret.NewStore(file.New(home.New(r.home).Secrets(), file.Options{}))
 	var err error
 	if value != "" {
@@ -263,7 +290,7 @@ func (r *uploadRun) start(exe string) {
 	code, page := r.host.get(r.host.origin + "/")
 	m := regexp.MustCompile(`"X-DSH-Token":"([^"]+)"`).FindStringSubmatch(html.UnescapeString(page))
 	if code != http.StatusOK || m == nil {
-		r.t.Fatalf("/ answered %d and has no form token (%v)", code, m == nil)
+		r.fatalf("/ answered %d and has no form token (%v)", code, m == nil)
 	}
 	r.token = m[1]
 }
@@ -280,16 +307,16 @@ func (r *uploadRun) send(method, path string, form url.Values, out any) {
 	}
 	resp, err := r.host.client.Do(req)
 	if err != nil {
-		r.t.Fatalf("%s %s: %v", method, path, err)
+		r.fatalf("%s %s: %v", method, path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(resp.Body)
 	if err != nil || resp.StatusCode/100 != 2 {
-		r.t.Fatalf("%s %s answered %d (%v): %s\nhost log:\n%s", method, path, resp.StatusCode, err, b, r.hostLog())
+		r.fatalf("%s %s answered %d (%v): %s\nhost log:\n%s", method, path, resp.StatusCode, err, b, r.hostLog())
 	}
 	if out != nil {
 		if err := json.Unmarshal(b, out); err != nil {
-			r.t.Fatalf("%s %s: %v: %s", method, path, err, b)
+			r.fatalf("%s %s: %v: %s", method, path, err, b)
 		}
 	}
 }
@@ -326,13 +353,24 @@ func (r *uploadRun) converse() {
 	for _, name := range []string{"through", "fingerprint", "digest", "destination"} {
 		m := regexp.MustCompile(`name="` + name + `" value="([^"]*)"`).FindStringSubmatch(page)
 		if m == nil {
-			r.t.Fatalf("the preview has no field %s", name)
+			r.fatalf("the preview has no field %s", name)
 		}
 		r.confirm.Set(name, html.UnescapeString(m[1]))
 	}
 	keys := r.keys()
 	if z, a := slices.Index(keys, r.values[refZulu]), slices.Index(keys, r.values[refAlpha]); z != 0 || a < 0 {
-		r.t.Fatalf("zulu's key came first at request %d and alpha's at %d, want 0 and a later one; the session has:\n%s\nhost log:\n%s", z, a, r.read().raw, r.hostLog())
+		routes := make([]string, len(keys))
+		for i, k := range keys {
+			switch k {
+			case r.values[refZulu]:
+				routes[i] = "zulu"
+			case r.values[refAlpha]:
+				routes[i] = "alpha"
+			default:
+				routes[i] = "another key"
+			}
+		}
+		r.fatalf("the model's requests had the keys of %q, want zulu's first and alpha's later; host log:\n%s", routes, r.hostLog())
 	}
 }
 
@@ -345,7 +383,7 @@ func (r *uploadRun) previewOf(turns int) (page string) {
 		_, page = r.host.get(r.host.origin + "/sessions/" + url.PathEscape(r.session) + "/panel/upload")
 		return strings.Count(page, `data-type="turn/end"`) >= turns
 	}); err != nil {
-		r.t.Fatalf("turn %d did not end: %v\nhost log:\n%s", turns, err, r.hostLog())
+		r.fatalf("turn %d did not end: %v\nhost log:\n%s", turns, err, r.hostLog())
 	}
 	return page
 }
@@ -359,7 +397,7 @@ func (r *uploadRun) authorise() {
 	case <-r.collector.held:
 	case <-time.After(uploadWithin):
 		requests, _ := r.collector.seen()
-		r.t.Fatalf("no request behind the first window came: %d requests\nhost log:\n%s", len(requests), r.hostLog())
+		r.fatalf("no request behind the first window came: %d requests\nhost log:\n%s", len(requests), r.hostLog())
 	}
 }
 
@@ -373,7 +411,7 @@ func (r *uploadRun) kill() {
 		}
 	}
 	if len(pids) != 1 {
-		r.t.Fatalf("%d processes name the home, want the host alone", len(pids))
+		r.fatalf("%d processes name the home, want the host alone", len(pids))
 	}
 	p, err := os.FindProcess(pids[0])
 	if err == nil {
@@ -442,11 +480,11 @@ func (r *uploadRun) killed() {
 	r.t.Helper()
 	l := r.read()
 	requests, _ := r.collector.seen()
-	if len(requests) != 2 || len(requests[0]) != uploadWindow {
-		r.t.Fatalf("%d requests before the kill, want a window of %d records and the held one", len(requests), uploadWindow)
+	if came := r.received(); came != 2 || len(requests) != 2 || len(requests[0]) != uploadWindow {
+		r.fatalf("%d requests before the kill, want a window of %d records and the held one", came, uploadWindow)
 	}
 	if last := requests[0][uploadWindow-1].Seq; l.authorised != 1 || !slices.Equal(l.delivered, []event.Seq{last}) || len(l.ended) != 0 {
-		r.t.Fatalf("the killed host left %q, want one authorised, delivered through %d and no end", l.events, last)
+		r.fatalf("the killed host left %q, want one authorised, delivered through %d and no end", l.events, last)
 	}
 	if !strings.Contains(l.raw, r.prompt) {
 		r.t.Fatal("the log does not hold the raw prompt")
@@ -464,31 +502,86 @@ func (r *uploadRun) restart() uploadLog {
 	defer cancel()
 	var l uploadLog
 	if err := procwait.Poll(ctx, func() bool { l = r.read(); return len(l.ended) > 0 }); err != nil {
-		r.t.Fatalf("the upload did not end: %v; it has %q\nhost log:\n%s", err, l.events, r.hostLog())
+		r.fatalf("the upload did not end: %v; it has %q\nhost log:\n%s", err, l.events, r.hostLog())
 	}
 	if err := r.host.end(); err != nil {
 		r.t.Fatal(err)
 	}
 	r.gone()
 	if n := len(r.keys()); n != asked {
-		r.t.Errorf("%d model requests after the restart, want none", n-asked)
+		r.errorf("%d model requests after the restart, want none", n-asked)
 	}
 	return r.read()
 }
 
+// received is how many requests the collector got, the ones it refused too; one
+// it refused fails the test.
+func (r *uploadRun) received() int {
+	r.t.Helper()
+	r.collector.mu.Lock()
+	defer r.collector.mu.Unlock()
+	if len(r.collector.bad) > 0 {
+		r.errorf("the collector got requests that are no upload: %q", r.collector.bad)
+	}
+	return r.collector.came
+}
+
+// state is the upload's state, folded from the home as a host folds it.
+func (r *uploadRun) state() upload.State {
+	r.t.Helper()
+	ctx, cancel := context.WithTimeout(r.t.Context(), uploadWithin)
+	defer cancel()
+	st, err := sqlite.OpenHome(ctx, home.New(r.home))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer func() { _ = st.Close(ctx) }()
+	root := cordis.New()
+	defer root.Dispose()
+	folds := views.New()
+	fold, err := views.Ensure(folds, upload.Fold())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	rd, done, err := session.NewService(root, st, session.Config{Folder: folds}).OpenRead(ctx, session.ID(r.session))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer done()
+	snap, err := folds.Read(ctx, rd, upload.FoldKey)
+	if err != nil {
+		r.fatalf("the upload does not fold: %v", err)
+	}
+	out, err := fold.Get(snap)
+	if err != nil {
+		r.fatalf("the upload does not fold: %v", err)
+	}
+	return out
+}
+
+// ended checks that the upload's state folds, and that it ended for reason with
+// the records before next acknowledged.
+func (r *uploadRun) ended(reason upload.EndReason, next event.Seq) {
+	r.t.Helper()
+	if st := r.state(); st.Phase != upload.PhaseEnded || st.Reason != reason || st.Next != next || st.Digest != r.confirm.Get("digest") {
+		r.errorf("the upload folds to phase %q, reason %q, next %d, digest %s; want %q, %q, %d and the confirmed %s",
+			st.Phase, st.Reason, st.Next, st.Digest, upload.PhaseEnded, reason, next, r.confirm.Get("digest"))
+	}
+}
+
 // hides checks that no upload event, host log line or request to the collector
 // holds a value the secrets have had.
-func (r *uploadRun) hides(l uploadLog, more ...string) {
+func (r *uploadRun) hides(l uploadLog) {
 	r.t.Helper()
 	_, bodies := r.collector.seen()
 	log := r.hostLog()
 	if log == "" {
 		r.t.Error("the host wrote no log file")
 	}
-	for _, v := range append([]string{r.values[refAlpha], r.values[refZulu]}, more...) {
+	for _, v := range r.had {
 		for where, text := range map[string]string{"an upload event": strings.Join(l.events, "\n"), "the host log": log, "a request": bodies} {
 			if strings.Contains(text, v) {
-				r.t.Errorf("%s holds a secret value", where)
+				r.errorf("%s holds a secret value", where)
 			}
 		}
 	}
@@ -499,11 +592,12 @@ func (r *uploadRun) hides(l uploadLog, more ...string) {
 func (r *uploadRun) unsent(l uploadLog, before int) {
 	r.t.Helper()
 	if !slices.Equal(l.ended, []string{string(upload.NeedsReconfirmation)}) {
-		r.t.Errorf("the upload ended %q, want %s; host log:\n%s", l.ended, upload.NeedsReconfirmation, r.hostLog())
+		r.errorf("the upload ended %q, want %s; host log:\n%s", l.ended, upload.NeedsReconfirmation, r.hostLog())
 	}
-	if requests, _ := r.collector.seen(); len(requests) != before {
-		r.t.Errorf("%d requests after the restart, want none", len(requests)-before)
+	if came := r.received(); came != before {
+		r.errorf("%d requests after the restart, want none", came-before)
 	}
+	r.ended(upload.NeedsReconfirmation, uploadWindow)
 }
 
 // The first scenario of Stage 23.1: a confirmed upload with masked values goes
@@ -519,16 +613,20 @@ func TestUploadResumesAfterTheHostIsKilled(t *testing.T) {
 	r.killed()
 	l := r.restart()
 	if !slices.Equal(l.ended, []string{string(upload.Completed)}) || l.authorised != 1 {
-		t.Fatalf("the upload has %q, want one authorised and completed; host log:\n%s", l.events, r.hostLog())
+		r.fatalf("the upload has %q, want one authorised and completed; host log:\n%s", l.events, r.hostLog())
 	}
 	if !slices.Equal(l.refs, []string{refAlpha, refZulu}) {
-		t.Errorf("masked_refs %q, want both references", l.refs)
+		r.errorf("masked_refs %q, want both references", l.refs)
 	}
 	requests, bodies := r.collector.seen()
+	if came := r.received(); came != len(requests) {
+		r.errorf("%d requests came and %d were an upload's", came, len(requests))
+	}
+	r.ended(upload.Completed, l.delivered[len(l.delivered)-1]+1)
 	first, held, after := requests[0], requests[1], slices.Concat(requests[2:]...)
 	all := slices.Concat(first, after)
 	if through := fmt.Sprint(all[len(all)-1].Seq); upload.Digest(all) != r.confirm.Get("digest") || through != r.confirm.Get("through") {
-		t.Errorf("the first window and the requests after the restart are not the previewed records in order, once each: %d records through %s", len(all), through)
+		r.errorf("the first window and the requests after the restart are not the previewed records in order, once each: %d records through %s", len(all), through)
 	}
 	if len(after) < len(held) || upload.Digest(after[:len(held)]) != upload.Digest(held) {
 		t.Error("the records of the held request did not arrive again")
@@ -537,7 +635,7 @@ func TestUploadResumesAfterTheHostIsKilled(t *testing.T) {
 	before, _ := json.Marshal(slices.Concat(first, held))
 	rest, _ := json.Marshal(after)
 	if !strings.Contains(string(before), masked) || !strings.Contains(string(rest), masked) {
-		t.Errorf("the prompt is not masked as %q both before the kill (%v) and after it (%v)", masked, strings.Contains(string(before), masked), strings.Contains(string(rest), masked))
+		r.errorf("the prompt is not masked as %q both before the kill (%v) and after it (%v)", masked, strings.Contains(string(before), masked), strings.Contains(string(rest), masked))
 	}
 	for _, part := range []string{valueAlpha[:8], valueZulu[:8], valueZulu[8:]} {
 		if strings.Contains(bodies, part) {
@@ -564,10 +662,10 @@ func TestChangedSecretEndsTheUploadAfterAKill(t *testing.T) {
 			r.kill()
 			r.killed()
 			r.set(refZulu, c.now)
-			requests, _ := r.collector.seen()
+			before := r.received()
 			l := r.restart()
-			r.unsent(l, len(requests))
-			r.hides(l, other)
+			r.unsent(l, before)
+			r.hides(l)
 		})
 	}
 }
@@ -579,7 +677,7 @@ func TestChangedSecretEndsTheUploadAfterAKill(t *testing.T) {
 func TestUploadOfAnOldHostEndsUnsent(t *testing.T) {
 	r := newUploadRun(t, valueAlpha, valueZulu)
 	if exe := os.Getenv("DSH_TEST_LEGACY_BIN"); exe != "" {
-		t.Logf("the killed host is DSH_TEST_LEGACY_BIN, SHA-256 %s", fileSum(t, exe))
+		t.Logf("the killed host is the old program %s of DSH_TEST_LEGACY_BIN, SHA-256 %s", exe, fileSum(t, exe))
 		r.start(exe)
 		r.converse()
 		r.authorise()
@@ -596,15 +694,15 @@ func TestUploadOfAnOldHostEndsUnsent(t *testing.T) {
 	before := r.read()
 	for _, ev := range before.events {
 		if strings.Contains(ev, "masked_") {
-			t.Fatalf("the old host's event is %s, want none of the two fields", ev)
+			r.fatalf("the old host's event is %s, want none of the two fields", ev)
 		}
 	}
 	if before.authorised != 1 || len(before.delivered) != 1 || len(before.ended) != 0 {
-		t.Fatalf("the old host left %q", before.events)
+		r.fatalf("the old host left %q", before.events)
 	}
-	requests, _ := r.collector.seen()
+	came := r.received()
 	l := r.restart()
-	r.unsent(l, len(requests))
+	r.unsent(l, came)
 	r.hides(l)
 }
 

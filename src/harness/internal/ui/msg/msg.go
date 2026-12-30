@@ -1,7 +1,8 @@
 // Package msg is C66, the message catalogue (DH-D-UICORE-7): one typed Key per
 // user-visible string, its English and Chinese text compiled in through embed.FS,
 // and T, which draws a key in the language of the request (ui.Req.Lang, resolved
-// on the host from the preference cookie, then Accept-Language, then English).
+// on the host from the language the signed-in principal stored, then the lang
+// cookie, then Accept-Language, then English).
 // Catalog (C237, DH-D-UICORE-10) adds upstream's six further languages, each a
 // partial catalogue that falls back to English.
 //
