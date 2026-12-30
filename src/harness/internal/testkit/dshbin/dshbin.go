@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/launch"
@@ -84,6 +85,10 @@ func Main(m *testing.M) { os.Exit(Run(m)) }
 // tests' status (1 when the removal fails); a TestMain with more to do after the
 // tests calls it in place of Main.
 //
+// The removal waits up to a minute: Windows refuses to remove the file of a
+// program that is still ending or that another process holds open, and a dsh the
+// last test stopped can be in that state for a moment after its test ended.
+//
 // A test that boots a tree in process re-executes the test binary
 // (os.Executable) as the sandbox stage whenever sandbox.local probes or launches
 // a confined command. Run serves that stage first, as cmd/dsh does
@@ -96,18 +101,43 @@ func Run(m *testing.M) int {
 	mu.Lock()
 	inMain = true
 	mu.Unlock()
-	code := m.Run()
+	return cleanUp(m.Run(), time.Minute)
+}
+
+// cleanUp removes the build directory, trying again every 50 ms until limit is
+// over, and returns the status for Run: code, or 1 in place of 0 when the
+// directory could not be removed. A removal that had to wait is reported on
+// stderr, so a slow release stays visible.
+func cleanUp(code int, limit time.Duration) int {
 	mu.Lock()
 	defer mu.Unlock()
-	if dir != "" {
-		if err := os.RemoveAll(dir); err != nil {
+	if dir == "" {
+		return code
+	}
+	start := time.Now()
+	err := os.RemoveAll(dir)
+	if err == nil {
+		return code
+	}
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	over := time.NewTimer(limit)
+	defer over.Stop()
+	for {
+		select {
+		case <-tick.C:
+			if err = os.RemoveAll(dir); err == nil {
+				fmt.Fprintf(os.Stderr, "dshbin: %s was removed after %s\n", dir, time.Since(start).Round(time.Millisecond))
+				return code
+			}
+		case <-over.C:
 			fmt.Fprintf(os.Stderr, "dshbin: removing %s: %v\n", dir, err)
 			if code == 0 {
-				code = 1
+				return 1
 			}
+			return code
 		}
 	}
-	return code
 }
 
 // Path returns the dsh binary built from this checkout's ./cmd/dsh with the
