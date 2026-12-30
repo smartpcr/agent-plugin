@@ -148,19 +148,36 @@ func TestAckProbeJoinsTheSender(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { ln.Close() })
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
-			start := time.Now()
+			ackLog := filepath.Join(t.TempDir(), "ack.log")
+			var ended time.Time
+			watched := make(chan struct{})
+			go func() { // the sender that hangs meets the timeout once its line is in the log
+				defer close(watched)
+				for tc.name == "still running" && ctx.Err() == nil {
+					if b, _ := os.ReadFile(ackLog); strings.Contains(string(b), "tok-1") {
+						ended = time.Now()
+						cancel()
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+			}()
 			send := strings.ReplaceAll(tc.send, "{addr}", ln.Addr().String())
-			got, err := recordAcks(ctx, ln, filepath.Join(t.TempDir(), "ack.log"), "tok-1", send, io.Discard)
+			got, err := recordAcks(ctx, ln, ackLog, "tok-1", send, io.Discard)
+			returned := time.Now()
+			<-watched
 			if tc.pass && (err != nil || got != "tok-1") {
 				t.Errorf("got %q, %v; want the acknowledgment read back", got, err)
 			}
 			if !tc.pass && (err == nil || !strings.Contains(err.Error(), tc.why)) {
 				t.Errorf("err = %v, want the send command's failure", err)
 			}
-			if d := time.Since(start); d > 15*time.Second {
-				t.Errorf("recordAcks took %v; the sender was not killed", d)
+			if tc.name == "still running" && ended.IsZero() {
+				t.Error("the sender's acknowledgment was never recorded")
+			}
+			if d := returned.Sub(ended); !ended.IsZero() && d > 15*time.Second {
+				t.Errorf("recordAcks returned %v after the timeout; the sender was not killed", d)
 			}
 		})
 	}

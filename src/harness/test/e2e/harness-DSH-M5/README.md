@@ -1268,6 +1268,66 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_browser_lane_open_in_click_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
   quoted in the body of #1034 under *Filtered e2e command (P-195)*.
+- `browser_use_computer_use_and_voice_speech_transcription_and_dictation` (prefix `spd`) proves Stage 6.5: speech
+  transcription, dictation in the page, and the evidence its pull request #913 merged with. The product scenarios run
+  the real routes, providers and `speechstub`; three of them drive the composer and voice islands in Chrome with the
+  fake media device. In the stale one the draft moves to revision 5 without its text differing from the one recorded
+  over, so only the island's own revision check can hold the transcript back, and a watch on the prompt route shows
+  that nothing is sent, then sees the test's own press of Send. The evidence scenarios read git and #913 with a
+  signed-in `gh` and rerun the plan's commands in clean worktrees; the dictation one also needs the lane's WSL
+  distribution. All need Chrome, the Windows lane machine and a full-history clone, and fail elsewhere rather than
+  skip. The lane record scenarios judge #913's own committed records, launcher logs and evidence comments (P-237,
+  P-241, P-275) and run no lane: each launch's heading is held to its ticket, its checkout and the command its filed
+  log gives. The merge commit is GitHub's own answer, and the block on it counts only in the evidence comment its
+  pointer line names. The suite redacts the launch tokens in the output and errors of the commands it runs, keeps a copy of
+  what it prints, and fails when that still holds one, or when #913's description or any of its comments, reviews or
+  inline review comments holds one of the redacted files' tokens. `TestSpeechEvidenceJudgesRefuse` holds the evidence judges'
+  negative cases; `TestSpeechOutputIsKept` and `TestSpeechStepErrorsHoldNoToken` check the copy and the errors. The recorded run is this command, with `DSH_BROWSER` set to the installed Chrome (P-209 (7)):
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_browser_use_computer_use_and_voice_speech_transcription_and_dictation$' ./...`.
+  Its output is not committed (P-195 (3)): it is quoted in an evidence comment on #913, under *Filtered e2e command
+  (P-195)*. For this suite alone, put `./test/e2e/harness-DSH-M5/` in place of `./...`.
+- `rehearsal_finding_repair_recovery_speech_suite_captured_output_check_repair_on_main` (prefix `soc`) proves Stage 23.5
+  (P-278): the `spd` row that reads its own output finds its title at the start of that output too, so it passes when
+  it runs alone. Scenario 1 judges the two runs of that row quoted in #1049's *Speech suite output check (P-278)*
+  block and holds the block to git. It never runs the row, and checks that this suite started only `git` and `gh`.
+  Scenario 2 runs `TestSpeechOwnTitleIsFound` in this process and needs no service. Scenario 3 reads the change in git
+  and holds comment 8219345545 on #913 to the block. Scenarios 1 and 3 need a signed-in `gh` and a full-history clone,
+  fetch `origin/main`, and fail elsewhere rather than skip. The suite uses `mcr`'s command runner, `gh` reads and step
+  trace, `spd`'s output copy and `tcr`'s source reader. `TestSoc*` hold the negative cases. It takes about ten seconds:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_rehearsal_finding_repair_recovery_speech_suite_captured_output_check_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
+  quoted in the body of #1049 under *Filtered e2e command (P-195)*.
+- `rehearsal_finding_repair_recovery_built_program_cleanup_wait_repair_on_main` (prefix `bcw`) proves Stage 23.4
+  (P-278): `dshbin`'s clean-up waits for a `dsh.exe` that Windows releases late. Scenario 1 holds that file open under
+  its own `t.TempDir()`, so it needs Windows, and runs the package's own two clean-up tests with `-race`, so it needs
+  cgo. Scenario 2 reads the change in git. Scenario 3 holds #1050's *Built program clean-up (P-278)* block to git and
+  does not make the ten catalogue runs again. Scenarios 2 and 3 need a full-history clone and fetch `origin/main`;
+  scenario 3 also needs a signed-in `gh`. All fail elsewhere rather than skip. `TestBcw*` hold the negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_rehearsal_finding_repair_recovery_built_program_cleanup_wait_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
+  quoted in the body of #1050 under *Filtered e2e command (P-195)*.
+- `rehearsal_finding_repair_recovery_browser_lane_sharing_endpoint_typing_repair_on_main` (prefix `ept`) proves Stage
+  23.3 (P-277): two browser tests set the sharing endpoint and press its Save in one evaluation, so that a redraw of the
+  section cannot take the field away. Scenario 1 checks out #1055's head and runs both tests ten times while an overlay
+  outside it redraws the section every 10 ms, so it needs the Windows lane machine and Chrome. Scenario 2 reads the
+  change in git. Scenario 3 holds #1055's *Endpoint typing repair (P-277)* block to git and to its hosted run and judges
+  the quoted runs again; it does not make them again. All need a full-history clone and fetch `origin/main`; scenario 3
+  also needs a signed-in `gh`. All fail elsewhere rather than skip. `testdata/ept/forced_probe.txt` is the probe of that
+  block. The judge of a run is `hsc`'s. `TestEpt*` hold the negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_rehearsal_finding_repair_recovery_browser_lane_sharing_endpoint_typing_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+  This is also the recorded run. Its output is not committed (P-195 (3)): it is quoted in the body of #1055 under
+  *Filtered e2e command (P-195)*.
+- `rehearsal_finding_repair_recovery_upload_resume_language_and_host_notice_repair_on_main` (prefix `uln`) proves
+  Stage 23.1 (P-273): a confirmed upload with a masked value goes on after a kill, the owner's language follows every
+  browser, and an open page keeps its host notice through a normal stop. Scenarios 1 to 6 run the product from two
+  tests of this suite that a build overlay adds to `internal/cli` and `internal/session/upload`; those tests print what
+  they saw and the steps judge it. Scenario 2 also builds `dsh` at the merge base B, and scenario 8 runs the stage's
+  browser test there, where it must fail. Scenario 11 runs the gate through `vet` only. The browser scenarios need
+  Chrome or Chromium; the last two need a signed-in `gh` and read #1052's *Rehearsal repairs (P-273)* block and its
+  hosted run. A full-history clone is needed; the suite fetches `origin/main` and #1052's head. All fail elsewhere
+  rather than skip. `TestUln*` hold the negative cases. It takes about 12 minutes, about 7 of them `vet`:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_rehearsal_finding_repair_recovery_upload_resume_language_and_host_notice_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+  Its output is not committed (P-195 (3)): it is quoted in the body of #1052 under *Filtered e2e command (P-195)*.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`

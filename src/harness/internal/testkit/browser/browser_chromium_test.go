@@ -14,6 +14,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	//lint:ignore scenarioimport tests the kit's own browser driver, which testkit/scenario wraps, so it bounds its wait with internal/testkit/procwait
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 )
 
 // The driver's own path against a real headless Chromium: it runs on the
@@ -277,5 +280,69 @@ func TestAttachOpensIsolatedContextsOfARunningBrowser(t *testing.T) {
 		t.Errorf("closing the attachments stopped the browser: %v", err)
 	} else if err := again.Close(); err != nil {
 		t.Errorf("Close of the last attachment: %v", err)
+	}
+}
+
+// panelPage draws its header again every 50 ms, as dsh's stream does on each change:
+// the panel is closed, the name typed in it lost and its form new, which htmx takes
+// over a moment later.
+const panelPage = `<!doctype html><html><body><header></header><button id="card">card</button>
+<script>
+window.sent = [];
+const draw = () => {
+  document.querySelector('header').innerHTML = '<button id="session-panel-toggle" popovertarget="session-panel">panel</button>' +
+    '<div id="session-panel" popover style="inset: 0; width: 90%; height: 90%"><form hx-post="/x"><input name="name"><button id="make" type="submit">make</button></form></div>';
+  const form = document.querySelector('form');
+  setTimeout(() => { form['htmx-internal-data'] = {}; }, 10);
+  form.addEventListener('submit', (e) => { e.preventDefault(); sent.push(form['htmx-internal-data'] ? form.elements.name.value : 'too early'); });
+};
+draw();
+setInterval(draw, 50);
+document.querySelector('#card').addEventListener('click', () => sent.push('card'));
+</script></body></html>`
+
+func TestAPressIsNotLostToARedraw(t *testing.T) {
+	Require(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(panelPage))
+	}))
+	t.Cleanup(srv.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	b, err := New(ctx, filepath.Join(t.TempDir(), "profile"))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	if err := b.Navigate(srv.URL); err != nil {
+		t.Fatalf("Navigate: %v", err)
+	}
+	poll := func(expr string) {
+		t.Helper()
+		if err := procwait.Poll(ctx, func() bool {
+			ok, err := Eval[bool](b, expr)
+			return err == nil && ok
+		}); err != nil {
+			state, _ := Eval[string](b, PressState)
+			t.Fatalf("%s did not hold: %v; the page: %s", expr, err, state)
+		}
+	}
+	for i := range 20 {
+		name := "n" + strconv.Itoa(i)
+		poll(PanelShows("#make"))
+		press := PressControl("#make", `(b.form.elements.name.value = '`+name+`') === '`+name+`'`)
+		poll(press)
+		poll(press) // the same press again presses nothing
+		// The open panel covers the card.
+		poll(PressControl("#card", "true"))
+	}
+	got, err := Eval[string](b, `sent.join()`)
+	var want []string
+	for i := range 20 {
+		want = append(want, "n"+strconv.Itoa(i), "card")
+	}
+	if err != nil || got != strings.Join(want, ",") {
+		t.Errorf("the page got %s (%v), want %s", got, err, strings.Join(want, ","))
 	}
 }

@@ -3,6 +3,7 @@ package worktree_test
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +39,11 @@ import (
 func TestMain(m *testing.M) {
 	if len(os.Args) > 3 && os.Args[1] == "-c" && os.Args[2] == "core.fsmonitor=false" {
 		os.Exit(heldGit(os.Args[1:]))
+	}
+	// These tests wait for Git to start, not for a processor: on Windows more of
+	// them at once start no more Git, and each takes longer. -parallel overrides it.
+	if err := flag.Set("test.parallel", strconv.Itoa(min(8, runtime.GOMAXPROCS(0)))); err != nil {
+		panic(err)
 	}
 	dshbin.Main(m)
 }

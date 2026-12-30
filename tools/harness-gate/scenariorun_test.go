@@ -365,6 +365,7 @@ func TestScenariosSubcommandUsage(t *testing.T) {
 // TestScenariosRefusesDirtyTree: a scenarios run is an evidence record, so a tree
 // with changes is refused, naming the path, before any gate or probe runs.
 func TestScenariosRefusesDirtyTree(t *testing.T) {
+	t.Parallel()
 	root, _ := gitScratch(t, "unformatted-file")
 	writeFile(t, filepath.Join(root, "untracked.txt"), "x\n")
 	record := filepath.Join(t.TempDir(), "record.txt")

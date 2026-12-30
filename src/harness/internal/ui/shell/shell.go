@@ -877,7 +877,11 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err := s.Contribute(ctx, ReleaseNotice(release)); err != nil {
 		return err
 	}
-	if err := hub.Register(ctx, Source(s)); err != nil {
+	var stopping <-chan struct{}
+	if app, ok := bootlaunch.AppKey.Lookup(ctx); ok && app != nil {
+		stopping = app.Stopping()
+	}
+	if err := hub.Register(ctx, Source(s, stopping)); err != nil {
 		return err
 	}
 	_, err = ctx.Effect("layout", func() (cordis.Disposer, error) {

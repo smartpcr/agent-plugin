@@ -1,0 +1,66 @@
+//go:build scenario
+
+package web
+
+import (
+	"os"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+)
+
+// forcedAt redraws region through htmx.swap every millisecond, as a stream frame
+// does. It returns after the first redraw that replaced the control at sel; the
+// func it returns ends the redraws and logs how many htmx.swap calls returned; it
+// does so once, at the latest as the test ends, so a run that fails at the press
+// logs its line too.
+// The count and the last error are kept in sessionStorage, since the press can
+// load another page.
+func forcedAt(t *testing.T, r *laneRun, site, sel, region string) func() {
+	t.Helper()
+	if m := os.Getenv("PROBE"); m != "forced" {
+		t.Fatalf("PROBE=%q, want forced", m)
+	}
+	ok, err := scenario.Eval[bool](r.b, `(async () => {
+  sessionStorage.removeItem('probeN'); sessionStorage.removeItem('probeErr');
+  const h = document.querySelector(`+strconv.Quote(region)+`), el = document.querySelector(`+strconv.Quote(sel)+`);
+  if (!h || !el || !h.contains(el) || typeof window.htmx?.swap !== 'function') return false;
+  const html = '<div id="' + h.id + '" hx-swap-oob="innerHTML">' + h.innerHTML + '</div>';
+  let n = 0;
+  window.probeT = setInterval(() => { try { htmx.swap(document.body, html, {swapStyle: 'none'}); if (!el.isConnected) sessionStorage.setItem('probeN', ++n); } catch (e) { sessionStorage.setItem('probeErr', String(e)); } }, 1);
+  while (!n && !sessionStorage.getItem('probeErr')) await new Promise((f) => setTimeout(f, 1));
+  return !sessionStorage.getItem('probeErr');
+})()`)
+	if err != nil || !ok {
+		t.Fatalf("PROBE forced %s: no redraw of the control in %s (%v)", site, region, err)
+	}
+	var once sync.Once
+	end := func() {
+		t.Helper()
+		type count struct {
+			N   int
+			Err string
+		}
+		var c count
+		var err error
+		// A page being left answers no evaluation: read again on the next one.
+		for range 50 {
+			c, err = scenario.Eval[count](r.b, `(clearInterval(window.probeT), {N: Number(sessionStorage.getItem('probeN')), Err: sessionStorage.getItem('probeErr') || ''})`)
+			if err == nil {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if err == nil && c.Err != "" {
+			t.Logf("PROBE forced %s redraws=%d err=%s", site, c.N, c.Err)
+			return
+		}
+		t.Logf("PROBE forced %s redraws=%d err=%v", site, c.N, err)
+	}
+	stop := func() { t.Helper(); once.Do(end) }
+	t.Cleanup(stop)
+	return stop
+}

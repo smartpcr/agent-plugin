@@ -268,7 +268,7 @@ func (s *cpState) regionsWithSource(owner string) error {
 				return err
 			}
 		}
-		return s.hub.Register(c, shell.Source(s.shell))
+		return s.hub.Register(c, shell.Source(s.shell, nil))
 	})
 	return err
 }

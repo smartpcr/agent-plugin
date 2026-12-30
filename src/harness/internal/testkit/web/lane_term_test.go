@@ -5,6 +5,7 @@ package web
 import (
 	"context"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +35,37 @@ func laneScreenCount(word string) string {
 func laneAnswerBusy(b *scenario.Browser) bool {
 	q, _ := scenario.Eval[bool](b, `((b) => { if (!b) return false; const now = Date.now(); b.dataset.seen ||= now; if (!b.dataset.lane && now - b.dataset.seen > 500) { b.dataset.lane = '1'; b.click(); } return true; })(document.querySelector('#aside .side-busy-close'))`)
 	return q
+}
+
+// lanePress is the expression that presses the control at sel once. The stream
+// draws the header and the aside again as it connects, so finding the control,
+// checking it and pressing it are one evaluation that no redraw can part. It
+// presses only a control that is drawn with nothing over its centre, and only
+// when ready, which may also set what the press sends, holds. It is true
+// without a press when this page was pressed before or done, the press's
+// result, already holds: a press can load another page and lose the answer,
+// and waitFor then evaluates again.
+func lanePress(sel, done, ready string) string {
+	q := strconv.Quote(sel)
+	return `(() => {
+  if (window.lanePressed === ` + q + ` || ` + done + `) return true;
+  const b = document.querySelector(` + q + `);
+  if (!b) return false;
+  b.scrollIntoView({block: 'center'});
+  const box = b.getBoundingClientRect();
+  if (!(box.height > 0) || !b.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))) return false;
+  if (!(` + ready + `)) return false;
+  window.lanePressed = ` + q + `;
+  b.click();
+  return true;
+})()`
+}
+
+// laneNewTerm is the expression that presses the side panel's "New terminal"
+// once on a page whose address has the tab before as its side: the press loads
+// the page of the new terminal's tab.
+func laneNewTerm(before string) string {
+	return lanePress("#aside form.side-new button", `new URLSearchParams(location.search).get('side') !== `+strconv.Quote(before), `true`)
 }
 
 // laneFullScreen is a command line of the lane's shell (bash on POSIX, pwsh on
@@ -68,14 +100,10 @@ func TestLaneTerminalSurvivesReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.waitFor(t, "the side panel's toggle", laneReady+`!!document.querySelector('#side-toggle') && !document.querySelector('#aside .side-tab')`)
-	if err := r.b.Click("#side-toggle"); err != nil {
-		t.Fatalf("open the side panel: %v", err)
-	}
+	r.waitFor(t, "the side panel's toggle pressed", lanePress("#side-toggle", `/[?&]side=t1/.test(location.search)`, `true`))
 	r.waitFor(t, "the side panel's New terminal button", `/[?&]side=t1/.test(location.search) && !!document.querySelector('#aside form.side-new button')`)
 	// A mouse click, as a person's: nothing (the header's toolbar) may cover it.
-	if err := r.b.Click("#aside form.side-new button"); err != nil {
-		t.Fatalf("new terminal: %v", err)
-	}
+	r.waitFor(t, "New terminal pressed", laneNewTerm("t1"))
 	r.waitFor(t, "the attached terminal", `/[?&]side=term(%3A|:)/.test(location.search) && !!`+laneTermFrame)
 	if fit, err := scenario.Eval[bool](r.b, `(() => { const el = (`+laneTermFrame+`).querySelector('dsh-terminal'); const p = el.fit.proposeDimensions(); return !!p && p.cols === el.term.cols && p.rows === el.term.rows; })()`); err != nil || !fit {
 		t.Errorf("the terminal does not fit its pane (%v)", err)

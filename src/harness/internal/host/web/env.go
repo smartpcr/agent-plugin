@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"strconv"
@@ -8,11 +9,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 )
 
-// The cookies a browser keeps its view preferences in (DH-ADR-GOUISTACK-8): the
-// language, the theme, and the time zone the first-party script stores.
+// The cookies a browser may send for its view (DH-ADR-GOUISTACK-8): a language,
+// which gives way to the principal's stored one (Language), the theme, and the
+// time zone the first-party script stores.
 const (
 	CookieLang  = "lang"
 	CookieTheme = "theme"
@@ -22,16 +26,15 @@ const (
 // Themes are the values a theme preference may take.
 var Themes = []string{"light", "dark", "system"}
 
-// EnvOf is the view environment req carries on its own, without the principal and
-// form token admission adds (Request.Env).
-func EnvOf(req *http.Request) ui.Req { return envOf(req) }
+// EnvOf is the view environment req carries on its own, without the principal,
+// its stored language and the form token, which admission adds (Request.Env).
+func EnvOf(req *http.Request) ui.Req { return envOf(req, resolveLang(req)) }
 
-// envOf resolves the view environment req carries on its own: language and
+// envOf is the view environment of req in lang, with the rest resolved from req:
 // direction, zone, theme, tab, platform, the side tab the URL selects (side=) and whether it is a fragment
 // request.
 // The principal and form token come from admission (Request.Env).
-func envOf(req *http.Request) ui.Req {
-	lang := resolveLang(req)
+func envOf(req *http.Request, lang string) ui.Req {
 	return ui.Req{Lang: lang, Dir: ui.DirOf(lang), Zone: resolveZone(req), Theme: resolveTheme(req),
 		Tab: tabOf(req), Platform: platformOf(req), Partial: isHTMX(req),
 		Side: req.URL.Query().Get("side"), Side2: req.URL.Query().Get("side2")}
@@ -46,8 +49,32 @@ func cookieValue(req *http.Request, name string) string {
 	return c.Value
 }
 
-// resolveLang is the language of req: the preference cookie, else the best match
-// of Accept-Language, else English.
+// Language reads the language who stored; "" when who stored none.
+type Language func(ctx context.Context, who access.Principal) string
+
+// SetLanguage installs the read of stored languages; nil removes it.
+func (r *Routes) SetLanguage(f Language) {
+	if f == nil {
+		r.language.Store(nil)
+		return
+	}
+	r.language.Store(&f)
+}
+
+// langOf is the language of req from peer: what its principal stored, else what
+// req carries. A stored tag the catalogue does not offer counts as none, and
+// nothing is read without an admitted principal (access.Admitted).
+func langOf(req *http.Request, peer listen.Peer, stored *Language) string {
+	if stored != nil && peer != nil && !peer.Principal().RoleOnly() {
+		if l := (*stored)(req.Context(), peer.Principal()); slices.Contains(ui.Offered(), l) {
+			return l
+		}
+	}
+	return resolveLang(req)
+}
+
+// resolveLang is the language req carries on its own: the lang cookie, else the
+// best match of Accept-Language, else English.
 func resolveLang(req *http.Request) string {
 	if l := cookieValue(req, CookieLang); slices.Contains(ui.Offered(), l) {
 		return l

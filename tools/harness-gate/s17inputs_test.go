@@ -165,6 +165,7 @@ func s17Needs(t *testing.T) []string {
 // go test or harness-gate scenarios, and s17.env holds exactly the inputs those
 // tests read.
 func TestS17InputsLoadBeforeFirstReader(t *testing.T) {
+	t.Parallel()
 	steps := jobSteps(workflowJob(t, s17Workflow(t), "s17"))
 	load, readers := -1, 0
 	for i, s := range steps {

@@ -428,9 +428,12 @@ type Routes struct {
 	layout    atomic.Pointer[Layout]
 	usage     atomic.Pointer[Usage]
 	signedOut atomic.Pointer[SignedOut]
+	language  atomic.Pointer[Language]
 
 	mu    sync.Mutex // serialises swaps
 	table atomic.Pointer[table]
+	// features is the Permissions-Policy with the allowances AllowFeature holds.
+	features features
 }
 
 // New returns an empty table.
@@ -615,10 +618,10 @@ func (r *Routes) Policy() string { return r.table.Load().policy }
 // path naming something else.
 func (r *Routes) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	t := r.table.Load()
-	setSecurityHeaders(w.Header(), t.policy, referrerPage)
+	setSecurityHeaders(w.Header(), t.policy, referrerPage, r.features.policy())
 	req = req.WithContext(context.WithValue(req.Context(), generationKey{}, t))
 	if !cleanPath(req.URL.Path) {
-		unmatched(w, req, http.StatusNotFound)
+		r.unmatched(w, req, http.StatusNotFound)
 		return
 	}
 	h, pattern := t.mux.Handler(req)
@@ -635,7 +638,7 @@ func (r *Routes) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if allow := c.header.Get("Allow"); allow != "" {
 			w.Header().Set("Allow", allow)
 		}
-		unmatched(w, req, c.code)
+		r.unmatched(w, req, c.code)
 	default:
 		for k, v := range c.header {
 			w.Header()[k] = v
@@ -646,10 +649,11 @@ func (r *Routes) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 }
 
 // unmatched answers a request no route takes as a Problem with a request id.
-func unmatched(w http.ResponseWriter, req *http.Request, status int) {
+func (r *Routes) unmatched(w http.ResponseWriter, req *http.Request, status int) {
 	id := newRequestID()
 	w.Header().Set(HeaderRequestID, id)
-	writeProblem(w, req, &Problem{Status: status, RequestID: id})
+	peer, _ := r.opts.Peer(req)
+	writeProblem(w, req, langOf(req, peer, r.language.Load()), &Problem{Status: status, RequestID: id})
 }
 
 // captured holds ServeMux's answer to an unmatched request.
@@ -718,7 +722,7 @@ func (r *Routes) Uncompressed(req *http.Request) bool {
 // Headers writes the security headers of the current table on an answer the
 // listener writes itself: the launch exchange.
 func (r *Routes) Headers(h http.Header) {
-	setSecurityHeaders(h, r.table.Load().policy, referrerExchange)
+	setSecurityHeaders(h, r.table.Load().policy, referrerExchange, r.features.policy())
 }
 
 // SignedOut is the message that tells a browser the listener does not admit why its
@@ -741,7 +745,7 @@ func (r *Routes) SetSignedOut(f SignedOut) {
 // is web/forgery, a denied class access/denied, a fault web/internal, and a 503
 // (the host still starting) carries Retry-After.
 func (r *Routes) Refuse(w http.ResponseWriter, req *http.Request, status int, reason herr.Reason) {
-	setSecurityHeaders(w.Header(), r.table.Load().policy, referrerPage)
+	setSecurityHeaders(w.Header(), r.table.Load().policy, referrerPage, r.features.policy())
 	p := &Problem{Status: status, Key: refuseKey(reason), Args: []any{string(reason)}, Reason: string(reason),
 		RequestID: newRequestID()}
 	if f := r.signedOut.Load(); f != nil && reason == listen.ReasonUnauthorized {
@@ -760,7 +764,7 @@ func (r *Routes) Refuse(w http.ResponseWriter, req *http.Request, status int, re
 		p.RetryAfter = 1
 	}
 	w.Header().Set(HeaderRequestID, p.RequestID)
-	writeProblem(w, req, p)
+	writeProblem(w, req, resolveLang(req), p)
 }
 
 // ServeHTTP runs the route's pipeline with a context that also ends when the

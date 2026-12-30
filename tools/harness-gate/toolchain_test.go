@@ -19,6 +19,7 @@ import (
 // setup with exit 2, naming both versions, before any gate starts (M1-G-TOOL-14;
 // DH-T-TOOLCHAIN-9).
 func TestOffFloorToolchainFailsSetup(t *testing.T) {
+	t.Parallel()
 	bin := t.TempDir()
 	fake := filepath.Join(bin, "go")
 	if runtime.GOOS == "windows" {
@@ -60,6 +61,7 @@ func TestOffFloorToolchainFailsSetup(t *testing.T) {
 // floor it selected and every child -- the gates' and the budget gate's
 // GOTOOLCHAIN=local one -- reports the floor (M1-G-TOOL-14; DH-T-TOOLCHAIN-9).
 func TestGateRunsChildrenOnTheFloor(t *testing.T) {
+	t.Parallel()
 	want := "go" + modcheck.Floor
 	for root, source := range map[string]string{
 		scratch(t, "race-seeded"):      "go.mod",

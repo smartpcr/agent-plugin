@@ -205,6 +205,18 @@ func valueAt(config json.RawMessage, path string) (json.RawMessage, bool) {
 // names the field and a shadowed edit is refused, then applies it through
 // config.Service.Apply with the same operation and revision.
 func (s *Service) Apply(ctx context.Context, revision, id, path string, value json.RawMessage) Result {
+	return s.ApplyAll(ctx, revision, id, []Change{{Path: path, Value: value}})
+}
+
+// Change sets one live field of an entry: Path and Value are those of Apply.
+type Change struct {
+	Path  string
+	Value json.RawMessage
+}
+
+// ApplyAll makes changes to one entry as a single edit against revision, each
+// as Apply makes it: either all of them are written, or none is.
+func (s *Service) ApplyAll(ctx context.Context, revision, id string, changes []Change) Result {
 	snap, err := s.config.Draft()
 	if err != nil {
 		return Result{Status: Unsaved, Err: herr.Wrap(ReasonUnsaved, err, "read layers")}
@@ -218,19 +230,25 @@ func (s *Service) Apply(ctx context.Context, revision, id, path string, value js
 	if name == "" {
 		return failed(herr.Newf(ReasonNotLive, "%s: no such entry", id), loader.Issue{Path: id, Message: "no such entry"})
 	}
-	// A path inside a live field ("config.kinds.telemetry.enabled" below the live
-	// "config.kinds") edits that field: a live field's own fields are edited
-	// through it.
-	if !slices.ContainsFunc(s.liveFields(name), func(f liveField) bool { return f.path == path || strings.HasPrefix(path, f.path+".") }) {
-		return failed(herr.Newf(ReasonNotLive, "%s.%s is not a live setting", id, path), loader.Issue{Path: id + "." + path, Message: "not a live setting"})
-	}
-	op, err := mergeOp(id, path, value)
-	if err != nil {
-		return failed(err, loader.Issue{Path: id + "." + path, Message: err.Error()})
-	}
-	edit := config.Edit{Revision: revision, Ops: []loader.Op{op}}
-	if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
-		edit = s.reset(revision, id, path, op)
+	fields := s.liveFields(name)
+	edit := config.Edit{Revision: revision}
+	for _, c := range changes {
+		// A path inside a live field ("config.kinds.telemetry.enabled" below the live
+		// "config.kinds") edits that field: a live field's own fields are edited
+		// through it.
+		if !slices.ContainsFunc(fields, func(f liveField) bool { return f.path == c.Path || strings.HasPrefix(c.Path, f.path+".") }) {
+			return failed(herr.Newf(ReasonNotLive, "%s.%s is not a live setting", id, c.Path), loader.Issue{Path: id + "." + c.Path, Message: "not a live setting"})
+		}
+		op, err := mergeOp(id, c.Path, c.Value)
+		if err != nil {
+			return failed(err, loader.Issue{Path: id + "." + c.Path, Message: err.Error()})
+		}
+		if bytes.Equal(bytes.TrimSpace(c.Value), []byte("null")) {
+			r := s.reset(revision, id, c.Path, op)
+			edit.Clear, edit.Ops = append(edit.Clear, r.Clear...), append(edit.Ops, r.Ops...)
+			continue
+		}
+		edit.Ops = append(edit.Ops, op)
 	}
 	return s.edit(ctx, edit)
 }

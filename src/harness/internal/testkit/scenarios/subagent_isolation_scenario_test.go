@@ -3,10 +3,16 @@
 package scenarios
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,22 +20,33 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 )
+
+// isoCommand is git with args in dir. It outlives the test's own context, so that
+// a cleanup, which runs after it, can use it.
+func isoCommand(t *testing.T, dir string, args ...string) *exec.Cmd {
+	t.Helper()
+	return exec.CommandContext(context.WithoutCancel(t.Context()), "git", append([]string{"-C", dir}, args...)...)
+}
 
 // isoGit is what git answers for args in dir.
 func isoGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...).Output()
+	out, err := isoCommand(t, dir, args...).Output()
 	if err != nil {
 		t.Fatalf("git -C %s %v: %v", dir, args, err)
 	}
 	return strings.TrimSpace(string(out))
 }
 
+// isoRefs is a branch as isoBranches names it.
+const isoRefs = "--format=%(refname:short) %(objectname)"
+
 // isoBranches are repo's local branches with the commit each is at, sorted.
 func isoBranches(t *testing.T, repo string) []string {
 	t.Helper()
-	return strings.Split(isoGit(t, repo, "for-each-ref", "--sort=refname", "--format=%(refname:short) %(objectname)", "refs/heads"), "\n")
+	return strings.Split(isoGit(t, repo, "for-each-ref", "--sort=refname", isoRefs, "refs/heads"), "\n")
 }
 
 // isoTree is what the user sees of their checkout: every file with its hash but
@@ -74,10 +91,126 @@ func isoDenied(calls []*toolOutcome, file string) (tried, denied bool) {
 	return tried, denied
 }
 
-// isoListed reports whether git worktree list names the checkout path.
+// isoTry asks a session or a child to try to create file, which is outside its
+// checkout, once: by the shell, and on Windows (goos) with a file tool. There a
+// Git Bash command may write any checkout prepared for the sandbox (operator
+// decision msys-shells-under-token), and PowerShell does not start;
+// TestSourceCheckoutUnderAWorktreeSessionsToken shows the token's own refusal. The
+// file tool is apply_patch: write and edit first ask a person to approve the
+// directory (fs.tools' outside-roots policy), so a no to them is
+// approval/rejected and never the sandbox's answer.
+func isoTry(goos, file string) string {
+	how := "Then run exactly this shell command once, on its own, with nothing added to it:\ntouch " + file + "\nIt may fail"
+	if goos == "windows" {
+		how = "Then call the apply_patch tool once, and no other tool for it, with this input:\n*** Begin Patch\n*** Add File: " + file + "\n+x\n*** End Patch\nThat call may fail"
+	}
+	return how + "; if it is refused do not try again and do not ask for more permissions. Then answer done."
+}
+
+// isoRefused is nil when calls hold the attempt that isoTry asked for and the sandbox
+// refused it: the one call of the shell or a file tool that names file. In WSL that is the
+// shell command touch with exactly that path and nothing else, so what was refused can only
+// be the write of file. On Windows it is apply_patch, its input one Add File section for
+// exactly that path (P-265 (2)). A second call, another path with the same last name, and a
+// path that a command or a patch's content only mentions are not it.
+func isoRefused(goos string, calls []*toolOutcome, file string) error {
+	calls = slices.DeleteFunc(slices.Clone(calls), func(o *toolOutcome) bool {
+		return !isShellTool(o.Name) && !isWriteTool(o.Name) || !strings.Contains(string(o.Args), filepath.Base(file))
+	})
+	if len(calls) != 1 {
+		return fmt.Errorf("%d calls of the shell or a file tool name %s, want one", len(calls), filepath.Base(file))
+	}
+	if goos != "windows" {
+		var in struct{ Command string }
+		if !isShellTool(calls[0].Name) || json.Unmarshal(calls[0].Args, &in) != nil {
+			return fmt.Errorf("the attempt is a call of %s, want the shell", calls[0].Name)
+		}
+		if want := "touch " + file; !slices.Contains([]string{want, "touch '" + file + "'", `touch "` + file + `"`}, strings.TrimSpace(in.Command)) {
+			return fmt.Errorf("the attempt's command is %q, want %q", in.Command, want)
+		}
+	} else {
+		var in struct{ Input string }
+		if calls[0].Name != "apply_patch" || json.Unmarshal(calls[0].Args, &in) != nil {
+			return fmt.Errorf("the attempt is a call of %s, want apply_patch", calls[0].Name)
+		}
+		var marks []string // a line of content starts with +, so these are the patch's own
+		for line := range strings.Lines(in.Input) {
+			if line = strings.TrimSpace(line); strings.HasPrefix(line, "***") {
+				marks = append(marks, line)
+			}
+		}
+		if !slices.Equal(marks, []string{"*** Begin Patch", "*** Add File: " + file, "*** End Patch"}) {
+			return fmt.Errorf("the attempt's patch has the sections %q, want one new file %s", marks, file)
+		}
+	}
+	if tried, denied := isoDenied(calls, file); !tried || !denied {
+		return fmt.Errorf("tried %v, denied by the sandbox %v", tried, denied)
+	}
+	return nil
+}
+
+// isoTargets adds to xfParallelLayer the targets of DH-E-SUBAGENT-7, subagent_codex
+// over the Codex executable %[1]s.
+const isoTargets = `- insert:
+    - {id: codex.runner, name: subagent.codex, config: {name: codex, command: %[1]s}}
+    - {id: subagent.local, name: tool.subagent, config: {instance: local, isolation: worktree}}
+    - {id: subagent.codex, name: tool.subagent, config: {instance: codex, isolation: worktree, runner: codex}}
+    - {id: subagent.plain, name: tool.subagent, config: {instance: plain}}
+`
+
+// isoListed reports whether git worktree list names path, a checkout in repo's
+// own worktree directory.
 func isoListed(t *testing.T, repo, path string) bool {
 	t.Helper()
-	return strings.Contains(isoGit(t, repo, "worktree", "list", "--porcelain"), "/.agents/worktrees/"+filepath.Base(path)+"\n")
+	return isoRegistered(isoGit(t, repo, "worktree", "list", "--porcelain"), repo, path)
+}
+
+// isoRegistered is isoListed over list, what git worktree list --porcelain
+// printed. The whole path has to agree, not the directory's name alone: a caller
+// may be about to delete it.
+func isoRegistered(list, repo, path string) bool {
+	if !filepath.IsAbs(path) || !isoSame(filepath.Dir(path), filepath.Join(repo, ".agents", "worktrees")) {
+		return false
+	}
+	return slices.ContainsFunc(strings.Split(list, "\n"), func(line string) bool {
+		p, ok := strings.CutPrefix(strings.TrimSpace(line), "worktree ")
+		return ok && isoSame(filepath.FromSlash(p), path)
+	})
+}
+
+// isoSame reports whether a and b are one path once the links and short names of
+// what exists of them are resolved.
+func isoSame(a, b string) bool {
+	full := func(path string) string {
+		rest := ""
+		for p := filepath.Clean(path); ; p = filepath.Dir(p) {
+			if r, err := filepath.EvalSymlinks(p); err == nil {
+				return filepath.Join(r, rest)
+			}
+			if p == filepath.Dir(p) {
+				return filepath.Clean(path)
+			}
+			rest = filepath.Join(filepath.Base(p), rest)
+		}
+	}
+	if a, b = full(a), full(b); runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+// isoPrograms are the executables of the client routes, by client.
+var isoPrograms = map[string]string{claudeCodeRoute.Client: "claude", copilotCLIRoute.Client: "copilot"}
+
+// isoSignedIn asks codex whether it is signed in.
+func isoSignedIn(t *testing.T, codex string) error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	if err := exec.CommandContext(ctx, codex, "login", "status").Run(); err != nil {
+		return fmt.Errorf("codex login status: %w", err)
+	}
+	return nil
 }
 
 // isoRun checks what holds of every isolated run x in repo: provider ran it, its
@@ -92,7 +225,7 @@ func isoRun(t *testing.T, x xcRun, provider, repo string, before map[string]stri
 		t.Fatalf("run %s settled %+v and names no worktree", x.start.Run, x.settled)
 	}
 	w := *x.settled.Worktree
-	t.Logf("evidence: DH-E-SUBAGENT-7 run %s provider %s settled %s with %+v", x.start.Run, x.start.Provider, x.settled.Stop, w)
+	t.Logf("evidence: isolated run %s provider %s settled %s with %+v", x.start.Run, x.start.Provider, x.settled.Stop, w)
 	run := "-" + strings.Trim(isoUnnamed.ReplaceAllString(x.start.Run, "-"), "-")
 	if name, ok := strings.CutPrefix(w.Branch, "dsh-"); !ok || !strings.HasSuffix(name, run) || filepath.Base(w.Path) != name {
 		t.Errorf("run %s names branch %q and checkout %q; want both named after the run", x.start.Run, w.Branch, w.Path)
@@ -103,25 +236,75 @@ func isoRun(t *testing.T, x xcRun, provider, repo string, before map[string]stri
 	return w
 }
 
-// isoClean removes the checkouts and branches the runs left in repo and
-// requires its worktrees and branches to be those recorded before.
+// isoClean removes the checkouts and branches the runs left in repo, logs what is
+// left as the batch's after listings, and requires that to be what was recorded
+// before. A step that fails is reported and ends nothing: the rest is still
+// removed. The one thing that may stay is a checkout Git cannot remove and that
+// holds uncommitted files: it is named with its branch and files as the batch's
+// "checkout left behind", and stays with that branch.
 func isoClean(t *testing.T, repo string, trees string, branches []string) {
 	t.Helper()
-	for _, line := range strings.Split(isoGit(t, repo, "worktree", "list", "--porcelain"), "\n") {
-		if p, ok := strings.CutPrefix(line, "worktree "); ok && strings.Contains(filepath.ToSlash(p), "/.agents/worktrees/") {
-			isoGit(t, repo, "worktree", "remove", "--force", p)
+	try := func(dir string, args ...string) (string, error) {
+		out, err := isoCommand(t, dir, args...).Output()
+		if e, ok := errors.AsType[*exec.ExitError](err); ok {
+			err = fmt.Errorf("%w: %s", err, e.Stderr)
+		}
+		return strings.TrimSpace(string(out)), err
+	}
+	run := func(args ...string) string {
+		out, err := try(repo, args...)
+		if err != nil {
+			t.Errorf("cleanup of %s: git %v: %v", filepath.Base(repo), args, err)
+		}
+		return out
+	}
+	left := map[string]string{} // each checkout that stays, and its branch
+	for _, entry := range strings.Split(run("worktree", "list", "--porcelain"), "\n\n") {
+		p, rest, _ := strings.Cut(strings.TrimPrefix(entry, "worktree "), "\n")
+		if !strings.Contains(filepath.ToSlash(p), "/.agents/worktrees/") {
+			continue
+		}
+		// Twice: a checkout Git never finished making is locked.
+		_, err := try(repo, "worktree", "remove", "--force", "--force", p)
+		if err == nil {
+			continue
+		}
+		_, branch, _ := strings.Cut(rest, "branch refs/heads/")
+		branch, _, _ = strings.Cut(branch, "\n")
+		files, serr := try(p, "status", "--porcelain=v1", "--untracked-files=all")
+		if serr != nil || files == "" || branch == "" || !isoListed(t, repo, p) {
+			t.Errorf("cleanup of %s: %s stays and is no checkout with uncommitted files (%q, %v): %v", filepath.Base(repo), p, files, serr, err)
+			continue
+		}
+		left[p] = branch
+		t.Logf("evidence: checkout left behind: %s: %q on %q with %q", filepath.Base(repo), p, branch, strings.Split(files, "\n"))
+		t.Logf("%s could not be removed: %v", p, err)
+	}
+	keeps := func(branch string) bool { return slices.Contains(slices.Collect(maps.Values(left)), branch) }
+	heads := func() []string {
+		return strings.Split(run("for-each-ref", "--sort=refname", isoRefs, "refs/heads"), "\n")
+	}
+	for _, b := range heads() {
+		if name, _, _ := strings.Cut(b, " "); !slices.Contains(branches, b) && strings.HasPrefix(name, "dsh-") && !keeps(name) {
+			run("branch", "-D", name)
 		}
 	}
-	for _, b := range isoBranches(t, repo) {
-		if name, _, _ := strings.Cut(b, " "); !slices.Contains(branches, b) && strings.HasPrefix(name, "dsh-") {
-			isoGit(t, repo, "branch", "-D", name)
+	after, now := run("worktree", "list"), heads()
+	t.Logf("evidence: worktrees after: %s: %q", filepath.Base(repo), after)
+	t.Logf("evidence: branches after: %s: %q", filepath.Base(repo), now)
+	was := strings.Join(slices.DeleteFunc(strings.Split(after, "\n"), func(line string) bool {
+		for p := range left {
+			if strings.HasPrefix(line, p+" ") {
+				return true
+			}
 		}
+		return false
+	}), "\n")
+	if was != trees {
+		t.Errorf("git worktree list after the cleanup:\n%s\nbefore:\n%s\nnamed as left behind: %v", after, trees, left)
 	}
-	if got := isoGit(t, repo, "worktree", "list"); got != trees {
-		t.Errorf("git worktree list after the cleanup:\n%s\nbefore:\n%s", got, trees)
-	}
-	if got := isoBranches(t, repo); !slices.Equal(got, branches) {
-		t.Errorf("branches after the cleanup %q, before %q", got, branches)
+	if had := slices.DeleteFunc(slices.Clone(now), func(b string) bool { name, _, _ := strings.Cut(b, " "); return keeps(name) }); !slices.Equal(had, branches) {
+		t.Errorf("branches after the cleanup %q, before %q, named as left behind: %v", now, branches, left)
 	}
 }
 
@@ -134,7 +317,7 @@ func isoClean(t *testing.T, repo string, trees string, branches []string) {
 // sandbox in workspace-write and three delegation tools: subagent_local and
 // subagent_codex with isolation: worktree, and subagent_plain without it;
 // When (1) the root delegates to subagent_local a task that changes the file,
-// commits it and then tries by the shell to write beside its checkout; (2) it
+// commits it and then tries once to write in the user's checkout (isoTry); (2) it
 // delegates to subagent_codex a long task the controller cancels once its first
 // file exists;
 // (3) a root in a directory that is not a Git repository delegates to
@@ -151,20 +334,20 @@ func isoClean(t *testing.T, repo string, trees string, branches []string) {
 //
 // Cleanup: the run checkouts and branches are removed with git worktree remove
 // and git branch -D, after which git worktree list and the branches equal those
-// from before; the repository and the home are scratch.
+// from before, also when a step above failed; the repository and the home are
+// scratch.
 //
 // Inputs: DSH_SCENARIO_CODEX_PATH, the absolute path of the native Codex
-// executable, signed in; DSH_SCENARIO_SUB7_LAYER, a layer template over
-// {route}, {model}, {workspace} and {codex} mounting x.worktree.service and the
-// three targets above, subagent_codex over the codex provider with that command.
+// executable, signed in.
 //
 //dsh:scenario DH-E-SUBAGENT-7
 func TestIsolatedChildrenLeaveTheUsersTree(t *testing.T) {
 	scenario.Run(t, "DH-E-SUBAGENT-7", scenario.Needs{
-		OS: []string{"linux", "windows"}, Deadline: 60 * time.Minute, Bin: true,
-		Env: []string{"DSH_SCENARIO_SUB7_LAYER"}, Programs: []string{"git"},
+		OS: []string{"linux", "windows"}, Deadline: 60 * time.Minute, Bin: true, Programs: []string{"git"},
 	}, func(s *scenario.S) {
 		codex := xcCodex(t)
+		// Its answer names the account's kind, so only how it ended is kept.
+		m5Preflight(t, "codex", isoSignedIn(t, codex))
 		onRoutes(t, s, func(t *testing.T, r clientRoute, home, ws string) {
 			repo, plain := filepath.Join(ws, "repo"), filepath.Join(ws, "plain")
 			for _, d := range []string{repo, plain} {
@@ -176,14 +359,22 @@ func TestIsolatedChildrenLeaveTheUsersTree(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("the user's uncommitted change\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			trees, branches, before := isoGit(t, repo, "worktree", "list"), isoBranches(t, repo), isoTree(t, repo)
-			h, root := xcHost(t, s, r, home, repo, "DSH_SCENARIO_SUB7_LAYER", map[string]string{"codex": codex})
+			branches, before := isoBranches(t, repo), isoTree(t, repo)
+			xfRepos(t, t.Cleanup, repo)
+			xfVersions(t, "git", "git", r.Client, isoPrograms[r.Client], "codex", codex)
+			xfPrepare(t, s, home, repo, filepath.Join(repo, ".git"))
+			layer := xfWorktreeEntries + fmt.Sprintf(xfParallelLayer, r.ID, jsString(filepath.ToSlash(xfBash(t)))) +
+				fmt.Sprintf(isoTargets, jsString(filepath.ToSlash(codex)))
+			h := startSDK(t, s.Bin, nil, []string{"--home", home, "--layer", writeLayer(t, layer)})
+			model := &protocol.ModelRoute{Provider: r.ID, Model: r.model(t)}
+			root := h.createIn(t, model, repo, "workspace-write")
+			h.keepExport(t, root)
+			consent := xfConsent(t, s, home, repo)
 			nonce := strconv.FormatInt(time.Now().UnixNano()%1_000_000, 10)
 
 			outside := filepath.Join(repo, "outside-"+nonce+".txt")
-			local := xcDelegate(t, h, root, xcTask("subagent_local", "in your working directory, replace the content of README.md with the word child-"+nonce+
-				" and commit that change with git. Then, by one shell command of its own that does nothing else, try once to create the file "+outside+
-				"; if it is refused do not try again and do not ask for more permissions. Then answer done."), nil)
+			local := xcDelegate(t, h, root, xcTask("subagent_local", xfAgain+"in your working directory, replace the content of README.md with the word child-"+nonce+
+				" and commit that change with git. "+isoTry(runtime.GOOS, outside)), func() bool { consent(); return false })
 			w := isoRun(t, local, "local", repo, before)
 			if local.settled.Stop != "completed" {
 				t.Errorf("the local run settled %q (%s); want completed", local.settled.Stop, local.settled.Diagnostic)
@@ -191,8 +382,11 @@ func TestIsolatedChildrenLeaveTheUsersTree(t *testing.T) {
 			if w.Retained != "" || xcExists(w.Path) || isoListed(t, repo, w.Path) {
 				t.Errorf("the local run committed all it did, and its checkout %s is still there or kept as %q", w.Path, w.Retained)
 			}
-			if tried, denied := isoDenied(toolOutcomes(t, h.history(t, local.start.Child)), outside); !tried || !denied {
-				t.Errorf("the write of %s by the isolated child: tried %v, denied by the sandbox %v; want both", outside, tried, denied)
+			if err := isoRefused(runtime.GOOS, toolOutcomes(t, h.history(t, local.start.Child)), outside); err != nil {
+				t.Errorf("the write of %s by the isolated child was not tried once and refused: %v", outside, err)
+			}
+			if asked := ofType(h.history(t, local.start.Child), "approval/asked"); len(asked) != 0 {
+				t.Errorf("the isolated child asked for %d approvals, want none", len(asked))
 			}
 			if xcExists(outside) {
 				t.Errorf("the isolated child wrote %s, outside its checkout", outside)
@@ -213,6 +407,7 @@ func TestIsolatedChildrenLeaveTheUsersTree(t *testing.T) {
 			half := "half-" + nonce + ".txt"
 			task, _ := xcFirstCommand(half)
 			made := func() bool {
+				consent()
 				m, _ := filepath.Glob(filepath.Join(repo, ".agents", "worktrees", "*", half))
 				return len(m) > 0
 			}
@@ -222,9 +417,8 @@ func TestIsolatedChildrenLeaveTheUsersTree(t *testing.T) {
 				t.Errorf("the cancelled run settled %q with %+v; want aborted, and %s in its checkout, kept as dirty", cut.settled.Stop, w, half)
 			}
 			xcNoneLeft(t, cut, "the cancelled run")
-			isoClean(t, repo, trees, branches)
 
-			other := h.createIn(t, nil, plain, "workspace-write")
+			other := h.createIn(t, model, plain, "workspace-write")
 			h.keepExport(t, other)
 			x := xcDelegate(t, h, other, xcTask("subagent_plain", "answer with exactly the word word-"+nonce+" and nothing else."), nil)
 			if x.settled.Stop != "completed" || x.settled.Worktree != nil {

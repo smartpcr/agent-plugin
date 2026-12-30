@@ -202,7 +202,7 @@ func TestS39MCPProbeHelperServer(t *testing.T) {
 		{name: "ordered exchange", role: "mcp", timeout: 30 * time.Second},
 		{name: "output after the final response", role: "mcp", noise: "5000", timeout: 30 * time.Second},
 		{name: "valid answers then exit 3", role: "mcp", exit: "3", timeout: 30 * time.Second, want: "shutdown: exited 3"},
-		{name: "never answers initialize", role: "mcp-mute", timeout: 2 * time.Second, want: "initialize: no response to request 1"},
+		{name: "never answers initialize", role: "mcp-mute", timeout: 2 * time.Minute, want: "initialize: no response to request 1"},
 		{name: "never exits", role: "mcp-hang", timeout: 30 * time.Second, want: "did not exit within"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -210,6 +210,14 @@ func TestS39MCPProbeHelperServer(t *testing.T) {
 			p := helperProbe(map[string]string{MCPServersEnv: servers}, helperEnv+"="+tc.role, helperExit+"="+tc.exit, helperLog+"="+log, helperNoise+"="+tc.noise)
 			ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
 			defer cancel()
+			go func() { // the mute server meets the timeout once it has read initialize
+				for tc.role == "mcp-mute" && ctx.Err() == nil {
+					if b, _ := os.ReadFile(log); strings.Contains(string(b), "initialize") {
+						cancel()
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+			}()
 			err := p.Check(ctx, ServiceMCPServers)
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Fatalf("Check = %v, want %q", err, tc.want)

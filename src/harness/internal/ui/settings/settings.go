@@ -115,6 +115,8 @@ type Deps struct {
 	Restart settingspage.Deps
 	// Appearance draws the General section's appearance card (theme.Prefs.Section).
 	Appearance func(context.Context, ui.Req) (ui.SafeHTML, error)
+	// Language draws the General section's language card (Language.Section).
+	Language func(context.Context, ui.Req) (ui.SafeHTML, error)
 	// Keymap is the keymap page's path, or "" when none is mounted.
 	Keymap string
 	// Browser is the "this browser" card's fragment (ui.product), loaded into
@@ -184,6 +186,7 @@ type page struct {
 
 type general struct {
 	Appearance ui.SafeHTML
+	Language   ui.SafeHTML
 	Layer      string
 	Keymap     string
 	Browser    string
@@ -229,7 +232,7 @@ var views = template.Must(ui.Template("settings").Parse(
 		`<nav class="settings-nav" id="settings-nav" aria-label="{{t "settings.sections"}}"><ul>` +
 		`{{range .Sections}}<li><a id="settings-nav-{{.ID}}" href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{t .Key}}</a></li>{{end}}</ul></nav>` +
 		`<div class="settings-section" id="settings-section-{{.Section}}">{{.Body.HTML}}</div>{{if .Watch}}<span id="settings-watch" hidden hx-get="{{.Watch}}" hx-trigger="load" hx-swap="none"></span>{{end}}</div>{{end}}` +
-		`{{define "settings.general"}}{{.Appearance.HTML}}` +
+		`{{define "settings.general"}}{{.Appearance.HTML}}{{.Language.HTML}}` +
 		`<section class="settings-card" id="general-layer" aria-labelledby="general-layer-title"><h2 id="general-layer-title">{{t "settings.general.layer"}}</h2>` +
 		`{{if .Layer}}<p><code id="general-layer-path">{{.Layer}}</code></p>{{else}}<p class="settings-none">{{t "settings.general.layer.none"}}</p>{{end}}</section>` +
 		`{{if .Keymap}}<section class="settings-card" id="general-keys" aria-labelledby="general-keys-title"><h2 id="general-keys-title">{{t "settings.general.keys"}}</h2>` +
@@ -633,6 +636,13 @@ func sectionBody(ctx context.Context, rq ui.Req, d Deps, section string) (ui.Saf
 			return ui.SafeHTML{}, err
 		}
 		g.Appearance = a
+	}
+	if d.Language != nil {
+		l, err := d.Language(ctx, rq)
+		if err != nil {
+			return ui.SafeHTML{}, err
+		}
+		g.Language = l
 	}
 	return generalView.HTML(rq, g)
 }

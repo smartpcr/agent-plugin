@@ -21,6 +21,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/closure"
@@ -239,6 +240,8 @@ type guardedRun struct {
 	// the inputs gate.
 	ssh     func(ctx context.Context, alias, remote string) (string, error)
 	sshHost string
+	// runClient runs a code host's client; nil runs the program (askClient).
+	runClient func(ctx context.Context, name string, args ...string) error
 	// keychain stores, reads back, deletes and verifies gone one probe item in
 	// the OS keychain; nil runs the product's backend (keychainPreflight).
 	keychain func(ctx context.Context) error
@@ -449,8 +452,9 @@ func (g *guardedRun) batchRun(ids []string, stageIDs func(string) ([]string, err
 
 // provided is run less each ID whose outside service nobody provided, recorded
 // dropped (closure.DroppedEnvironment). A provided service must serve its
-// discovery document, else the batch starts nothing (TEC-5 rule 3). The
-// address is never printed: only its input's name is.
+// discovery document, or its client be signed in and see the test repository,
+// else the batch starts nothing (TEC-5 rule 3). A service no started ID needs is
+// not asked. The address is never printed: only its input's name is.
 func (g *guardedRun) provided(ctx context.Context, run []string, lookup func(string) (string, bool), w io.Writer) ([]string, error) {
 	start, dropped := g.batch.Unprovided(run, lookup)
 	var errs []error
@@ -463,17 +467,49 @@ func (g *guardedRun) provided(ctx context.Context, run []string, lookup func(str
 			}
 			continue
 		}
+		if !slices.ContainsFunc(svc.IDs, func(id string) bool { return slices.Contains(start, id) }) {
+			fmt.Fprintf(w, "preflight: service:%s: not asked: no scenario that needs it starts\n", name)
+			continue
+		}
+		if svc.Program {
+			fmt.Fprintf(w, "preflight: service:%s: %s is set; its scenario checks it\n", name, svc.Input)
+			continue
+		}
 		v, _ := lookup(svc.Input)
-		if _, err := guarded.Discover(ctx, http.DefaultClient, v); err != nil {
+		var err error
+		what := "the discovery document of " + svc.Input + " loads"
+		if svc.Client == "" {
+			_, err = guarded.Discover(ctx, http.DefaultClient, v)
+		} else {
+			err = guarded.CodeHost(ctx, svc.Client, v, g.askClient)
+			what = svc.Client + " is signed in and sees the repository of " + svc.Input
+		}
+		if err != nil {
 			errs = append(errs, fmt.Errorf("batch %s: %s: %s: %w", g.batch.Step, closure.PreflightFailure(name), svc.Input, err))
 			continue
 		}
-		fmt.Fprintf(w, "preflight: service:%s: the discovery document of %s loads\n", name, svc.Input)
+		fmt.Fprintf(w, "preflight: service:%s: %s\n", name, what)
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, fmt.Errorf("no scenario is started: %w", err)
 	}
 	return start, nil
+}
+
+// clientTimeout bounds each question to a code host's client.
+const clientTimeout = time.Minute
+
+// askClient runs a code host's client and tells only how it ended: its output
+// names the account.
+func (g *guardedRun) askClient(ctx context.Context, name string, args ...string) error {
+	if g.runClient != nil {
+		return g.runClient(ctx, name, args...)
+	}
+	ctx, cancel := context.WithTimeout(ctx, clientTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "NO_PROMPT=1")
+	return cmd.Run()
 }
 
 // pickScenario is the scenario test of id, or, when the batch runs id in a
@@ -1150,8 +1186,9 @@ func (g *guardedRun) versions(id string, ev []string) string {
 	var seen []string
 	for _, s := range g.plan.Scenarios {
 		for _, l := range ev {
-			v, ok := strings.CutPrefix(l, s.Test+": "+guarded.ListVersions+": ")
-			if s.ID == id && ok && !slices.Contains(seen, v) {
+			v, by := guarded.Logged(l, s.Test)
+			v, ok := strings.CutPrefix(v, guarded.ListVersions+": ")
+			if s.ID == id && by && ok && !slices.Contains(seen, v) {
 				seen = append(seen, v)
 			}
 		}

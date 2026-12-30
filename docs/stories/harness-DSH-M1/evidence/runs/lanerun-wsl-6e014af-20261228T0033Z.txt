@@ -1,0 +1,41 @@
+lanerun: build 8651f846435cd1f528bf84686813c9728008a2f6
+lanerun: lock C:\ProgramData\dsh-lanes\lanes.lock
+lanerun: stand 24h0m0s
+lanerun: queue C:\ProgramData\dsh-lanes\queue head b9096dc-win
+lanerun: queue state held 206 6c6435d win 113472 lane lock busy
+lanerun: standing: ticket 6e014af-wsl first 2026-12-27T08:48:41.269Z
+lanerun: queue C:\ProgramData\dsh-lanes\queue head b9096dc-win
+lanerun: queue state released 207 2026-12-27T11:28:23.476Z lane lock free
+lanerun: standing: turn of b9096dc win until 2026-12-27T11:33:23.476Z
+lanerun: queue C:\ProgramData\dsh-lanes\queue head 6b7ea6b-win
+lanerun: queue state held 208 b9096dc win 162556 lane lock busy
+lanerun: queue C:\ProgramData\dsh-lanes\queue head 6b7ea6b-win
+lanerun: queue state released 209 2026-12-27T14:07:03.607Z lane lock free
+lanerun: standing: turn of 6b7ea6b win until 2026-12-27T14:12:03.607Z
+lanerun: queue C:\ProgramData\dsh-lanes\queue head a87c00a-win
+lanerun: queue state released 209 2026-12-27T14:07:03.607Z lane lock free
+lanerun: standing: turn of a87c00a win until 2026-12-27T14:17:03.607Z
+lanerun: queue C:\ProgramData\dsh-lanes\queue head a87c00a-win
+lanerun: queue state released 210 2026-12-27T14:12:03.607Z lane lock free
+lanerun: queue C:\ProgramData\dsh-lanes\queue head 89b2497-wsl
+lanerun: queue state released 210 2026-12-27T14:12:03.607Z lane lock free
+lanerun: standing: turn of 89b2497 wsl until 2026-12-27T14:22:03.607Z
+lanerun: queue C:\ProgramData\dsh-lanes\queue head 50ec340-win
+lanerun: queue state held 212 89b2497 wsl 99616 lane lock busy
+lanerun: queue C:\ProgramData\dsh-lanes\queue head 50ec340-win
+lanerun: queue state released 213 2026-12-27T15:28:36.900Z lane lock free
+lanerun: standing: turn of 50ec340 win until 2026-12-27T15:33:36.900Z
+lanerun: queue C:\ProgramData\dsh-lanes\queue head ed6678f-win
+lanerun: queue state held 215 a535c79 win 82368 lane lock busy
+lanerun: queue C:\ProgramData\dsh-lanes\queue head ed6678f-win
+lanerun: queue state released 216 2026-12-27T19:03:35.041Z lane lock free
+lanerun: standing: turn of ed6678f win until 2026-12-27T19:08:35.041Z
+lanerun: queue C:\ProgramData\dsh-lanes\queue head 6e014af-wsl
+lanerun: queue state held 217 ed6678f win 93528 lane lock busy
+lanerun: queue C:\ProgramData\dsh-lanes\queue head 6c6435d-wsl
+lanerun: queue state released 218 2026-12-28T00:33:30.608Z lane lock free
+lanerun: acquired after 56703.7 s
+lanerun: command C:\Windows\System32\wsl.exe -e bash -lc "cd /home/dsh/src/s65-6e014af-wsl && unset RUNNER_TEMP && export PATH=/home/dsh/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.linux-amd64/bin:$PATH DSH_PYTHON=/home/dsh/opt/cpython-3.12.16/bin/python3 TMPDIR=/home/dsh/lane-tmp && exec /home/dsh/src/s65-6e014af-wsl/../harness-gate-6e014af lanerun --hold 235m --end-on-stdin-eof --log /home/dsh/src/s65-6e014af-wsl/../lanerun-wsl-6e014af-20261227T0848Z-inner.txt -- bash /home/dsh/src/s65-6e014af-wsl/tools/harness-gate/lanes/wsl.sh"
+lanerun: hold 4h0m0s
+lanerun: exit 1
+sha256: 6699ecc232faa103f6e7773b53feec97a1a334749fab57528d3d05282d12d230

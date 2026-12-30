@@ -1,0 +1,9 @@
+lanerun: build 2bb7e393dbe6bbe5fb70d3dc1108bf1fdfdd2235
+lanerun: lock C:\ProgramData\dsh-lanes\lanes.lock
+lanerun: queue C:\ProgramData\dsh-lanes\queue head 3c98be1-win
+lanerun: queue state released 161 2026-12-25T08:54:42.447Z lane lock free
+lanerun: acquired after 0.1 s
+lanerun: command "C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -NonInteractive -File E:\work\lanes\s65-06b4aa3-w1\tools\harness-gate\lanes\win.ps1
+lanerun: hold 6h40m0s
+lanerun: exit 1
+sha256: 4f49549e1577f8fff2069590a2eb66c0eccf56c3fd2c3d9e4a853c1b9c8739b2

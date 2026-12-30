@@ -13,6 +13,7 @@ import (
 // story's base commit (testdata/release_base.golden, whose blob IDs are recomputed), no
 // dsh release job exists and the default egress set is empty (M2-DOD-7, NG-7).
 func TestNothingPublished(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join("..", "..")
 	base, profiles, problems := CheckRelease(root)
 	if len(problems) != 0 {
@@ -70,6 +71,7 @@ func editReleaseInput(t *testing.T, root, rel string, edit func(string) string) 
 }
 
 func TestReleaseCheckRefuses(t *testing.T) {
+	t.Parallel()
 	const dshJob = "  dsh:\n    runs-on: ubuntu-latest\n    steps:\n      - run: go -C src/harness build ./cmd/dsh\n\n"
 	for _, tc := range []struct {
 		name string
