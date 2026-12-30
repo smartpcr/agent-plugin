@@ -30,7 +30,7 @@ A `later` row is authored by this stage and runs at its DH-S-58 step; its result
 | DH-E-STORE-4 | 50.9 | Linux (WSL) | guarded | scratch homes, capturing proxy and second device | a3ddb64 | open (credential policy) | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt |  | none | wsl | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt |
 | DH-E-VIEW-4 | 50.9 | Linux (WSL) | guarded | scratch homes, capturing proxy and second device | a3ddb64 | dropped (environment unavailable: vendor-upload-endpoint) | [preflight record](runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt#preflight) |  | none | wsl | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt |
 | DH-E-ELECTRONUPDATER-2 | 50.9 | Linux (WSL) | guarded | scratch home and private test-key feed of N and N+1 | a3ddb64 | passed | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-wsl-a3ddb64.txt | N 0.5.0, N+1 0.5.1, linux/amd64 | no account | wsl | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-wsl-a3ddb64.txt |
-| DH-E-ELECTRONUPDATER-2 | 50.9 | Windows | guarded | scratch home and private test-key feed of N and N+1 | c51ba80 | passed | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-windows-c51ba80.txt | N 0.5.0, N+1 0.5.1, windows/amd64 | none (keyless) | windows | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-windows-c51ba80.txt |
+| DH-E-ELECTRONUPDATER-2 | 50.9 | Windows | guarded | scratch home and private test-key feed of N and N+1 | 68315be | passed | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-windows-68315be.txt | N 0.5.0, N+1 0.5.1, windows/amd64 | none (keyless) | windows | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-windows-68315be.txt |
 | DH-E-ELECTRONUPDATER-2 | 50.9 | macOS | guarded |  |  | not run (macos-return-stage) | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-wsl-a3ddb64.txt |  | none | macos | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-wsl-a3ddb64.txt |
 | DH-E-WEBAPP-3 | 50.9 | Linux (WSL) | guarded | scratch homes, capturing proxy and second device | a3ddb64 | dropped (environment unavailable: second-machine-browser) | [preflight record](runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt#preflight) |  | none | wsl | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt |
 | DH-E-HOST-3 | 58.2 | -- | later |  |  | pending |  |  |  |  |  |  |
@@ -1490,11 +1490,15 @@ Batch 50.9u, on commit `a3ddb643643a01b2ed2c5b2c6d504e74ec41faf8` unless another
   18264806749; archives: N `7090298a…`, N+1 `03278ec8…`, tampered `adbf4b4f…`). The three refusals held, the program was
   replaced and carries N's publisher, the running host asked for a restart and no file of the update was left. On that
   commit the publisher check ran only after the replacement.
-- **Windows, fourth run: passed; the row above.** `runs/DH-S-50-guarded-50.9u-windows-c51ba80.txt`, from run 52815140244 on
+- **Windows, fourth run: passed.** `runs/DH-S-50-guarded-50.9u-windows-c51ba80.txt`, from run 52815140244 on
   commit `c51ba809b2e47123adaef0a900280d3f35d71f82` (record artifact 18267593586, feed artifact 18267861593; archives:
   N `66083f7d…`, N+1 `88daf9a8…`, tampered `fd24c7bd…`). The test now also checks, before the host starts, that both
   unpacked programs carry a valid signature of one publisher; it stops there when they do not, so a passed run holds
   that step though the record has no line for it. The rest held as in the third run.
+- **Windows, fifth run: passed; the row above.** `runs/DH-S-50-guarded-50.9u-windows-68315be.txt`, from run 52820932603 on
+  commit `68315be589014bb943fff64ad1dc6ae5f28f32e6` (record artifact 18270381541, feed artifact 18269183887; archives:
+  N `2db15a6e…`, N+1 `9d5c5bab…`, tampered `dece8898…`). The updater test is the fourth run's; the commit adds only the
+  VIEW-4 label repair, its test and its note.
 - Cells that differ from the records: the WSL and first Windows records print the account class `none`, which the
   evidence lint refuses as a placeholder, so the WSL row reads `no account`, as the second Windows record does. The
   runner now writes `none (keyless)`, as the Windows row does.
