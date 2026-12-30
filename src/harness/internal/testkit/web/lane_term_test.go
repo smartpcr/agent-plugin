@@ -224,40 +224,53 @@ func TestLaneTerminalSurvivesReload(t *testing.T) {
 	// The network drops the terminal's socket and stays down: the island
 	// shows it disconnected, and what is typed meanwhile is dropped, never
 	// sent later. Back up, the island reattaches by itself and takes input.
-	// The island attached at the cut has to show it. A redraw's new island opens
-	// its socket while the network is down, or just before: held at the proxy or
-	// missed by the cut, it is never closed. When such an island shows no
-	// disconnect half a second after it was first seen, the network comes back
-	// and drops again for it.
-	for cut, cuts := 0, 1; ; cuts++ {
-		r.waitFor(t, "the island attached before the cut", `(() => { const el = `+island+`; if (el?.dataset.owner !== 'true' || el.ws?.readyState !== WebSocket.OPEN) return false; el.laneUp = true; return true; })()`)
-		r.proxy.HoldSockets()
-		cut += r.proxy.CutSockets()
-		r.waitFor(t, "the island disconnected", `window.laneDropped || (() => {
+	// The island attached at the cut has to show it, and that cut has to have
+	// dropped a socket. A redraw's new island opens its socket while the network
+	// is down, or just before: held at the proxy or missed by the cut, it never
+	// closes. So when another island than the one attached at the cut is in the
+	// page, the network comes back and drops again for it, all in one wait.
+	attached := `(() => { const el = ` + island + `; if (el?.dataset.owner !== 'true' || el.ws?.readyState !== WebSocket.OPEN) return false; el.laneAtCut = true; return true; })()`
+	typed := `(() => {
   const el = document.querySelector('#aside dsh-terminal > iframe:not([hidden])')?.contentDocument?.querySelector('dsh-terminal');
-  if (!el?.term) return false;
-  if (el.dataset.state === 'disconnected') {
-    window.laneDropped = true;
-    el.term.input('echo lanegone\r', true);
-    return true;
-  }
-  el.laneSeen ??= performance.now();
-  return !el.laneUp && performance.now() - el.laneSeen > 500;
-})()`)
-		dropped, err := scenario.Eval[bool](r.b, `!!window.laneDropped`)
-		if err != nil {
-			t.Fatalf("type while disconnected: %v", err)
-		}
-		if dropped {
-			if cut == 0 {
-				t.Fatal("no terminal socket open at the proxy")
+  if (!el?.laneAtCut) return 'redrawn';
+  if (el.dataset.state !== 'disconnected') return 'not disconnected';
+  try { el.term.input('echo lanegone\r', true); } catch (e) { return 'failed: ' + e; }
+  return 'typed';
+})()`
+	down, stop := context.WithTimeout(t.Context(), laneWait)
+	defer stop()
+	var (
+		cut     bool
+		dropped int
+		seen    string
+		last    error
+	)
+	if scenario.Poll(down, func() bool {
+		if !cut {
+			if cut, last = scenario.Eval[bool](r.b, attached); !cut {
+				seen = "not attached"
+				return false
 			}
-			break
+			r.proxy.HoldSockets()
+			dropped = r.proxy.CutSockets()
 		}
-		if cuts == 5 {
-			t.Fatal("a new island after each of 5 cuts")
+		if seen, last = scenario.Eval[string](r.b, typed); last != nil {
+			return false
 		}
-		r.proxy.ReleaseSockets()
+		if seen == "redrawn" {
+			r.proxy.ReleaseSockets()
+			cut = false
+			return false
+		}
+		return dropped == 0 || seen != "not disconnected"
+	}) != nil {
+		t.Fatalf("waited %v for the island disconnected: %s (%v)", laneWait, seen, last)
+	}
+	if dropped == 0 {
+		t.Fatal("no terminal socket open at the proxy")
+	}
+	if seen != "typed" {
+		t.Fatalf("type while disconnected: %s", seen)
 	}
 	r.proxy.ReleaseSockets()
 	r.waitFor(t, "the island reattached", `!!`+laneTermFrame+` && `+island+`?.dataset.owner === 'true'`)
@@ -315,13 +328,23 @@ func TestLaneTerminalSurvivesReload(t *testing.T) {
 	}) != nil {
 		t.Fatal("closing the tab left it in the panel")
 	}
-	if _, err := scenario.Eval[bool](r.b, `(window.laneTerms = undefined, fetch('/api/terminals/`+laneSession+`', {credentials: 'same-origin'}).then((x) => x.text()).then((s) => { window.laneTerms = s; }, (e) => { window.laneTerms = 'failed: ' + e; }), true)`); err != nil {
-		t.Fatal(err)
-	}
-	r.waitFor(t, "the terminal roster", `window.laneTerms !== undefined`)
-	n, err := scenario.Eval[string](r.b, `window.laneTerms`)
-	if err != nil {
-		t.Fatal(err)
+	// The host answers the close with the page to load, and the stream can take
+	// the tab away before that page comes: a request of the page before is lost
+	// with it. So each page asks once, and the look that sees the answer returns it.
+	var n string
+	asking, answered := context.WithTimeout(t.Context(), laneWait)
+	defer answered()
+	if err := scenario.Poll(asking, func() bool {
+		n, last = scenario.Eval[string](r.b, `(() => {
+  if (!window.laneAsked) {
+    window.laneAsked = true;
+    fetch('/api/terminals/`+laneSession+`', {credentials: 'same-origin'}).then((x) => x.text()).then((s) => { window.laneTerms = s; }, (e) => { window.laneTerms = 'failed: ' + e; });
+  }
+  return window.laneTerms ?? '';
+})()`)
+		return last == nil && n != ""
+	}); err != nil {
+		t.Fatalf("waited %v for the terminal roster (%v)", laneWait, last)
 	}
 	if strings.Contains(n, `"id"`) || strings.HasPrefix(n, "failed") {
 		t.Errorf("closing the tab left the terminal running: %s", n)
