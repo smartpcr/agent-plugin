@@ -1,0 +1,309 @@
+harness-gate evidence record
+commit: e297526e7866cf5fa369bd8285f492245e7a1354
+tree: clean (git status --porcelain --untracked-files=all is empty)
+command: harness-gate guarded --root ../.. --story harness:DSH-M5 --batch 54.7 --lane windows --evidence E:\tmp\s75\DH-S-54-guarded-win-e297526.txt
+goos/goarch: windows/amd64
+go version: go version go1.27.5 windows/amd64
+go floor: go1.27.5 (src/harness/go.mod); children run with GOTOOLCHAIN=go1.27.5
+goroot: C:\Program Files\Go
+cc: gcc
+cc --version: gcc (Rev5, Built by MSYS2 project) 16.1.0
+host os: Microsoft Windows [Version 10.0.28000.3782]
+children: CI=1
+started: 2026-12-29T13:44:50Z
+--- output ---
+harness-gate: toolchain go1.27.5 (the go floor of src/harness/go.mod; children run with GOTOOLCHAIN=go1.27.5, GOROOT=C:\Program Files\Go)
+harness-gate: gate 1/6 entry -- harness-gate entry: the prior story is closed (M2-DEC-1)
+entry: not counted: DH-S-54: entry needs DH-S-13 built; it is not
+entry: not counted: DH-S-54: entry needs DH-S-26 built; it is not
+entry: not counted: DH-S-54: entry needs DH-S-41 built; it is not
+entry: not counted: DH-S-54: entry needs DH-S-42 built; it is not
+entry: not counted: DH-S-54: entry needs DH-S-52 built; it is not
+entry: not counted: DH-S-54: a guarded record marked counted is refused while DH-S-48 has no closed ClosureRecord (D-M5-1)
+entry: harness:DSH-M5: DH-S-54 step 54.7 admitted as a rehearsal, which never counts (D-M5-1)
+Run kind: rehearsal
+harness-gate: PASS entry (528ms)
+harness-gate: gate 2/6 require -- harness-gate require --stage DH-S-54, the lane's selection and the index
+require: harness-gate require --stage DH-S-54: DH-E-XFORGE-1,DH-E-XFORGE-2,DH-E-XFORGE-4,DH-E-SUBAGENT-7,DH-E-XFORGE-3
+require: batch 54.7 runs DH-E-XFORGE-1,DH-E-XFORGE-2,DH-E-XFORGE-4,DH-E-SUBAGENT-7,DH-E-XFORGE-3 on the windows lane
+preflight: service:codex: DSH_SCENARIO_CODEX_PATH is unset: nobody provided it; DH-E-SUBAGENT-7 start nothing
+preflight: service:github-test-repo: DSH_GITHUB_TEST_REPO is unset: nobody provided it; DH-E-XFORGE-3 start nothing
+preflight: service:gitlab-test-repo: not asked: no scenario that needs it starts
+require: DH-E-SUBAGENT-7 on the windows lane: dropped (environment unavailable: codex)
+require: DH-E-XFORGE-3 on the windows lane: dropped (environment unavailable: github-test-repo)
+require: DH-E-XFORGE-1  TestParallelSessionsCommitInTheirOwnWorktrees (src/harness/internal/testkit/scenarios/xforge_parallel_scenario_test.go)
+require: DH-E-XFORGE-2  TestWorktreesOutliveArchiveDeleteAndCrash (src/harness/internal/testkit/scenarios/xforge_worktree_scenario_test.go)
+require: DH-E-XFORGE-4  TestSessionStartsInAWorktreeFromTheBrowser (src/harness/internal/testkit/scenarios/xforge_browser_scenario_test.go)
+require: DSH_REQUIRE_SCENARIOS=DH-E-XFORGE-1,DH-E-XFORGE-2,DH-E-XFORGE-4
+harness-gate: PASS require (424ms)
+harness-gate: gate 3/6 inputs -- every run-time input of the planned scenarios set, programs resolved, sign-ins checked
+inputs: DH-E-XFORGE-1 reads 
+inputs: DH-E-XFORGE-1: route preflight TestSignedInRoutePreflight on claude-code reads DSH_SCENARIO_CLAUDE_CODE_MODEL, DSH_SCENARIO_PREFLIGHT_LAYER, DSH_SCENARIO_PREFLIGHT_PROMPT
+inputs: DH-E-XFORGE-2 reads 
+inputs: DH-E-XFORGE-4 reads DSH_SCENARIO_CLAUDE_CODE_MODEL
+inputs: DH-E-XFORGE-4: sign-in claude-session via `claude auth status --json`: exit 0, loggedIn=true, authMethod=claude.ai
+inputs: DH-E-XFORGE-4: route preflight TestSignedInRoutePreflight on claude-code reads DSH_SCENARIO_CLAUDE_CODE_MODEL, DSH_SCENARIO_PREFLIGHT_LAYER, DSH_SCENARIO_PREFLIGHT_PROMPT
+harness-gate: PASS inputs (2.338s)
+harness-gate: gate 4/6 build -- dsh built once from this checkout (DSH_BIN)
+ok   src/harness: go build -tags testhook -o E:\t\harness-gate-guarded-704866186\dsh.exe ./cmd/dsh
+build: DSH_BIN=E:\t\harness-gate-guarded-704866186\dsh.exe sha256 e24f1ccfc2e5bf56fafc42b5a80f3410b31589fc3775c9d98fb5580d5df505fc
+ok   src/harness: go build -tags testhook,e2e -o E:\t\harness-gate-guarded-704866186\bin\dsh-scenario-driver.exe ./internal/testkit/scenariodriver/cmd/dsh-scenario-driver
+build: dsh-scenario-driver=E:\t\harness-gate-guarded-704866186\bin\dsh-scenario-driver.exe sha256 e08982724fb1648da0b0633c878ccd11a3fb09c4bd552474c59fb51388d5dcf2
+build: dsh-fs3-editor=E:\t\harness-gate-guarded-704866186\bin\dsh-fs3-editor.cmd
+harness-gate: PASS build (1m0.291s)
+harness-gate: gate 5/6 preflight -- the signed-in route preflight answers a real prompt on each route a planned scenario needs
+preflight: TestSignedInRoutePreflight on claude-code: go test -tags scenario -count=1 -p 1 -v -timeout 15m -run ^TestSignedInRoutePreflight$ ./internal/testkit/scenarios
+=== RUN   TestSignedInRoutePreflight
+=== RUN   TestSignedInRoutePreflight/claude-code
+    signedin_routes_test.go:186: client invocations: claude-code 2.1.358 session cdbbb01e-f321-4054-aca5-39e9325ad5e1
+=== NAME  TestSignedInRoutePreflight
+    track.go:243: scenario report E:\t\harness-gate-guarded-704866186\preflight-claude-code\TestSignedInRoutePreflight717140703\001\scenario-report.jsonl: {"kind":"scenario","id":"TestSignedInRoutePreflight","result":"passed","build":"e24f1ccfc2e5bf56fafc42b5a80f3410b31589fc3775c9d98fb5580d5df505fc","os":"windows","durationMs":3138}
+--- PASS: TestSignedInRoutePreflight (3.18s)
+    --- PASS: TestSignedInRoutePreflight/claude-code (3.06s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenarios	6.094s
+preflight: claude-code answered a real prompt
+harness-gate: PASS preflight (25.342s)
+harness-gate: gate 6/6 scenarios -- go test -tags scenario of the plan on scratch homes; a skip or a planned test that did not pass fails
+scratch before: E:/t/harness-gate-guarded-704866186/tmp holds 0 entries
+scenarios: src/harness: go test -tags scenario -count=1 -p 1 -v -timeout 90m -run ^(TestParallelSessionsCommitInTheirOwnWorktrees|TestWorktreesOutliveArchiveDeleteAndCrash|TestSessionStartsInAWorktreeFromTheBrowser)$ ./internal/testkit/scenarios
+=== RUN   TestSessionStartsInAWorktreeFromTheBrowser
+    xforge_browser_scenario_test.go:58: preflight chromium: C:\Program Files\Google\Chrome\Application\chrome.exe 159.0.8154.113
+    xforge_browser_scenario_test.go:66: evidence: worktrees before: browser: "E:/t/harness-gate-guarded-704866186/tmp/dsh-scenario-688472367/browser  7937638 [main]"
+    xforge_browser_scenario_test.go:66: evidence: branches before: browser: ["dsh-taken 793763880a243ccf1a76d120ddbfc755d2f87178" "main 793763880a243ccf1a76d120ddbfc755d2f87178" "taken 793763880a243ccf1a76d120ddbfc755d2f87178"]
+    xforge_browser_scenario_test.go:67: evidence: versions: git 2.45.1.windows.1, Claude Code 2.1.358
+    xforge_browser_scenario_test.go:76: chromium open http://127.0.0.1:61501/?token=[redacted]: http://127.0.0.1:61501/ 200, 1 tabs, 13 responses
+    xforge_browser_scenario_test.go:77: evidence: versions: Chromium 159.0.8154.113
+    xforge_browser_scenario_test.go:118: evidence: DH-E-XFORGE-4 taken: {"reason":{"by":"x.forge.ui","kind":"blocked","reason":"the worktree of this session could not be created; retry it or continue in the project: worktree/already-exists: branch dsh-taken exists"},"turn":1}
+    xforge_browser_scenario_test.go:133: evidence: DH-E-XFORGE-4 retry: refused with "The worktree could not be created. The agent does not start until you retry or continue in the project. worktree/already-exists: branch dsh-taken exists", first with "The worktree could not be created. The agent does not start until you retry or continue in the project. worktree/already-exists: branch dsh-taken exists"
+    xforge_browser_scenario_test.go:153: client invocations: claude-code 2.1.358 session c9bd1fc2-6bff-432d-a90f-a8c48474767b; claude-code 2.1.358 session 5bdddcf7-95f4-4cf3-809e-311c20c14eb8
+    xforge_browser_scenario_test.go:153: in the worktree: assistant/message ...ROAMINGPROFILE","USERNAME","USERPROFILE","USER_ALIASES","USER_BUILD","USER_MAJOR","USER_MINOR","USER_PATCH","VENDORED_BUILD","VENDORED_MAJOR","VENDORED_MINOR","VENDORED_PATCH","VERBOSE_OUTPUT","VIRTUAL_ENV_DISABLE_PROMPT","VSCODE_DEBUGPY_ADAPTER_ENDPOINTS","VSCODE_GIT_ASKPASS_EXTRA_ARGS","VSCODE_GIT_ASKPASS_MAIN","VSCODE_GIT_ASKPASS_NODE","VSCODE_GIT_IPC_HANDLE","VSCODE_INJECTION","VSCODE_PYTHON_AUTOACTIVATE_GUARD","WINDIR","_"],"files":[{"digest":"sha256:85f8c69e3e7c451d9faa3ad13b1e5aac9066a98a076ac1f3b4733cb3bda4154f","name":"system.txt"},{"digest":"sha256:3fcb4e92266c542e5ee3d2ab75e69d220828bc4df3733d838acf66a7bc7f0305","name":"tools.json"},{"digest":"sha256:9ef580f7a791fc4d07243d5e2b1b8db98887f858a64b39f220660c2586f28b2f","name":"mcp.json"}],"model":"claude-sonnet-5-6","program":"claude.exe","session_id":"c9bd1fc2-6bff-432d-a90f-a8c48474767b","stdin_digest":"sha256:8f0f6eaa061de3a8b990a33c9fb02ee3f716c4ff4cdf446345cad858f1593b9c","version":"2.1.358"},"estimate":1219,"message":{"blocks":[{"kind":"tool_use","tool_use":{"args":{"content":"written by the session\n","file_path":"second.txt"},"id":"toolu_01AwQyjHMmvAUA5sycJ83zpa","name":"write"}}],"id":"msg_1e321010e91dfb2dfc4f9dced7e42871","role":"assistant"},"request_as_of":21,"request_digest":"sha256:af33c261bad8ec8f8c630c57734618b2192f7b05c27bd4bbf6dca2ea02c039c8","timing":{"end":1798552046853,"first_token":1798552046515,"start":1798552043137},"usage":{"cache_read":2220,"cache_write":904,"input":2,"output":83,"total":3209}}
+    xforge_browser_scenario_test.go:153: in the worktree: tool/call ...{"arguments":"{\"file_path\": \"second.txt\", \"content\": \"written by the session\\n\"}","call_id":"toolu_01AwQyjHMmvAUA5sycJ83zpa","name":"write"}
+    xforge_browser_scenario_test.go:153: in the worktree: tool/result ...{"call_id":"toolu_01AwQyjHMmvAUA5sycJ83zpa","message":{"blocks":[{"kind":"tool_result","tool_result":{"call_id":"toolu_01AwQyjHMmvAUA5sycJ83zpa","parts":[{"text":{"text":"Created file E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-688472367\\browser\\.agents\\worktrees\\b079fa7a\\second.txt (version sha256:ef592788060aa6124a6a8eebd7920ded50e5373902cc01aeccf459b21cafb08d)"}}]}}],"id":"msg_8d999ea210abd0a2c67cd68a5d6e00ce","role":"tool","source":{"data":{"stage":"shape"},"kind":"tool-result","producers":["tools.registry"]}}}
+    xforge_browser_scenario_test.go:153: in the worktree: assistant/message ...AJOR","USER_MINOR","USER_PATCH","VENDORED_BUILD","VENDORED_MAJOR","VENDORED_MINOR","VENDORED_PATCH","VERBOSE_OUTPUT","VIRTUAL_ENV_DISABLE_PROMPT","VSCODE_DEBUGPY_ADAPTER_ENDPOINTS","VSCODE_GIT_ASKPASS_EXTRA_ARGS","VSCODE_GIT_ASKPASS_MAIN","VSCODE_GIT_ASKPASS_NODE","VSCODE_GIT_IPC_HANDLE","VSCODE_INJECTION","VSCODE_PYTHON_AUTOACTIVATE_GUARD","WINDIR","_"],"files":[{"digest":"sha256:85f8c69e3e7c451d9faa3ad13b1e5aac9066a98a076ac1f3b4733cb3bda4154f","name":"system.txt"},{"digest":"sha256:3fcb4e92266c542e5ee3d2ab75e69d220828bc4df3733d838acf66a7bc7f0305","name":"tools.json"},{"digest":"sha256:94481461374b1a09b1ca66ee5a88a3c56cc232fa82b4ff591a8eee098f7aa947","name":"mcp.json"}],"model":"claude-sonnet-5-6","program":"claude.exe","session_id":"5bdddcf7-95f4-4cf3-809e-311c20c14eb8","stdin_digest":"sha256:2c72f7ae6c8750778072e19ae34241add14aa4a210d9c3c962bea8be8705ebf2","version":"2.1.358"},"estimate":1316,"message":{"blocks":[{"kind":"text","text":{"text":"Created `second.txt` with the single line `written by the session`. It is at `E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-688472367\\browser\\.agents\\worktrees\\b079fa7a\\second.txt`."}}],"id":"msg_da8a4557aa811601c2f35ecbb167682b","role":"assistant"},"request_as_of":28,"request_digest":"sha256:585c72833793dfa08bda48024696413d1abb2d38efd108fc188a66fde9ac1b20","timing":{"end":1798552052804,"first_token":1798552052258,"start":1798552047673},"usage":{"cache_read":2220,"cache_write":1135,"input":2,"output":85,"total":3442}}
+    xforge_browser_scenario_test.go:164: evidence: DH-E-XFORGE-4 removed: {"reason":{"by":"x.forge.ui","kind":"blocked","reason":"the worktree of this session was removed: E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-688472367\\browser\\.agents\\worktrees\\b079fa7a; restore it or leave it"},"turn":3}
+    xforge_browser_scenario_test.go:175: client invocations: claude-code 2.1.358 session 5fe8cc86-784f-4106-8ca2-0630ddad9441; claude-code 2.1.358 session 20a2bf68-ab61-4cca-93e6-01d316e47b14
+    xforge_browser_scenario_test.go:175: restored: assistant/message ...OAMINGPROFILE","USERNAME","USERPROFILE","USER_ALIASES","USER_BUILD","USER_MAJOR","USER_MINOR","USER_PATCH","VENDORED_BUILD","VENDORED_MAJOR","VENDORED_MINOR","VENDORED_PATCH","VERBOSE_OUTPUT","VIRTUAL_ENV_DISABLE_PROMPT","VSCODE_DEBUGPY_ADAPTER_ENDPOINTS","VSCODE_GIT_ASKPASS_EXTRA_ARGS","VSCODE_GIT_ASKPASS_MAIN","VSCODE_GIT_ASKPASS_NODE","VSCODE_GIT_IPC_HANDLE","VSCODE_INJECTION","VSCODE_PYTHON_AUTOACTIVATE_GUARD","WINDIR","_"],"files":[{"digest":"sha256:85f8c69e3e7c451d9faa3ad13b1e5aac9066a98a076ac1f3b4733cb3bda4154f","name":"system.txt"},{"digest":"sha256:3fcb4e92266c542e5ee3d2ab75e69d220828bc4df3733d838acf66a7bc7f0305","name":"tools.json"},{"digest":"sha256:c7c744638f8bda778efef5a704d25115fad0674622a7366dbc25a6fb31d22af9","name":"mcp.json"}],"model":"claude-sonnet-5-6","program":"claude.exe","session_id":"5fe8cc86-784f-4106-8ca2-0630ddad9441","stdin_digest":"sha256:04526df66df1e3c6ae9e8d00f72f1f9a35518d5fa7bd92606ea0c163c941fed7","version":"2.1.358"},"estimate":1416,"message":{"blocks":[{"kind":"tool_use","tool_use":{"args":{"content":"written by the session\n","file_path":"fourth.txt"},"id":"toolu_018VMK4UqZ7G1LkZPgRwqNBS","name":"write"}}],"id":"msg_f32a697dad23d38735ee7925b58a6eb1","role":"assistant"},"request_as_of":44,"request_digest":"sha256:4c1ef838babe707befbf2c15c52b2ef5331565c6caa02af46fca924a4e8a69e5","timing":{"end":1798552070128,"first_token":1798552069768,"start":1798552067376},"usage":{"cache_read":2220,"cache_write":1286,"input":2,"output":85,"total":3593}}
+    xforge_browser_scenario_test.go:175: restored: tool/call ...{"arguments":"{\"file_path\": \"fourth.txt\", \"content\": \"written by the session\\n\"}","call_id":"toolu_018VMK4UqZ7G1LkZPgRwqNBS","name":"write"}
+    xforge_browser_scenario_test.go:175: restored: tool/result ...{"call_id":"toolu_018VMK4UqZ7G1LkZPgRwqNBS","message":{"blocks":[{"kind":"tool_result","tool_result":{"call_id":"toolu_018VMK4UqZ7G1LkZPgRwqNBS","parts":[{"text":{"text":"Created file E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-688472367\\browser\\.agents\\worktrees\\b079fa7a\\fourth.txt (version sha256:ef592788060aa6124a6a8eebd7920ded50e5373902cc01aeccf459b21cafb08d)"}}]}}],"id":"msg_837037d1d8bb9447297339589fb0766a","role":"tool","source":{"data":{"stage":"shape"},"kind":"tool-result","producers":["tools.registry"]}}}
+    xforge_browser_scenario_test.go:175: restored: assistant/message ...PATCH","VENDORED_BUILD","VENDORED_MAJOR","VENDORED_MINOR","VENDORED_PATCH","VERBOSE_OUTPUT","VIRTUAL_ENV_DISABLE_PROMPT","VSCODE_DEBUGPY_ADAPTER_ENDPOINTS","VSCODE_GIT_ASKPASS_EXTRA_ARGS","VSCODE_GIT_ASKPASS_MAIN","VSCODE_GIT_ASKPASS_NODE","VSCODE_GIT_IPC_HANDLE","VSCODE_INJECTION","VSCODE_PYTHON_AUTOACTIVATE_GUARD","WINDIR","_"],"files":[{"digest":"sha256:85f8c69e3e7c451d9faa3ad13b1e5aac9066a98a076ac1f3b4733cb3bda4154f","name":"system.txt"},{"digest":"sha256:3fcb4e92266c542e5ee3d2ab75e69d220828bc4df3733d838acf66a7bc7f0305","name":"tools.json"},{"digest":"sha256:9dcce6bb4a2e1c63fe04f170b170a266a5ad912e3983f519e6ae5b36ba3ff70f","name":"mcp.json"}],"model":"claude-sonnet-5-6","program":"claude.exe","session_id":"20a2bf68-ab61-4cca-93e6-01d316e47b14","stdin_digest":"sha256:46803c3ec11c3ad4f0b39a1fc779b43a5c802f4ffd1ad3d3dcee2260f235037e","version":"2.1.358"},"estimate":1513,"message":{"blocks":[{"kind":"text","text":{"text":"Created `fourth.txt` in the working directory with the single line `written by the session`. It is at `E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-688472367\\browser\\.agents\\worktrees\\b079fa7a\\fourth.txt`."}}],"id":"msg_e6aab571a608f3595ed987cfb72cce9b","role":"assistant"},"request_as_of":51,"request_digest":"sha256:4f78e8467e45dc1fd8ca2ca0d81127933b76d509e9491d2e87217a47b31f7a65","timing":{"end":1798552073491,"first_token":1798552072925,"start":1798552070471},"usage":{"cache_read":2220,"cache_write":1523,"input":2,"output":94,"total":3839}}
+    xforge_worktree_scenario_test.go:63: evidence: worktrees after: browser: "E:/t/harness-gate-guarded-704866186/tmp/dsh-scenario-688472367/browser  7937638 [main]"
+    xforge_worktree_scenario_test.go:63: evidence: branches after: browser: ["dsh-taken 793763880a243ccf1a76d120ddbfc755d2f87178" "main 793763880a243ccf1a76d120ddbfc755d2f87178" "taken 793763880a243ccf1a76d120ddbfc755d2f87178"]
+    scenario.go:258: scenario report E:\t\harness-gate-guarded-704866186\report.jsonl: {"kind":"scenario","id":"DH-E-XFORGE-4","result":"passed","build":"e24f1ccfc2e5bf56fafc42b5a80f3410b31589fc3775c9d98fb5580d5df505fc","os":"windows","durationMs":85015}
+--- PASS: TestSessionStartsInAWorktreeFromTheBrowser (85.06s)
+=== RUN   TestParallelSessionsCommitInTheirOwnWorktrees
+=== RUN   TestParallelSessionsCommitInTheirOwnWorktrees/claude-code
+    xforge_parallel_scenario_test.go:127: evidence: worktrees before: parallel: "E:/t/harness-gate-guarded-704866186/tmp/dsh-scenario-4244036219/claude-code/parallel  d7311b1 [main]"
+    xforge_parallel_scenario_test.go:127: evidence: branches before: parallel: ["main d7311b13ccb1a14b62a7f514fa03960a39c59ecb"]
+    xforge_parallel_scenario_test.go:128: evidence: versions: git 2.45.1.windows.1, claude-code 2.1.358
+    xforge_parallel_scenario_test.go:131: evidence: DH-E-XFORGE-1 shell C:\cmder\vendor\git-for-windows\bin\bash.exe
+    xforge_parallel_scenario_test.go:195: evidence: DH-E-XFORGE-1 the move outside the project answered {"call_id":"toolu_014KYSJHCGr84Ss8vHWojioU","is_error":true,"message":{"blocks":[{"kind":"tool_result","tool_result":{"call_id":"toolu_014KYSJHCGr84Ss8vHWojioU","is_error":true,"parts":[{"text":{"text":"tools/failed: worktree/outside-roots: the session is in worktree E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-4244036219\\claude-code\\parallel\\.agents\\worktrees\\one; leave it first"}}]}}],"id":"msg_30d5c836f0325f13bb72369212b56e38","role":"tool","source":{"data":{"code":"tools/failed","stage":"body"},"kind":"tool-result","producers":["tools.registry"]}}}
+    xforge_parallel_scenario_test.go:213: evidence: run run_d691876b45567d3a child sub_572fe11ee930a9aa provider local settled {Run:run_d691876b45567d3a Child:sub_572fe11ee930a9aa Stop:completed Diagnostic: Output:done Confined: Usage:<nil> Worktree:0x1560f9f8c580} usage <nil>; processes [166076 170816 172328 172392 74292 127824 57668 117176 169488 49856 55656 166372 172924 62276 68224 117776 128120 167656 169748 172828]
+    xforge_parallel_scenario_test.go:215: evidence: isolated run run_d691876b45567d3a provider local settled completed with {Path:E:\t\harness-gate-guarded-704866186\tmp\dsh-scenario-4244036219\claude-code\parallel\.agents\worktrees\sub-572fe11ee930a9aa-run-d691876b45567d3a Branch:dsh-sub-572fe11ee930a9aa-run-d691876b45567d3a Retained: BranchKept:true}
+    xforge_parallel_scenario_test.go:223: evidence: run run_63368b756376d998 child sub_f822c1937ee71e85 provider local settled {Run:run_63368b756376d998 Child:sub_f822c1937ee71e85 Stop:aborted Diagnostic:aborted parent Output: Confined: Usage:<nil> Worktree:0x1560f98ad880} usage <nil>; processes [11132 62376 114572 149564 37252 54160 79900 167388]
+    xforge_parallel_scenario_test.go:228: evidence: isolated run run_63368b756376d998 provider local settled aborted with {Path:E:\t\harness-gate-guarded-704866186\tmp\dsh-scenario-4244036219\claude-code\parallel\.agents\worktrees\sub-f822c1937ee71e85-run-63368b756376d998 Branch:dsh-sub-f822c1937ee71e85-run-63368b756376d998 Retained:dirty BranchKept:true}
+    xforge_worktree_scenario_test.go:63: evidence: worktrees after: parallel: "E:/t/harness-gate-guarded-704866186/tmp/dsh-scenario-4244036219/claude-code/parallel  d7311b1 [main]"
+    xforge_worktree_scenario_test.go:63: evidence: branches after: parallel: ["main d7311b13ccb1a14b62a7f514fa03960a39c59ecb"]
+=== NAME  TestParallelSessionsCommitInTheirOwnWorktrees
+    scenario.go:258: scenario report E:\t\harness-gate-guarded-704866186\report.jsonl: {"kind":"scenario","id":"DH-E-XFORGE-1","result":"passed","build":"e24f1ccfc2e5bf56fafc42b5a80f3410b31589fc3775c9d98fb5580d5df505fc","os":"windows","durationMs":143376}
+--- PASS: TestParallelSessionsCommitInTheirOwnWorktrees (143.40s)
+    --- PASS: TestParallelSessionsCommitInTheirOwnWorktrees/claude-code (143.27s)
+=== RUN   TestWorktreesOutliveArchiveDeleteAndCrash
+    xforge_worktree_scenario_test.go:280: evidence: worktrees before: clean: "E:/t/harness-gate-guarded-704866186/tmp/dsh-scenario-3619870546/clean  2610959 [main]"
+    xforge_worktree_scenario_test.go:280: evidence: branches before: clean: ["main 26109595ee4816b7511fda32366ebdd4b4933749"]
+    xforge_worktree_scenario_test.go:280: evidence: worktrees before: dirty: "E:/t/harness-gate-guarded-704866186/tmp/dsh-scenario-3619870546/dirty  2610959 [main]"
+    xforge_worktree_scenario_test.go:280: evidence: branches before: dirty: ["main 26109595ee4816b7511fda32366ebdd4b4933749"]
+    xforge_worktree_scenario_test.go:280: evidence: worktrees before: killed: "E:/t/harness-gate-guarded-704866186/tmp/dsh-scenario-3619870546/killed  4f2156e [main]"
+    xforge_worktree_scenario_test.go:280: evidence: branches before: killed: ["main 4f2156ea2f8d38afebe31f91ed401129b170f394" "wide a7f66497667c78175a78c883f689489c5be62226"]
+    xforge_worktree_scenario_test.go:281: evidence: versions: git 2.45.1.windows.1
+    xforge_worktree_scenario_test.go:288: A: GET / (launch-link exchange) -> 200
+    xforge_worktree_scenario_test.go:291: A: POST /workspaces -> 200
+    xforge_worktree_scenario_test.go:291: A: POST /sessions -> 200
+    xforge_worktree_scenario_test.go:291: A: POST /workspaces -> 200
+    xforge_worktree_scenario_test.go:291: A: POST /sessions -> 200
+    xforge_worktree_scenario_test.go:291: A: POST /workspaces -> 200
+    xforge_worktree_scenario_test.go:291: A: POST /sessions -> 200
+    xforge_worktree_scenario_test.go:306: A: POST /sessions/ses_713623ea8be8acb27a144f6d1c2a5579/worktree -> 200
+    xforge_worktree_scenario_test.go:438: A: GET /sessions/ses_713623ea8be8acb27a144f6d1c2a5579/forge -> 200
+    xforge_worktree_scenario_test.go:313: A: POST /sessions/ses_0bc435bf56a600a06e6afb0ae34cae9b/worktree -> 200
+    xforge_worktree_scenario_test.go:438: A: GET /sessions/ses_0bc435bf56a600a06e6afb0ae34cae9b/forge -> 200
+    xforge_worktree_scenario_test.go:319: A: POST /sessions/ses_713623ea8be8acb27a144f6d1c2a5579/archive -> 204
+    xforge_worktree_scenario_test.go:368: evidence: DH-E-XFORGE-2 killed with 99 of 30000 files checked out
+    xforge_worktree_scenario_test.go:375: A: GET / (launch-link exchange) -> 200
+    xforge_worktree_scenario_test.go:379: evidence: DH-E-XFORGE-2 uncertain: create of worktree E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\killed\\.agents\\worktrees\\killed is uncertain: the host stopped during create; nothing was removed. By hand: [\"git -C \\\"E:\\\\\\\\t\\\\\\\\harness-gate-guarded-704866186\\\\\\\\tmp\\\\\\\\dsh-scenario-3619870546\\\\\\\\killed\\\" worktree remove \\\"E:\\\\\\\\t\\\\\\\\harness-gate-guarded-704866186\\\\\\\\tmp\\\\\\\\dsh-scenario-3619870546\\\\\\\\killed\\\\\\\\.agents\\\\\\\\worktrees\\\\\\\\killed\\\"\" \"git -C \\\"E:\\\\\\\\t\\\\\\\\harness-gate-guarded-704866186\\\\\\\\tmp\\\\\\\\dsh-scenario-3619870546\\\\\\\\killed\\\" branch -d \\\"dsh-killed\\\"\"]
+    xforge_worktree_scenario_test.go:438: A: GET /sessions/ses_9447f66ed90ec3c05b610d20f1ddd7a6/forge -> 200
+    xforge_worktree_scenario_test.go:388: A: DELETE /sessions/ses_0bc435bf56a600a06e6afb0ae34cae9b -> 204
+    xforge_worktree_scenario_test.go:394: evidence: DH-E-XFORGE-2 retained: worktree E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\dirty\\.agents\\worktrees\\dirty of session ses_0bc435bf56a600a06e6afb0ae34cae9b is kept: it has uncommitted files [\"draft-of-the-user.txt\"]. By hand: [\"git -C \\\"E:\\\\\\\\t\\\\\\\\harness-gate-guarded-704866186\\\\\\\\tmp\\\\\\\\dsh-scenario-3619870546\\\\\\\\dirty\\\" worktree remove \\\"E:\\\\\\\\t\\\\\\\\harness-gate-guarded-704866186\\\\\\\\tmp\\\\\\\\dsh-scenario-3619870546\\\\\\\\dirty\\\\\\\\.agents\\\\\\\\worktrees\\\\\\\\dirty\\\"\" \"git -C \\\"E:\\\\\\\\t\\\\\\\\harness-gate-guarded-704866186\\\\\\\\tmp\\\\\\\\dsh-scenario-3619870546\\\\\\\\dirty\\\" branch -d \\\"dsh-dirty\\\"\"]
+    xforge_worktree_scenario_test.go:146: evidence: DH-E-XFORGE-2 the reported ["git" "-C" "E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\dirty" "worktree" "remove" "E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\dirty\\.agents\\worktrees\\dirty"] answered "fatal: 'E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\dirty\\.agents\\worktrees\\dirty' contains modified or untracked files, use --force to delete it" (exit status 128)
+    xforge_worktree_scenario_test.go:146: evidence: DH-E-XFORGE-2 the reported ["git" "-C" "E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\dirty" "branch" "-d" "dsh-dirty"] answered "error: cannot delete branch 'dsh-dirty' used by worktree at 'E:/t/harness-gate-guarded-704866186/tmp/dsh-scenario-3619870546/dirty/.agents/worktrees/dirty'" (exit status 1)
+    xforge_worktree_scenario_test.go:146: evidence: DH-E-XFORGE-2 the reported ["git" "-C" "E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\dirty" "worktree" "remove" "E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\dirty\\.agents\\worktrees\\dirty"] answered "" (<nil>)
+    xforge_worktree_scenario_test.go:146: evidence: DH-E-XFORGE-2 the reported ["git" "-C" "E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\dirty" "branch" "-d" "dsh-dirty"] answered "Deleted branch dsh-dirty (was 2610959)." (<nil>)
+    xforge_worktree_scenario_test.go:146: evidence: DH-E-XFORGE-2 the reported ["git" "-C" "E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\killed" "worktree" "remove" "E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\killed\\.agents\\worktrees\\killed"] answered "fatal: 'E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\killed\\.agents\\worktrees\\killed' contains modified or untracked files, use --force to delete it" (exit status 128)
+    xforge_worktree_scenario_test.go:146: evidence: DH-E-XFORGE-2 the reported ["git" "-C" "E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\killed" "branch" "-d" "dsh-killed"] answered "error: cannot delete branch 'dsh-killed' used by worktree at 'E:/t/harness-gate-guarded-704866186/tmp/dsh-scenario-3619870546/killed/.agents/worktrees/killed'" (exit status 1)
+    xforge_worktree_scenario_test.go:63: evidence: worktrees after: killed: "E:/t/harness-gate-guarded-704866186/tmp/dsh-scenario-3619870546/killed  4f2156e [main]"
+    xforge_worktree_scenario_test.go:63: evidence: branches after: killed: ["main 4f2156ea2f8d38afebe31f91ed401129b170f394" "wide a7f66497667c78175a78c883f689489c5be62226"]
+    xforge_worktree_scenario_test.go:63: evidence: worktrees after: dirty: "E:/t/harness-gate-guarded-704866186/tmp/dsh-scenario-3619870546/dirty  2610959 [main]"
+    xforge_worktree_scenario_test.go:63: evidence: branches after: dirty: ["main 26109595ee4816b7511fda32366ebdd4b4933749"]
+    xforge_worktree_scenario_test.go:63: evidence: worktrees after: clean: "E:/t/harness-gate-guarded-704866186/tmp/dsh-scenario-3619870546/clean  2610959 [main]"
+    xforge_worktree_scenario_test.go:63: evidence: branches after: clean: ["main 26109595ee4816b7511fda32366ebdd4b4933749"]
+    scenario.go:258: scenario report E:\t\harness-gate-guarded-704866186\report.jsonl: {"kind":"scenario","id":"DH-E-XFORGE-2","result":"passed","build":"e24f1ccfc2e5bf56fafc42b5a80f3410b31589fc3775c9d98fb5580d5df505fc","os":"windows","durationMs":34456}
+--- PASS: TestWorktreesOutliveArchiveDeleteAndCrash (34.49s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenarios	263.403s
+scratch after: dir chrome_chrome_BITS_148276_1976752869 0
+scratch after: file chrome_chrome_BITS_148276_1976752869/BITE292.tmp 58540
+scratch after: dir claude 0
+scratch after: dir claude/0325c927acca4586 0
+scratch after: dir claude/0325c927acca4586/1c92f067-6d0d-47f8-9366-b013f6fa4c0a 0
+scratch after: dir claude/0325c927acca4586/1c92f067-6d0d-47f8-9366-b013f6fa4c0a/started 0
+scratch after: dir claude/040080f4af1db0c9 0
+scratch after: dir claude/040080f4af1db0c9/120953ab-e8cd-4c29-8e6d-0029d2ff5043 0
+scratch after: dir claude/040080f4af1db0c9/120953ab-e8cd-4c29-8e6d-0029d2ff5043/started 0
+scratch after: dir claude/0a1dc3874152df9e 0
+scratch after: dir claude/0a1dc3874152df9e/c9bd1fc2-6bff-432d-a90f-a8c48474767b 0
+scratch after: dir claude/0a1dc3874152df9e/c9bd1fc2-6bff-432d-a90f-a8c48474767b/started 0
+scratch after: dir claude/14678acdc20e7926 0
+scratch after: dir claude/14678acdc20e7926/5bdddcf7-95f4-4cf3-809e-311c20c14eb8 0
+scratch after: dir claude/14678acdc20e7926/5bdddcf7-95f4-4cf3-809e-311c20c14eb8/started 0
+scratch after: dir claude/18b4381658e90ea8 0
+scratch after: dir claude/18b4381658e90ea8/fe96e336-cb17-4f97-b38d-755f32968ce9 0
+scratch after: dir claude/18b4381658e90ea8/fe96e336-cb17-4f97-b38d-755f32968ce9/started 0
+scratch after: dir claude/1af1d4685c6a7278 0
+scratch after: dir claude/1af1d4685c6a7278/a739f4dc-b9a0-4aa9-a586-ea039a2aa869 0
+scratch after: dir claude/1af1d4685c6a7278/a739f4dc-b9a0-4aa9-a586-ea039a2aa869/started 0
+scratch after: dir claude/2456ac2eb4fbfd5f 0
+scratch after: dir claude/2456ac2eb4fbfd5f/7afe3160-12f4-4022-8a62-be833fd4e571 0
+scratch after: dir claude/2456ac2eb4fbfd5f/7afe3160-12f4-4022-8a62-be833fd4e571/started 0
+scratch after: dir claude/3143601b6f2bee9b 0
+scratch after: dir claude/3143601b6f2bee9b/4783cb68-fafd-4600-b4dd-25465ac54802 0
+scratch after: dir claude/3143601b6f2bee9b/4783cb68-fafd-4600-b4dd-25465ac54802/started 0
+scratch after: dir claude/40967c9ae15a12c0 0
+scratch after: dir claude/40967c9ae15a12c0/9918ffd7-bd07-4349-8130-780de5fd66d1 0
+scratch after: dir claude/40967c9ae15a12c0/9918ffd7-bd07-4349-8130-780de5fd66d1/started 0
+scratch after: dir claude/47b6d2c790542ed2 0
+scratch after: dir claude/47b6d2c790542ed2/2a9258b8-42b6-4ae5-9c55-6b70176c8ba8 0
+scratch after: dir claude/47b6d2c790542ed2/2a9258b8-42b6-4ae5-9c55-6b70176c8ba8/started 0
+scratch after: dir claude/52b50c105c73f4ad 0
+scratch after: dir claude/52b50c105c73f4ad/20a2bf68-ab61-4cca-93e6-01d316e47b14 0
+scratch after: dir claude/52b50c105c73f4ad/20a2bf68-ab61-4cca-93e6-01d316e47b14/started 0
+scratch after: dir claude/5579c20d5e8738e6 0
+scratch after: dir claude/5579c20d5e8738e6/d1f64dc1-9467-4bc3-a8e3-f88df8bfad75 0
+scratch after: dir claude/5579c20d5e8738e6/d1f64dc1-9467-4bc3-a8e3-f88df8bfad75/started 0
+scratch after: dir claude/55dbf870cfeccc1d 0
+scratch after: dir claude/55dbf870cfeccc1d/381f1e68-6d07-48a1-9be4-8df35269b595 0
+scratch after: dir claude/55dbf870cfeccc1d/381f1e68-6d07-48a1-9be4-8df35269b595/started 0
+scratch after: dir claude/6780858ad5a705dd 0
+scratch after: dir claude/6780858ad5a705dd/34ad04c6-4b08-462d-98ce-cb88fa423537 0
+scratch after: dir claude/6780858ad5a705dd/34ad04c6-4b08-462d-98ce-cb88fa423537/started 0
+scratch after: dir claude/6d0050d071c8b73c 0
+scratch after: dir claude/6d0050d071c8b73c/3c35b1ef-9dd1-4ca4-9602-e7850011690d 0
+scratch after: dir claude/6d0050d071c8b73c/3c35b1ef-9dd1-4ca4-9602-e7850011690d/started 0
+scratch after: dir claude/828c51d8286baef6 0
+scratch after: dir claude/828c51d8286baef6/2b852a71-596d-48ce-8032-766ee77334ae 0
+scratch after: dir claude/828c51d8286baef6/2b852a71-596d-48ce-8032-766ee77334ae/started 0
+scratch after: dir claude/84fe7b09547a1aec 0
+scratch after: dir claude/84fe7b09547a1aec/5fe8cc86-784f-4106-8ca2-0630ddad9441 0
+scratch after: dir claude/84fe7b09547a1aec/5fe8cc86-784f-4106-8ca2-0630ddad9441/started 0
+scratch after: dir claude/8d224fac55b50550 0
+scratch after: dir claude/8d224fac55b50550/2378ebfb-6ab9-4e95-a58e-da3c063bd605 0
+scratch after: dir claude/8d224fac55b50550/2378ebfb-6ab9-4e95-a58e-da3c063bd605/started 0
+scratch after: dir claude/90f361fc7e8eddfc 0
+scratch after: dir claude/90f361fc7e8eddfc/98771fc3-f5be-48eb-a2e6-f3ee463cddb4 0
+scratch after: dir claude/90f361fc7e8eddfc/98771fc3-f5be-48eb-a2e6-f3ee463cddb4/started 0
+scratch after: dir claude/aec7f6544a2380ef 0
+scratch after: dir claude/aec7f6544a2380ef/20c881fe-a649-4c8f-a33f-339ede4b481f 0
+scratch after: dir claude/aec7f6544a2380ef/20c881fe-a649-4c8f-a33f-339ede4b481f/started 0
+scratch after: dir claude/c4122afdfccfdbcd 0
+scratch after: dir claude/c4122afdfccfdbcd/ce7d1b93-cabf-4384-9ec8-7662e8dadfec 0
+scratch after: dir claude/c4122afdfccfdbcd/ce7d1b93-cabf-4384-9ec8-7662e8dadfec/started 0
+scratch after: dir claude/cae8d3e94f24071a 0
+scratch after: dir claude/cae8d3e94f24071a/10d6282e-77e0-4178-b2d7-6fb9cba7586d 0
+scratch after: dir claude/cae8d3e94f24071a/10d6282e-77e0-4178-b2d7-6fb9cba7586d/started 0
+scratch after: dir claude/cdf42e6dff62311c 0
+scratch after: dir claude/cdf42e6dff62311c/dd426859-542c-44cd-9818-93a286c243dc 0
+scratch after: dir claude/cdf42e6dff62311c/dd426859-542c-44cd-9818-93a286c243dc/started 0
+scratch after: dir claude/d653b6e0a7bd350a 0
+scratch after: dir claude/d653b6e0a7bd350a/ad18ab9a-186e-4bb7-bf0f-e3e049dafaa1 0
+scratch after: dir claude/d653b6e0a7bd350a/ad18ab9a-186e-4bb7-bf0f-e3e049dafaa1/started 0
+scratch after: dir claude/eaf63df5cc442723 0
+scratch after: dir claude/eaf63df5cc442723/da470d85-d4ac-4863-97f3-b190edbc6f70 0
+scratch after: dir claude/eaf63df5cc442723/da470d85-d4ac-4863-97f3-b190edbc6f70/started 0
+scratch after: dir claude/eca4c3ecf3e00a1a 0
+scratch after: dir claude/eca4c3ecf3e00a1a/1159289f-d8cd-44f5-a0b2-65cf48a09b2c 0
+scratch after: dir claude/eca4c3ecf3e00a1a/1159289f-d8cd-44f5-a0b2-65cf48a09b2c/started 0
+scratch after: dir claude/ed308dbfed2944d9 0
+scratch after: dir claude/ed308dbfed2944d9/3cd08dcc-84be-4632-8d41-12348c8205f2 0
+scratch after: dir claude/ed308dbfed2944d9/3cd08dcc-84be-4632-8d41-12348c8205f2/started 0
+scratch after: dir claude/ee2914b96ea6c5ca 0
+scratch after: dir claude/ee2914b96ea6c5ca/1418510a-d8a1-4970-bd10-ab62a468f59e 0
+scratch after: dir claude/ee2914b96ea6c5ca/1418510a-d8a1-4970-bd10-ab62a468f59e/started 0
+scratch after: dir claude/ee4ac2a878a34947 0
+scratch after: dir claude/ee4ac2a878a34947/4cf843da-f185-4489-96e7-34654e4c7ac9 0
+scratch after: dir claude/ee4ac2a878a34947/4cf843da-f185-4489-96e7-34654e4c7ac9/started 0
+scratch after: dir dsh-317880418 0
+scratch after: file dsh-317880418/t.sock 0
+scratch after: dir dsh-canary-3638370015 0
+scratch after: dir libreoffice-3929241820 0
+scratch after: dir service-4048799222 0
+scratch after: dir service-4048799222/cache 0
+scratch after: E:/t/harness-gate-guarded-704866186/tmp holds 96 entries
+cleanup evidence: 42 lines the scenarios logged before removing their scratch homes
+cleanup evidence: TestSessionStartsInAWorktreeFromTheBrowser: worktrees before: browser: "E:/t/harness-gate-guarded-704866186/tmp/dsh-scenario-688472367/browser  7937638 [main]"
+cleanup evidence: TestSessionStartsInAWorktreeFromTheBrowser: branches before: browser: ["dsh-taken 793763880a243ccf1a76d120ddbfc755d2f87178" "main 793763880a243ccf1a76d120ddbfc755d2f87178" "taken 793763880a243ccf1a76d120ddbfc755d2f87178"]
+cleanup evidence: TestSessionStartsInAWorktreeFromTheBrowser: versions: git 2.45.1.windows.1, Claude Code 2.1.358
+cleanup evidence: TestSessionStartsInAWorktreeFromTheBrowser: versions: Chromium 159.0.8154.113
+cleanup evidence: TestSessionStartsInAWorktreeFromTheBrowser: DH-E-XFORGE-4 taken: {"reason":{"by":"x.forge.ui","kind":"blocked","reason":"the worktree of this session could not be created; retry it or continue in the project: worktree/already-exists: branch dsh-taken exists"},"turn":1}
+cleanup evidence: TestSessionStartsInAWorktreeFromTheBrowser: DH-E-XFORGE-4 retry: refused with "The worktree could not be created. The agent does not start until you retry or continue in the project. worktree/already-exists: branch dsh-taken exists", first with "The worktree could not be created. The agent does not start until you retry or continue in the project. worktree/already-exists: branch dsh-taken exists"
+cleanup evidence: TestSessionStartsInAWorktreeFromTheBrowser: DH-E-XFORGE-4 removed: {"reason":{"by":"x.forge.ui","kind":"blocked","reason":"the worktree of this session was removed: E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-688472367\\browser\\.agents\\worktrees\\b079fa7a; restore it or leave it"},"turn":3}
+cleanup evidence: TestSessionStartsInAWorktreeFromTheBrowser: worktrees after: browser: "E:/t/harness-gate-guarded-704866186/tmp/dsh-scenario-688472367/browser  7937638 [main]"
+cleanup evidence: TestSessionStartsInAWorktreeFromTheBrowser: branches after: browser: ["dsh-taken 793763880a243ccf1a76d120ddbfc755d2f87178" "main 793763880a243ccf1a76d120ddbfc755d2f87178" "taken 793763880a243ccf1a76d120ddbfc755d2f87178"]
+cleanup evidence: TestParallelSessionsCommitInTheirOwnWorktrees/claude-code: worktrees before: parallel: "E:/t/harness-gate-guarded-704866186/tmp/dsh-scenario-4244036219/claude-code/parallel  d7311b1 [main]"
+cleanup evidence: TestParallelSessionsCommitInTheirOwnWorktrees/claude-code: branches before: parallel: ["main d7311b13ccb1a14b62a7f514fa03960a39c59ecb"]
+cleanup evidence: TestParallelSessionsCommitInTheirOwnWorktrees/claude-code: versions: git 2.45.1.windows.1, claude-code 2.1.358
+cleanup evidence: TestParallelSessionsCommitInTheirOwnWorktrees/claude-code: DH-E-XFORGE-1 shell C:\cmder\vendor\git-for-windows\bin\bash.exe
+cleanup evidence: TestParallelSessionsCommitInTheirOwnWorktrees/claude-code: DH-E-XFORGE-1 the move outside the project answered {"call_id":"toolu_014KYSJHCGr84Ss8vHWojioU","is_error":true,"message":{"blocks":[{"kind":"tool_result","tool_result":{"call_id":"toolu_014KYSJHCGr84Ss8vHWojioU","is_error":true,"parts":[{"text":{"text":"tools/failed: worktree/outside-roots: the session is in worktree E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-4244036219\\claude-code\\parallel\\.agents\\worktrees\\one; leave it first"}}]}}],"id":"msg_30d5c836f0325f13bb72369212b56e38","role":"tool","source":{"data":{"code":"tools/failed","stage":"body"},"kind":"tool-result","producers":["tools.registry"]}}}
+cleanup evidence: TestParallelSessionsCommitInTheirOwnWorktrees/claude-code: run run_d691876b45567d3a child sub_572fe11ee930a9aa provider local settled {Run:run_d691876b45567d3a Child:sub_572fe11ee930a9aa Stop:completed Diagnostic: Output:done Confined: Usage:<nil> Worktree:0x1560f9f8c580} usage <nil>; processes [166076 170816 172328 172392 74292 127824 57668 117176 169488 49856 55656 166372 172924 62276 68224 117776 128120 167656 169748 172828]
+cleanup evidence: TestParallelSessionsCommitInTheirOwnWorktrees/claude-code: isolated run run_d691876b45567d3a provider local settled completed with {Path:E:\t\harness-gate-guarded-704866186\tmp\dsh-scenario-4244036219\claude-code\parallel\.agents\worktrees\sub-572fe11ee930a9aa-run-d691876b45567d3a Branch:dsh-sub-572fe11ee930a9aa-run-d691876b45567d3a Retained: BranchKept:true}
+cleanup evidence: TestParallelSessionsCommitInTheirOwnWorktrees/claude-code: run run_63368b756376d998 child sub_f822c1937ee71e85 provider local settled {Run:run_63368b756376d998 Child:sub_f822c1937ee71e85 Stop:aborted Diagnostic:aborted parent Output: Confined: Usage:<nil> Worktree:0x1560f98ad880} usage <nil>; processes [11132 62376 114572 149564 37252 54160 79900 167388]
+cleanup evidence: TestParallelSessionsCommitInTheirOwnWorktrees/claude-code: isolated run run_63368b756376d998 provider local settled aborted with {Path:E:\t\harness-gate-guarded-704866186\tmp\dsh-scenario-4244036219\claude-code\parallel\.agents\worktrees\sub-f822c1937ee71e85-run-63368b756376d998 Branch:dsh-sub-f822c1937ee71e85-run-63368b756376d998 Retained:dirty BranchKept:true}
+cleanup evidence: TestParallelSessionsCommitInTheirOwnWorktrees/claude-code: worktrees after: parallel: "E:/t/harness-gate-guarded-704866186/tmp/dsh-scenario-4244036219/claude-code/parallel  d7311b1 [main]"
+cleanup evidence: TestParallelSessionsCommitInTheirOwnWorktrees/claude-code: branches after: parallel: ["main d7311b13ccb1a14b62a7f514fa03960a39c59ecb"]
+cleanup evidence: TestWorktreesOutliveArchiveDeleteAndCrash: worktrees before: clean: "E:/t/harness-gate-guarded-704866186/tmp/dsh-scenario-3619870546/clean  2610959 [main]"
+cleanup evidence: TestWorktreesOutliveArchiveDeleteAndCrash: branches before: clean: ["main 26109595ee4816b7511fda32366ebdd4b4933749"]
+cleanup evidence: TestWorktreesOutliveArchiveDeleteAndCrash: worktrees before: dirty: "E:/t/harness-gate-guarded-704866186/tmp/dsh-scenario-3619870546/dirty  2610959 [main]"
+cleanup evidence: TestWorktreesOutliveArchiveDeleteAndCrash: branches before: dirty: ["main 26109595ee4816b7511fda32366ebdd4b4933749"]
+cleanup evidence: TestWorktreesOutliveArchiveDeleteAndCrash: worktrees before: killed: "E:/t/harness-gate-guarded-704866186/tmp/dsh-scenario-3619870546/killed  4f2156e [main]"
+cleanup evidence: TestWorktreesOutliveArchiveDeleteAndCrash: branches before: killed: ["main 4f2156ea2f8d38afebe31f91ed401129b170f394" "wide a7f66497667c78175a78c883f689489c5be62226"]
+cleanup evidence: TestWorktreesOutliveArchiveDeleteAndCrash: versions: git 2.45.1.windows.1
+cleanup evidence: TestWorktreesOutliveArchiveDeleteAndCrash: DH-E-XFORGE-2 killed with 99 of 30000 files checked out
+cleanup evidence: TestWorktreesOutliveArchiveDeleteAndCrash: DH-E-XFORGE-2 uncertain: create of worktree E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\killed\\.agents\\worktrees\\killed is uncertain: the host stopped during create; nothing was removed. By hand: [\"git -C \\\"E:\\\\\\\\t\\\\\\\\harness-gate-guarded-704866186\\\\\\\\tmp\\\\\\\\dsh-scenario-3619870546\\\\\\\\killed\\\" worktree remove \\\"E:\\\\\\\\t\\\\\\\\harness-gate-guarded-704866186\\\\\\\\tmp\\\\\\\\dsh-scenario-3619870546\\\\\\\\killed\\\\\\\\.agents\\\\\\\\worktrees\\\\\\\\killed\\\"\" \"git -C \\\"E:\\\\\\\\t\\\\\\\\harness-gate-guarded-704866186\\\\\\\\tmp\\\\\\\\dsh-scenario-3619870546\\\\\\\\killed\\\" branch -d \\\"dsh-killed\\\"\"]
+cleanup evidence: TestWorktreesOutliveArchiveDeleteAndCrash: DH-E-XFORGE-2 retained: worktree E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\dirty\\.agents\\worktrees\\dirty of session ses_0bc435bf56a600a06e6afb0ae34cae9b is kept: it has uncommitted files [\"draft-of-the-user.txt\"]. By hand: [\"git -C \\\"E:\\\\\\\\t\\\\\\\\harness-gate-guarded-704866186\\\\\\\\tmp\\\\\\\\dsh-scenario-3619870546\\\\\\\\dirty\\\" worktree remove \\\"E:\\\\\\\\t\\\\\\\\harness-gate-guarded-704866186\\\\\\\\tmp\\\\\\\\dsh-scenario-3619870546\\\\\\\\dirty\\\\\\\\.agents\\\\\\\\worktrees\\\\\\\\dirty\\\"\" \"git -C \\\"E:\\\\\\\\t\\\\\\\\harness-gate-guarded-704866186\\\\\\\\tmp\\\\\\\\dsh-scenario-3619870546\\\\\\\\dirty\\\" branch -d \\\"dsh-dirty\\\"\"]
+cleanup evidence: TestWorktreesOutliveArchiveDeleteAndCrash: DH-E-XFORGE-2 the reported ["git" "-C" "E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\dirty" "worktree" "remove" "E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\dirty\\.agents\\worktrees\\dirty"] answered "fatal: 'E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\dirty\\.agents\\worktrees\\dirty' contains modified or untracked files, use --force to delete it" (exit status 128)
+cleanup evidence: TestWorktreesOutliveArchiveDeleteAndCrash: DH-E-XFORGE-2 the reported ["git" "-C" "E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\dirty" "branch" "-d" "dsh-dirty"] answered "error: cannot delete branch 'dsh-dirty' used by worktree at 'E:/t/harness-gate-guarded-704866186/tmp/dsh-scenario-3619870546/dirty/.agents/worktrees/dirty'" (exit status 1)
+cleanup evidence: TestWorktreesOutliveArchiveDeleteAndCrash: DH-E-XFORGE-2 the reported ["git" "-C" "E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\dirty" "worktree" "remove" "E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\dirty\\.agents\\worktrees\\dirty"] answered "" (<nil>)
+cleanup evidence: TestWorktreesOutliveArchiveDeleteAndCrash: DH-E-XFORGE-2 the reported ["git" "-C" "E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\dirty" "branch" "-d" "dsh-dirty"] answered "Deleted branch dsh-dirty (was 2610959)." (<nil>)
+cleanup evidence: TestWorktreesOutliveArchiveDeleteAndCrash: DH-E-XFORGE-2 the reported ["git" "-C" "E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\killed" "worktree" "remove" "E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\killed\\.agents\\worktrees\\killed"] answered "fatal: 'E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\killed\\.agents\\worktrees\\killed' contains modified or untracked files, use --force to delete it" (exit status 128)
+cleanup evidence: TestWorktreesOutliveArchiveDeleteAndCrash: DH-E-XFORGE-2 the reported ["git" "-C" "E:\\t\\harness-gate-guarded-704866186\\tmp\\dsh-scenario-3619870546\\killed" "branch" "-d" "dsh-killed"] answered "error: cannot delete branch 'dsh-killed' used by worktree at 'E:/t/harness-gate-guarded-704866186/tmp/dsh-scenario-3619870546/killed/.agents/worktrees/killed'" (exit status 1)
+cleanup evidence: TestWorktreesOutliveArchiveDeleteAndCrash: worktrees after: killed: "E:/t/harness-gate-guarded-704866186/tmp/dsh-scenario-3619870546/killed  4f2156e [main]"
+cleanup evidence: TestWorktreesOutliveArchiveDeleteAndCrash: branches after: killed: ["main 4f2156ea2f8d38afebe31f91ed401129b170f394" "wide a7f66497667c78175a78c883f689489c5be62226"]
+cleanup evidence: TestWorktreesOutliveArchiveDeleteAndCrash: worktrees after: dirty: "E:/t/harness-gate-guarded-704866186/tmp/dsh-scenario-3619870546/dirty  2610959 [main]"
+cleanup evidence: TestWorktreesOutliveArchiveDeleteAndCrash: branches after: dirty: ["main 26109595ee4816b7511fda32366ebdd4b4933749"]
+cleanup evidence: TestWorktreesOutliveArchiveDeleteAndCrash: worktrees after: clean: "E:/t/harness-gate-guarded-704866186/tmp/dsh-scenario-3619870546/clean  2610959 [main]"
+cleanup evidence: TestWorktreesOutliveArchiveDeleteAndCrash: branches after: clean: ["main 26109595ee4816b7511fda32366ebdd4b4933749"]
+row: | DH-E-XFORGE-1 | 54.7 | Windows | guarded | scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route | e297526 | passed | E:/tmp/s75/DH-S-54-guarded-win-e297526.txt | git 2.45.1.windows.1, claude-code 2.1.358 | signed-in-route |
+row: | DH-E-XFORGE-2 | 54.7 | Windows | guarded | scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route | e297526 | passed | E:/tmp/s75/DH-S-54-guarded-win-e297526.txt | git 2.45.1.windows.1 | none (keyless) |
+row: | DH-E-XFORGE-4 | 54.7 | Windows | guarded | scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route | e297526 | passed | E:/tmp/s75/DH-S-54-guarded-win-e297526.txt | git 2.45.1.windows.1, Claude Code 2.1.358; Chromium 159.0.8154.113 | signed-in-route |
+row: | DH-E-SUBAGENT-7 | 54.7 | Windows | guarded | scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route | e297526 | dropped (environment unavailable: codex) | E:/tmp/s75/DH-S-54-guarded-win-e297526.txt |  | none |
+row: | DH-E-XFORGE-3 | 54.7 | Windows | guarded | scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route | e297526 | dropped (environment unavailable: github-test-repo) | E:/tmp/s75/DH-S-54-guarded-win-e297526.txt |  | none |
+row: | DH-E-XFORGE-1 | 54.7 | macOS | guarded |  |  | not run (macos-return-stage) | E:/tmp/s75/DH-S-54-guarded-win-e297526.txt |  | none |
+row: | DH-E-XFORGE-2 | 54.7 | macOS | guarded |  |  | not run (macos-return-stage) | E:/tmp/s75/DH-S-54-guarded-win-e297526.txt |  | none |
+row: | DH-E-XFORGE-4 | 54.7 | macOS | guarded |  |  | not run (macos-return-stage) | E:/tmp/s75/DH-S-54-guarded-win-e297526.txt |  | none |
+row: | DH-E-SUBAGENT-7 | 54.7 | macOS | guarded |  |  | not run (macos-return-stage) | E:/tmp/s75/DH-S-54-guarded-win-e297526.txt |  | none |
+row: | DH-E-XFORGE-3 | 54.7 | macOS | guarded |  |  | not run (macos-return-stage) | E:/tmp/s75/DH-S-54-guarded-win-e297526.txt |  | none |
+harness-gate: PASS scenarios (4m29.474s)
+harness-gate: PASSED all 6 gates
+secrets: passed: no key, session token or call token in E:\tmp\s75\DH-S-54-guarded-win-e297526.txt
+--- end of output ---
+ended: 2026-12-29T13:50:53Z
+exit: 0
+sha256: eca6c139ff0b920f86650b8d2b4503bff0548490ad2add86268960e2652e4f2a

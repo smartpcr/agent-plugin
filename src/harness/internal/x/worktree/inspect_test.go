@@ -19,6 +19,7 @@ import (
 // TestInspect: a checkout's branch, upstream distance and changed files are read
 // for a read-only session too, and only for a live one in a repository.
 func TestInspect(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, worktree.Config{})
 	r.res.Default = sandbox.ReadOnly
 	h := r.session(t)
@@ -87,6 +88,7 @@ func TestInspectTellsSkippedFilters(t *testing.T) {
 // TestInspectBounds: every file of an untracked directory is counted, up to the
 // bound, and Git's output and time are bounded too.
 func TestInspectBounds(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, worktree.Config{})
 	h := r.session(t)
 	if err := os.MkdirAll(filepath.Join(r.repo, "new", "deep"), 0o755); err != nil {
@@ -127,6 +129,7 @@ func TestInspectBounds(t *testing.T) {
 // TestInspectTellsNoRepositoryFromAFailure: only a directory outside any
 // repository is one, not a repository Git cannot read.
 func TestInspectTellsNoRepositoryFromAFailure(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, worktree.Config{})
 	_, err := r.Inspect(bg, r.open(t, session.Header{Cwd: t.TempDir()}).ID(), worktree.ReadLimits{})
 	wantReason(t, err, worktree.CodeNotRepository)
@@ -141,6 +144,7 @@ func TestInspectTellsNoRepositoryFromAFailure(t *testing.T) {
 // TestBases: the search finds local and remote branches by a part of their name,
 // up to its limit, and never a remote's HEAD.
 func TestBases(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, worktree.Config{})
 	h := r.session(t)
 	for _, b := range []string{"feature/one", "feature/two", "other"} {
@@ -164,6 +168,7 @@ func TestBases(t *testing.T) {
 // TestBasesOfACutOutput: a name the output limit cuts through is not offered as
 // a branch.
 func TestBasesOfACutOutput(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, worktree.Config{})
 	h := r.session(t)
 	head := git(t, r.repo, "rev-parse", "HEAD")

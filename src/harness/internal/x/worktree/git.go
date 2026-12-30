@@ -344,15 +344,32 @@ func (g *git) abandoned(ctx context.Context, op Op) (bool, error) {
 	return false, nil
 }
 
-// dirty reports whether the checkout at path has changes or untracked files. Any
-// output says so, also when there is more of it than a run may write.
-func (g *git) dirty(ctx context.Context, path string) (bool, error) {
+// maxDirtyFiles is how many files of a dirty checkout are named.
+const maxDirtyFiles = 20
+
+// dirty names what the checkout at path has changed or untracked, as Git quotes
+// it, the first maxDirtyFiles of them; none when it is clean. Any output says it
+// is dirty, also when there is more of it than a run may write.
+func (g *git) dirty(ctx context.Context, path string) ([]string, error) {
 	if err := g.noFilters(ctx, path); err != nil {
-		return false, err
+		return nil, err
 	}
 	out, err := g.run(ctx, path, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
-	if out != "" && herr.Has(err, subprocess.ReasonOutputLimit) {
-		return true, nil
+	if err != nil && (out == "" || !herr.Has(err, subprocess.ReasonOutputLimit)) {
+		return nil, err
 	}
-	return out != "", err
+	var files []string
+	for l := range strings.Lines(out) {
+		if len(files) == maxDirtyFiles {
+			break
+		}
+		// run trims its output, so the first line may have lost its leading space.
+		if _, name, ok := strings.Cut(strings.TrimSpace(l), " "); ok {
+			files = append(files, strings.TrimSpace(name))
+		}
+	}
+	if out != "" && len(files) == 0 {
+		files = []string{strings.TrimSpace(out)}
+	}
+	return files, nil
 }
