@@ -255,6 +255,7 @@ func fakeSnapshot(t *testing.T, edit func(files map[string]map[string]string)) s
 // dsh, a checksum line that is not one archive per target -- and an unreadable
 // checksum file fails it (plan 19.1.1).
 func TestVerifySnapshotNamesEachBadArchive(t *testing.T) {
+	t.Parallel()
 	t.Run("tampered archive", func(t *testing.T) {
 		dist := fakeSnapshot(t, nil)
 		name := "dsh_0.0.0-SNAPSHOT-abc" + archiveSuffix("linux", "arm64")
@@ -310,6 +311,7 @@ func TestVerifySnapshotNamesEachBadArchive(t *testing.T) {
 // condition on the test-only telemetry sender, DH-S-39); so does one built with a
 // cloud provider tag (D-M5-3: every release variant stays untagged).
 func TestVerifySnapshotRefusesATestHookBinary(t *testing.T) {
+	t.Parallel()
 	src := t.TempDir()
 	for name, body := range map[string]string{"go.mod": "module stub\n\ngo 1.22\n", "main.go": "package main\n\nfunc main() {}\n"} {
 		if err := os.WriteFile(filepath.Join(src, name), []byte(body), 0o644); err != nil {

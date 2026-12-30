@@ -30,6 +30,7 @@ func m3S21Cmd(t *testing.T, root, sub string) (int, string, string) {
 // the status line reads open, close refuses not-yet-closed, and once the status line
 // alone reads "closed at <sha>" close exits 0.
 func TestM3S21CloseProtocol(t *testing.T) {
+	t.Parallel()
 	root := m3EnteredTree(t, "ready_s21")
 	if code, stdout, stderr := m3S21Cmd(t, root, "ready"); code != 0 || !m3Contains(stdout, []string{": ready;", "it reads open"}) {
 		t.Fatalf("ready over ready_s21: exit %d, want 0\nstdout:\n%sstderr:\n%s", code, stdout, stderr)
@@ -51,6 +52,7 @@ func TestM3S21CloseProtocol(t *testing.T) {
 // closing step (impl.md DH-S-21 "Exit evidence"), and DH-S-20 (or, through it, DH-S-19)
 // not built (impl.md DH-S-21 "Entry").
 func TestM3S21ReadyNamesEachBlocker(t *testing.T) {
+	t.Parallel()
 	const cov = "Coverage: ui/render 91.2%, ui/chat 87.5%, ui/conversation 86.3%, ui/sidebar 88.0%, app/web 85.4%, testkit/web 86.9% (go test -cover; fixture)\n"
 	for _, tc := range []struct {
 		name, stage, old, new string
@@ -158,6 +160,7 @@ func TestM3ReadyBuiltLiveRecordS21(t *testing.T) {
 // repository holds no M3 record; the damaged copies of ready_s21 run through
 // assertM3S21ReadyAgrees in TestM3S21ReadyNamesEachBlocker.
 func TestM3S21OracleOverFixtures(t *testing.T) {
+	t.Parallel()
 	for _, tree := range append([]string{"ready_s21"}, m3Trees...) {
 		t.Run(tree, func(t *testing.T) { assertM3S21ReadyAgrees(t, m3EnteredTree(t, tree)) })
 	}

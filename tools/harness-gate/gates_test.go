@@ -26,7 +26,14 @@ var (
 	gateDir  string
 )
 
+// TestMain runs the tests, or is harness-gate lanerun when the binary's first
+// argument says so: lanediag starts its own executable that way for a diagnosis,
+// and in a test that executable is this binary.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "lanerun" {
+		laneBuildInfo = laneTestBuild(laneTestRevision, "false")
+		os.Exit(run(context.Background(), os.Args[1:], os.Stdout, os.Stderr))
+	}
 	code := m.Run()
 	if gateDir != "" {
 		os.RemoveAll(gateDir)

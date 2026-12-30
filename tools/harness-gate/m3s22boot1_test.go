@@ -24,6 +24,7 @@ const (
 // bridge-printed legs make ready exit 0; either leg alone names the other as owed,
 // and a leg whose service was absent (not run) or that failed keeps the row open.
 func TestM3S22Boot1NeedsBothLegs(t *testing.T) {
+	t.Parallel()
 	notRun := strings.Replace(m3S22Boot1Win, "| 0a1b2c3 | passed |", "| 0a1b2c3 | not run (windows-host absent) |", 1)
 	failed := strings.Replace(m3S22Boot1Linux, "| passed |", "| failed |", 1)
 	for _, tc := range []struct {
