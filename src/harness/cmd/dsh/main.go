@@ -6,10 +6,12 @@ package main
 import (
 	"context"
 	"io"
+	"log"
 	"os"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/clientroute/listing"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/helper"
 
@@ -54,5 +56,6 @@ func main() {
 		exit(code)
 		return
 	}
+	log.SetOutput(egress.StdLog(os.Stderr))
 	exit(cli.Main(context.Background(), cli.ProcessEnv(version)))
 }

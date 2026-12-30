@@ -431,6 +431,8 @@ type Routes struct {
 
 	mu    sync.Mutex // serialises swaps
 	table atomic.Pointer[table]
+	// features is the Permissions-Policy with the allowances AllowFeature holds.
+	features features
 }
 
 // New returns an empty table.
@@ -615,7 +617,7 @@ func (r *Routes) Policy() string { return r.table.Load().policy }
 // path naming something else.
 func (r *Routes) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	t := r.table.Load()
-	setSecurityHeaders(w.Header(), t.policy, referrerPage)
+	setSecurityHeaders(w.Header(), t.policy, referrerPage, r.features.policy())
 	req = req.WithContext(context.WithValue(req.Context(), generationKey{}, t))
 	if !cleanPath(req.URL.Path) {
 		unmatched(w, req, http.StatusNotFound)
@@ -718,7 +720,7 @@ func (r *Routes) Uncompressed(req *http.Request) bool {
 // Headers writes the security headers of the current table on an answer the
 // listener writes itself: the launch exchange.
 func (r *Routes) Headers(h http.Header) {
-	setSecurityHeaders(h, r.table.Load().policy, referrerExchange)
+	setSecurityHeaders(h, r.table.Load().policy, referrerExchange, r.features.policy())
 }
 
 // SignedOut is the message that tells a browser the listener does not admit why its
@@ -741,7 +743,7 @@ func (r *Routes) SetSignedOut(f SignedOut) {
 // is web/forgery, a denied class access/denied, a fault web/internal, and a 503
 // (the host still starting) carries Retry-After.
 func (r *Routes) Refuse(w http.ResponseWriter, req *http.Request, status int, reason herr.Reason) {
-	setSecurityHeaders(w.Header(), r.table.Load().policy, referrerPage)
+	setSecurityHeaders(w.Header(), r.table.Load().policy, referrerPage, r.features.policy())
 	p := &Problem{Status: status, Key: refuseKey(reason), Args: []any{string(reason)}, Reason: string(reason),
 		RequestID: newRequestID()}
 	if f := r.signedOut.Load(); f != nil && reason == listen.ReasonUnauthorized {

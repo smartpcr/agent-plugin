@@ -1,0 +1,967 @@
+harness-gate evidence record
+commit: 2db348dfba648d923f0f1953d5ffd4e63a76dfac
+tree: clean (git status --porcelain --untracked-files=all is empty)
+command: harness-gate --root ../.. --keep-going --evidence E:\work\lanes\s65-2db348d-w1\docs\stories\harness-DSH-M1\evidence\runs\win-2db348d-20261229T0818Z.txt
+goos/goarch: windows/amd64
+go version: go version go1.27.5 windows/amd64
+go floor: go1.27.5 (src/harness/go.mod); children run with GOTOOLCHAIN=go1.27.5
+goroot: C:\Program Files\Go
+cc: gcc
+cc --version: gcc (Rev5, Built by MSYS2 project) 16.1.0
+host os: Microsoft Windows [Version 10.0.28000.3782]
+children: CI=1
+started: 2026-12-29T08:18:51Z
+--- output ---
+harness-gate: toolchain go1.27.5 (the go floor of src/harness/go.mod; children run with GOTOOLCHAIN=go1.27.5, GOROOT=C:\Program Files\Go)
+harness-gate: gate 1/14 gofmt -- every Go file is gofmt-formatted
+gofmt: 3447 files checked
+harness-gate: PASS gofmt (26.344s)
+harness-gate: gate 2/14 vet -- go vet and the project's own analyzers (nosleep, onespawn, cleanup, fuzzcheck, rootcall, typeassert, scenarioimport, lintignore), also on the e2e layer; prints the //lint:ignore exception total
+ok   src/go: go vet -tags= ./...
+ok   src/go: go vet -tags=replay,scenario,bench ./...
+ok   src/go: go vet -tags=e2e ./...
+ok   src/sdk: go vet -tags= ./...
+ok   src/sdk: go vet -tags=replay,scenario,bench ./...
+ok   src/sdk: go vet -tags=e2e ./...
+ok   src/harness: go vet -tags= ./...
+ok   src/harness: go vet -tags=replay,scenario,bench ./...
+ok   src/harness: go vet -tags=e2e ./...
+ok   src/go: go vet -tags= -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build265710418\b001\exe\harness-gate.exe ./...: 2 findings, checked against the vet baseline below
+ok   src/go: go vet -tags=replay,scenario,bench -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build265710418\b001\exe\harness-gate.exe ./...: 2 findings, checked against the vet baseline below
+ok   src/go: go vet -tags=e2e -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build265710418\b001\exe\harness-gate.exe ./...: 2 findings, checked against the vet baseline below
+ok   src/sdk: go vet -tags= -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build265710418\b001\exe\harness-gate.exe ./...
+ok   src/sdk: go vet -tags=replay,scenario,bench -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build265710418\b001\exe\harness-gate.exe ./...
+ok   src/sdk: go vet -tags=e2e -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build265710418\b001\exe\harness-gate.exe ./...
+ok   src/harness: go vet -tags= -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build265710418\b001\exe\harness-gate.exe ./...: 132 findings, checked against the vet baseline below
+ok   src/harness: go vet -tags=replay,scenario,bench -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build265710418\b001\exe\harness-gate.exe ./...: 155 findings, checked against the vet baseline below
+ok   src/harness: go vet -tags=e2e -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build265710418\b001\exe\harness-gate.exe ./...: 155 findings, checked against the vet baseline below
+vet baseline: 0 new, 180 known (tools/harness-gate/vet-baseline.txt), 14 fixed and removable
+vet baseline: remove the fixed entries with: harness-gate vet-baseline
+exceptions: 255 (SA1012 1, SA1019 3, SA2001 1, ST1005 3, U1000 2, cleanup 2, errdiscard 3, nosleep 1, onespawn 1, scenarioimport 174, typeassert 64)
+harness-gate: PASS vet (14m45.646s)
+harness-gate: gate 3/14 staticcheck -- the pinned staticcheck per module, with -tags= and -tags=replay,scenario,bench
+ok   src/go: staticcheck -tags= ./...
+ok   src/go: staticcheck -tags=replay,scenario,bench ./...
+ok   src/sdk: staticcheck -tags= ./...
+ok   src/sdk: staticcheck -tags=replay,scenario,bench ./...
+ok   src/harness: staticcheck -tags= ./...
+ok   src/harness: staticcheck -tags=replay,scenario,bench ./...
+harness-gate: PASS staticcheck (2m31.251s)
+harness-gate: gate 4/14 modules -- go mod tidy -diff and go mod verify per module, the module rules (RM-1..RM-4), a reason on every pin (RM-10) and the architecture rules of each build tag over the dsh graph (M5-TC-57) and, through archcheck -surface -routes, over the surface the reader extracts from the source (surface.Read) merged with the routes TestRouteSurface reads from the live web compositions (C242 rules 5, 6, 9 and 10)
+ok   src/go: go mod tidy -diff
+ok   src/go: go mod verify
+ok   src/sdk: go mod tidy -diff
+ok   src/sdk: go mod verify
+ok   src/harness: go mod tidy -diff
+ok   src/harness: go mod verify
+ok   src/go/test/e2e: go mod tidy -diff
+ok   src/go/test/e2e: go mod verify
+ok   tools/goreleaser: go mod tidy -diff
+ok   tools/goreleaser: go mod verify
+ok   tools/harness-gate: go mod tidy -diff
+ok   tools/harness-gate: go mod verify
+ok   tools/harness-trace: go mod tidy -diff
+ok   tools/harness-trace: go mod verify
+ok   tools/hugo: go mod tidy -diff
+ok   tools/hugo: go mod verify
+ok   src/harness: surface.Read (the default build)
+ok   src/harness: go test -tags= -count=1 -timeout=5m0s -run ^TestRouteSurface$ ./internal/testkit/archcheck -args -routes-out=C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-arch-617737828\routes-0.json
+ok   src/harness: go build -tags= -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-arch-617737828\archcheck-0.exe ./internal/testkit/archcheck
+ok   src/harness: architecture rules over the default build (archcheck -tag= -graph -surface -routes)
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred: not linked into cmd/dsh (-tags=), not checked
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakeoauth: not linked into cmd/dsh (-tags=), not checked
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery: not linked into cmd/dsh (-tags=), not checked
+ok   src/harness: surface.Read (-tags=dsh_bedrock)
+ok   src/harness: go test -tags=dsh_bedrock -count=1 -timeout=5m0s -run ^TestRouteSurface$ ./internal/testkit/archcheck -args -routes-out=C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-arch-617737828\routes-1.json
+ok   src/harness: go build -tags=dsh_bedrock -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-arch-617737828\archcheck-1.exe ./internal/testkit/archcheck
+ok   src/harness: architecture rules over -tags=dsh_bedrock (archcheck -tag=dsh_bedrock -graph -surface -routes)
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred: not linked into cmd/dsh (-tags=dsh_bedrock), not checked
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakeoauth: not linked into cmd/dsh (-tags=dsh_bedrock), not checked
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery: not linked into cmd/dsh (-tags=dsh_bedrock), not checked
+ok   src/harness: surface.Read (-tags=dsh_vertex)
+ok   src/harness: go test -tags=dsh_vertex -count=1 -timeout=5m0s -run ^TestRouteSurface$ ./internal/testkit/archcheck -args -routes-out=C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-arch-617737828\routes-2.json
+ok   src/harness: go build -tags=dsh_vertex -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-arch-617737828\archcheck-2.exe ./internal/testkit/archcheck
+ok   src/harness: architecture rules over -tags=dsh_vertex (archcheck -tag=dsh_vertex -graph -surface -routes)
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred: not linked into cmd/dsh (-tags=dsh_vertex), not checked
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakeoauth: not linked into cmd/dsh (-tags=dsh_vertex), not checked
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery: not linked into cmd/dsh (-tags=dsh_vertex), not checked
+ok   src/harness: surface.Read (-tags=dsh_azure)
+ok   src/harness: go test -tags=dsh_azure -count=1 -timeout=5m0s -run ^TestRouteSurface$ ./internal/testkit/archcheck -args -routes-out=C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-arch-617737828\routes-3.json
+ok   src/harness: go build -tags=dsh_azure -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-arch-617737828\archcheck-3.exe ./internal/testkit/archcheck
+ok   src/harness: architecture rules over -tags=dsh_azure (archcheck -tag=dsh_azure -graph -surface -routes)
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred: not linked into cmd/dsh (-tags=dsh_azure), not checked
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakeoauth: not linked into cmd/dsh (-tags=dsh_azure), not checked
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery: not linked into cmd/dsh (-tags=dsh_azure), not checked
+ok   src/harness: surface.Read (-tags=dsh_testupdatekey)
+ok   src/harness: go test -tags=dsh_testupdatekey -count=1 -timeout=5m0s -run ^TestRouteSurface$ ./internal/testkit/archcheck -args -routes-out=C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-arch-617737828\routes-4.json
+ok   src/harness: go build -tags=dsh_testupdatekey -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-arch-617737828\archcheck-4.exe ./internal/testkit/archcheck
+ok   src/harness: architecture rules over -tags=dsh_testupdatekey (archcheck -tag=dsh_testupdatekey -graph -surface -routes)
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred: not linked into cmd/dsh (-tags=dsh_testupdatekey), not checked
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakeoauth: not linked into cmd/dsh (-tags=dsh_testupdatekey), not checked
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery: not linked into cmd/dsh (-tags=dsh_testupdatekey), not checked
+modules: 3 product, 1 test and 4 tools modules checked
+harness-gate: PASS modules (5h24m6.052s)
+harness-gate: gate 5/14 test -- go test -race -shuffle=on -count=1 per module, CGO_ENABLED=1
+ok   src/go: go test -tags= -race -shuffle=on -count=1 -timeout 30m ./...
+ok  	github.com/smartpcr/agent-plugin/src/go/cmd/cordis-sample	4.323s
+ok  	github.com/smartpcr/agent-plugin/src/go/cordis	1.347s
+ok  	github.com/smartpcr/agent-plugin/src/go/loader	6.367s
+ok  	github.com/smartpcr/agent-plugin/src/go/timer	1.142s
+ok   src/sdk: go test -tags= -race -shuffle=on -count=1 -timeout 30m ./...
+ok  	github.com/smartpcr/agent-plugin/src/sdk/jsonrpc	1.957s
+ok  	github.com/smartpcr/agent-plugin/src/sdk/jsonrpc/jsonrpctest	1.268s
+ok  	github.com/smartpcr/agent-plugin/src/sdk/protocol	1.312s
+ok  	github.com/smartpcr/agent-plugin/src/sdk/protocol/internal/genschema	1.346s
+ok  	github.com/smartpcr/agent-plugin/src/sdk/python	54.131s
+ok  	github.com/smartpcr/agent-plugin/src/sdk/sdk	26.306s
+FAIL src/harness: go test -tags= -race -shuffle=on -count=1 -timeout 30m ./...
+ok  	github.com/smartpcr/agent-plugin/src/harness/cmd/dsh	2.068s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/agent	5.489s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/agent/driver	79.083s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/archtest	45.598s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot	162.171s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset	4.129s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset/persona	2.963s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin	285.722s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog	6.047s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/config	5.012s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/expr	2.298s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch	2.782s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/logging	1.835s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins	13.748s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins/tool	15.004s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile	35.251s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile/bundles	1.374s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/watchdog	1.804s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/yamlx	1.708s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli	509.866s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/cmdline	2.144s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless	4.389s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/hostclient	3.886s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/lifecycle	3.645s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/output	9.640s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/toolcmd	3.633s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/cliaccount	10.358s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/hosted	1.919s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/skillset	3.168s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp	2.036s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/stdio	114.885s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/tool	14.365s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp	155.120s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn	2.341s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet	158.520s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/oauth	21.446s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/resources	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web	1.685s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseekapi	15.910s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseeksearch	8.994s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/guard	1.371s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/httpfetch	1.805s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/tools	2.598s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/clock	1.783s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact	1.788s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/basic	5.242s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/command	2.536s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/imageoffload	1.967s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/prune	2.572s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/recall	3.341s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/fileref	1.749s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/instructions	3.090s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/request	2.020s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/sessionref	11.169s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill	1.721s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/fsprovider	4.506s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/harnessdocs	1.416s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/office	1.326s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/tool	1.633s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/tmux	6.528s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/authority	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal	3.234s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/command	2.023s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/rounds	12.437s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/tools	2.846s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs	1.431s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/local	1.464s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/tools	2.022s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/plan	4.884s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule	22.356s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule/tools	5.179s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/steer	1.839s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent	804.094s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/acp	22.207s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/claudecode	1.578s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/codex	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/external	26.189s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/local	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/sdkchild	24.109s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/tools	2.054s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team	1.892s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team/tools	1.642s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow	1.379s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/engine	9.973s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/tools	112.190s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/access	2.665s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/assets	1.913s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/auth	4.592s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation	8.817s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/diag	2.835s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/diag/crashtest	62.992s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse	1.434s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse/local	4.835s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect	1.912s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect/inspecttest	1.883s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect/tool	4.171s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory	2.480s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/launch	4.556s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/listen	4.338s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/openpath	3.121s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/creator	3.050s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/files	2.173s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/jobs	2.067s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/openin	1.958s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions	20.600s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings	4.011s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/terminals	2.457s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/workspaces	6.503s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing	44.390s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/stream	23.574s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/otlplog	2.293s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/report	7.634s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm	1.712s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm/usertermtest	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/web	3.314s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/wsconn	8.126s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/wsfiles	2.410s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human	3.495s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/account	2.908s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/approval	4.008s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/command	1.313s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/feedback	10.065s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/identity	3.226s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/permission	1.554s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/question	2.061s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/question/tool	1.552s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret	8.831s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file	16.725s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/keychain	2.249s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/redact	1.298s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm	3.195s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/meter	2.500s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/claudecode	71.385s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/clientroute	19.327s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/clientroute/listing	2.337s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/copilot	75.253s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/deepseek	2.046s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/gemini	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/keyed	1.733s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/openaichat	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/openairesp	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay	2.431s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/retry	1.892s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/titlemodel	2.381s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport	1.590s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab	1.589s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/anthropic	1.375s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/gemini	1.951s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/jsontext	1.588s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openaichat	1.232s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openairesp	1.301s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/browser	2.471s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/browser/conformance	1.769s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/media/browser/fake	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/browser/tools	1.913s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/computer	3.368s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/media/computer/fake	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/computer/tools	1.744s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office	2.384s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/core	4.478s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/raster	2.620s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/soffice	86.209s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/tools	100.840s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/program	1.991s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/catalogs	2.114s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/lifecycle	1.729s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/pywheel	126.554s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/pywheel/cmd/pywheel	1.334s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/schema	1.526s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session	30.900s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/checkpoint	3.555s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/event	1.766s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/logupload	13.654s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/query	74.863s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/query/tools	8.220s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/scope	1.120s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/search	1.886s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store	1.631s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/allevents	11.613s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore	1.498s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite	167.007s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/storetest	27.719s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/surface	4.646s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/title	2.370s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/title/allprompts	2.041s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/transcript	239.165s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/upload	18.667s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/upstreamimport	12.675s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/views	59.766s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir	2.938s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir/workdirtest	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments	28.670s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments/quarantine	5.679s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob	23.918s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/home	2.883s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv	6.753s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/retention	5.854s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings	3.823s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/local	2.852s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/policy	4.657s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/tool	4.865s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace	11.534s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit	1.854s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/answerer	1.872s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/archcheck	57.651s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/archcheck/fixtureroutes	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/authsign	20.416s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/bench	54.929s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser	34.408s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/claudestandin	13.050s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/claudestandin/standin	4.004s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/clock	1.655s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred	1.553s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/codexstandin	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/compose	2.785s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/corpus	159.549s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/corpus/cmd/gentree	1.485s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/corpus/corpussqlite	8.735s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin	123.612s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/egresstest	2.556s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakeoauth	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakesoffice	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakesoffice/cmd/soffice	6.958s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh/cmd/ssh	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/faultserver	2.852s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fixture	2.577s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/forgetest	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden	5.208s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher	118.250s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/layercheck	1.414s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/logonlyrole	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/logrequest	24.367s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/logrequest/cmd/log-request	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model	1.781s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/oarstub	1.253s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/otlpsink	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/permit	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/probe	1.598s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait	1.614s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/redact	1.564s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario	102.506s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenariodriver	2.434s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenarios	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/speechstub	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/speechstub/cmd/recogniser	37.881s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubacp	7.734s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubforge	20.585s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubforge/cmd/stub-forge	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubhook	12.695s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubhook/cmd/stub-hook	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stublsp	2.066s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stublsp/cmd/stub-lsp	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp	3.253s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp/cmd/stub-mcp	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin	10.042s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin/cmd/stub-plugin	1.995s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome	4.310s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/updatefeed	1.477s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/uploadsink	1.373s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/vendorlog	1.438s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/vendorsearch	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/web	35.246s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/webhooksender	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/widen	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools	1.815s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/conform	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/core	5.301s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/discover	1.704s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/endpoint	2.641s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/guard/repeat	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/internal/body	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/items	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/items/todo	3.070s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt	1.384s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/scriptwire	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui	1.360s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets	1.952s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/brand	2.172s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/chat	2.006s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/chat/fileactions	1.204s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/complete	1.381s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer	5.159s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/connectionspage	7.710s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/dirpick	3.290s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/dock	1.404s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/docks	3.506s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/ui/entries	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/feedbackui	8.188s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/frame	1.646s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery	1.975s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/interaction	19.769s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp	2.018s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys	1.903s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit	1.634s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit/dock	2.204s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/mask	1.221s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu	1.823s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/modelpicker	1.795s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg	1.870s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav	15.430s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav/reading	2.460s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/openin	2.085s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs	2.840s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/preview	3.176s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/product	8.676s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/remoteimage	1.767s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/render	2.697s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel	2.603s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/settings	11.915s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/settingspage	2.663s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/setup	2.317s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell	2.067s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/side	4.217s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/term	2.856s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme	2.647s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/toolcard	3.362s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript	13.528s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript/live	2.890s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/usage	4.359s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/usertext	3.162s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/vendor	2.067s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/board	1.409s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/files	2.887s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/jobs	1.339s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/preset	1.929s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/run	3.426s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/schedules	6.749s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory	21.587s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/tree	1.410s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/update	16.070s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/caltime	1.732s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/egress	5.232s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx	17.587s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/glob	1.887s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/herr	1.358s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/homedir	1.272s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/ident	6.624s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/jsonscan	1.499s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/mediatype	1.193s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/recur	2.126s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/retain	1.178s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/search	100.761s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/textdiff	1.270s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/textdiff/patch	1.278s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/textsearch	1.207s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/version	1.492s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/watch	169.597s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/watch/watchfiber	7.701s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/watch/watchtest	1.439s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpserver	17.199s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpwire	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin	1.563s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/entry	27.417s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host	118.324s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/kit	3.849s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/manifest	10.077s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/proto	1.677s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/protoschema	1.956s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/protoschema/cmd/genref	1.726s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/sdkserver	4.833s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/stdio	8.447s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/tsgen	3.793s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/tsgen/cmd/tsgen	2.148s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/deliver/present	3.861s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs	1.891s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/changes	34.775s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/fstest	2.162s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local	52.637s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/observe	12.355s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops	2.720s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/tools	54.235s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/proc	4.815s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox	1.743s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/internal/mint	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/launch	14.501s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local	48.141s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/policy	2.159s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/remote	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest	1.594s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/winacl	12.846s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec	6.316s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/bash	8.569s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/env	1.523s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/pwsh	9.279s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools	182.578s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh	52.840s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/helper	17.194s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/install	54.211s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remoteexec	16.795s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs	43.252s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess	132.358s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/sametree	3.563s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest	6.682s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal	3.179s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal/screen	2.121s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal/shellpty	2.810s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/autoreview	2.454s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/browsercdp	137.979s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/browsercdp/launch	1.432s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/browsermcp	55.493s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/computermcp	41.458s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/featureguide	1.828s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/forge	4.977s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/bind	10.287s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/cli	32.354s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/github	66.868s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/gitlab	74.624s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/ui	81.705s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks	131.147s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks/dialect	1.370s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/oar	52.681s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/ralph	2.955s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare	47.654s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/speech	1.136s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/command	56.352s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/core	3.775s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/remote	2.406s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/wave	1.237s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/termtools	26.806s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/translate	1.434s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/model	3.967s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/view	1.789s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/web	1.848s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/voiceinput	1.516s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/webhook	29.106s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/webhook/github	1.953s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree	486.918s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree/tools	1.393s
+-test.shuffle 1798554122391795100
+--- FAIL: TestBudgetEmbeddedUIBytes (1.88s)
+    startup_test.go:86: ok embedded-ui-bytes 1019315 bytes (cap 1179648)
+    startup_test.go:83: first-party-script-bytes: 133707 bytes, over the 131072-byte cap
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/src/harness/test/bench/web	34.339s
+ok  	github.com/smartpcr/agent-plugin/src/harness/tools/catalog	17.564s
+FAIL
+harness-gate: FAIL test (29m23.313s)
+src/harness: go test -tags= -race -shuffle=on -count=1 -timeout 30m ./...: exit status 1; failing tests: TestBudgetEmbeddedUIBytes
+harness-gate: gate 6/14 coverage -- coverage merged across processes, 85% of statements per package
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/cmd/dsh held to 73% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/boot held to 78% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin held to 55% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/cli held to 79% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless held to 78% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn held to 81% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/resources held to 71% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/tools held to 83% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/context/compact held to 81% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/basic held to 82% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/command held to 81% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/context/fileref held to 78% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/command held to 79% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/rounds held to 80% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/tools held to 62% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/tools held to 81% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule held to 81% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule/tools held to 61% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/delegate/steer held to 84% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/local held to 75% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team held to 82% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team/tools held to 79% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation held to 80% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/host/diag/crashtest held to 81% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse/local held to 76% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/host/launch@windows held to 83% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/files held to 82% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/jobs held to 82% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions held to 77% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings held to 77% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/terminals held to 77% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/workspaces held to 73% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/human/authz held to 83% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/human/question/tool held to 42% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/release/pywheel held to 78% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/storage/retention held to 82% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/testkit held to 70% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser held to 60% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/testkit/claudestandin held to 84% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/testkit/corpus/cmd/gentree held to 84% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh/cmd/ssh held to 30% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/testkit/layercheck held to 77% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/testkit/logonlyrole held to 60% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin/cmd/stub-plugin@linux held to 36% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/testkit/web held to 65% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/testkit/widen held to 66% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/tools/endpoint held to 79% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/tools/guard/repeat held to 79% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/tools/items/todo held to 83% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/tools/scriptwire held to 66% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer held to 71% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/ui/dirpick held to 78% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/ui/docks held to 67% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/ui/product held to 76% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/ui/settings held to 81% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/ui/setup held to 65% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/ui/term held to 76% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/ui/vendor held to 84% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/board held to 80% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/files held to 77% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/preset held to 54% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/schedules held to 81% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/tree held to 75% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpserver held to 81% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpwire held to 78% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/entry held to 83% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host held to 83% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/kit@linux held to 76% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/wire/protoschema/cmd/genref held to 68% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/world/deliver/present held to 82% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/changes held to 78% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/observe held to 81% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/remote held to 64% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/winacl held to 78% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools held to 80% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh held to 79% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/helper held to 28% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/install held to 84% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remoteexec held to 72% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs held to 83% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal/shellpty held to 78% until it reaches 85% (CoverageDebt)
+coverage: DEBT github.com/smartpcr/agent-plugin/src/harness/tools/catalog held to 72% until it reaches 85% (CoverageDebt)
+ok   src/go: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-2849424402\bin\pkg0.test.exe github.com/smartpcr/agent-plugin/src/go/cmd/cordis-sample
+ok   src/go/cmd/cordis-sample: github.com/smartpcr/agent-plugin/src/go/cmd/cordis-sample.test
+ok   src/go: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-2849424402\bin\pkg1.test.exe github.com/smartpcr/agent-plugin/src/go/cordis
+ok   src/go/cordis: github.com/smartpcr/agent-plugin/src/go/cordis.test
+ok   src/go: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-2849424402\bin\pkg3.test.exe github.com/smartpcr/agent-plugin/src/go/loader
+ok   src/go/loader: github.com/smartpcr/agent-plugin/src/go/loader.test
+ok   src/go: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-2849424402\bin\pkg4.test.exe github.com/smartpcr/agent-plugin/src/go/timer
+ok   src/go/timer: github.com/smartpcr/agent-plugin/src/go/timer.test
+ok   src/go: go tool covdata textfmt -i=C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-2849424402\covdata -o=C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-2849424402\covdata.out
+ok   src/go: go test -tags= -cover -covermode=set -coverprofile=C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-2849424402\untested.out github.com/smartpcr/agent-plugin/src/go/internal/testkit
+coverage: github.com/smartpcr/agent-plugin/src/go/cmd/cordis-sample 85%
+coverage: github.com/smartpcr/agent-plugin/src/go/cordis 92.6%
+coverage: github.com/smartpcr/agent-plugin/src/go/internal/testkit 87.2%
+coverage: github.com/smartpcr/agent-plugin/src/go/loader 90.3%
+coverage: github.com/smartpcr/agent-plugin/src/go/timer 89.9%
+ok   src/sdk: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-3178443403\bin\pkg0.test.exe github.com/smartpcr/agent-plugin/src/sdk/jsonrpc
+ok   src/sdk/jsonrpc: github.com/smartpcr/agent-plugin/src/sdk/jsonrpc.test
+ok   src/sdk: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-3178443403\bin\pkg1.test.exe github.com/smartpcr/agent-plugin/src/sdk/jsonrpc/jsonrpctest
+ok   src/sdk/jsonrpc/jsonrpctest: github.com/smartpcr/agent-plugin/src/sdk/jsonrpc/jsonrpctest.test
+ok   src/sdk: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-3178443403\bin\pkg2.test.exe github.com/smartpcr/agent-plugin/src/sdk/protocol
+ok   src/sdk/protocol: github.com/smartpcr/agent-plugin/src/sdk/protocol.test
+ok   src/sdk: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-3178443403\bin\pkg3.test.exe github.com/smartpcr/agent-plugin/src/sdk/protocol/internal/genschema
+ok   src/sdk/protocol/internal/genschema: github.com/smartpcr/agent-plugin/src/sdk/protocol/internal/genschema.test
+ok   src/sdk: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-3178443403\bin\pkg4.test.exe github.com/smartpcr/agent-plugin/src/sdk/python
+ok   src/sdk/python: github.com/smartpcr/agent-plugin/src/sdk/python.test
+ok   src/sdk: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-3178443403\bin\pkg5.test.exe github.com/smartpcr/agent-plugin/src/sdk/sdk
+ok   src/sdk/sdk: github.com/smartpcr/agent-plugin/src/sdk/sdk.test
+ok   src/sdk: go tool covdata textfmt -i=C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-3178443403\covdata -o=C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-3178443403\covdata.out
+coverage: github.com/smartpcr/agent-plugin/src/sdk/jsonrpc 98.3%
+coverage: github.com/smartpcr/agent-plugin/src/sdk/jsonrpc/jsonrpctest 96.3%
+coverage: github.com/smartpcr/agent-plugin/src/sdk/protocol 97.8%
+coverage: github.com/smartpcr/agent-plugin/src/sdk/protocol/internal/genschema 90.9%
+coverage: github.com/smartpcr/agent-plugin/src/sdk/sdk 91.1%
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg0.test.exe github.com/smartpcr/agent-plugin/src/harness/cmd/dsh
+ok   src/harness/cmd/dsh: github.com/smartpcr/agent-plugin/src/harness/cmd/dsh.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg2.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/agent
+ok   src/harness/internal/agent: github.com/smartpcr/agent-plugin/src/harness/internal/agent.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg3.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/agent/driver
+ok   src/harness/internal/agent/driver: github.com/smartpcr/agent-plugin/src/harness/internal/agent/driver.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg4.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/archtest
+ok   src/harness/internal/archtest: github.com/smartpcr/agent-plugin/src/harness/internal/archtest.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg5.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/boot
+ok   src/harness/internal/boot: github.com/smartpcr/agent-plugin/src/harness/internal/boot.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg6.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset
+ok   src/harness/internal/boot/agentpreset: github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg7.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset/persona
+ok   src/harness/internal/boot/agentpreset/persona: github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset/persona.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg8.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin
+ok   src/harness/internal/boot/builtin: github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg9.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog
+ok   src/harness/internal/boot/catalog: github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg10.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/boot/config
+ok   src/harness/internal/boot/config: github.com/smartpcr/agent-plugin/src/harness/internal/boot/config.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg11.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/boot/expr
+ok   src/harness/internal/boot/expr: github.com/smartpcr/agent-plugin/src/harness/internal/boot/expr.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg12.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch
+ok   src/harness/internal/boot/launch: github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg13.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/boot/logging
+ok   src/harness/internal/boot/logging: github.com/smartpcr/agent-plugin/src/harness/internal/boot/logging.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg14.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins
+ok   src/harness/internal/boot/plugins: github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg15.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins/tool
+ok   src/harness/internal/boot/plugins/tool: github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins/tool.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg16.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile
+ok   src/harness/internal/boot/profile: github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg17.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile/bundles
+ok   src/harness/internal/boot/profile/bundles: github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile/bundles.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg18.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/boot/watchdog
+ok   src/harness/internal/boot/watchdog: github.com/smartpcr/agent-plugin/src/harness/internal/boot/watchdog.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg19.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/boot/yamlx
+ok   src/harness/internal/boot/yamlx: github.com/smartpcr/agent-plugin/src/harness/internal/boot/yamlx.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg20.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/cli
+ok   src/harness/internal/cli: github.com/smartpcr/agent-plugin/src/harness/internal/cli.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg21.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/cli/cmdline
+ok   src/harness/internal/cli/cmdline: github.com/smartpcr/agent-plugin/src/harness/internal/cli/cmdline.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg22.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless
+ok   src/harness/internal/cli/headless: github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg23.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/cli/hostclient
+ok   src/harness/internal/cli/hostclient: github.com/smartpcr/agent-plugin/src/harness/internal/cli/hostclient.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg24.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/cli/lifecycle
+ok   src/harness/internal/cli/lifecycle: github.com/smartpcr/agent-plugin/src/harness/internal/cli/lifecycle.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg25.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/cli/output
+ok   src/harness/internal/cli/output: github.com/smartpcr/agent-plugin/src/harness/internal/cli/output.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg26.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/cli/toolcmd
+ok   src/harness/internal/cli/toolcmd: github.com/smartpcr/agent-plugin/src/harness/internal/cli/toolcmd.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg28.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/cliaccount
+ok   src/harness/internal/connect/connector/cliaccount: github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/cliaccount.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg29.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/hosted
+ok   src/harness/internal/connect/connector/hosted: github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/hosted.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg30.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/skillset
+ok   src/harness/internal/connect/connector/skillset: github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/skillset.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg31.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp
+ok   src/harness/internal/connect/lsp: github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg32.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/stdio
+ok   src/harness/internal/connect/lsp/stdio: github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/stdio.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg33.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/tool
+ok   src/harness/internal/connect/lsp/tool: github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/tool.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg34.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp
+ok   src/harness/internal/connect/mcp: github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg35.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn
+ok   src/harness/internal/connect/mcp/conn: github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg36.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet
+ok   src/harness/internal/connect/mcp/fleet: github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg37.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/oauth
+ok   src/harness/internal/connect/mcp/oauth: github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/oauth.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg39.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/connect/web
+ok   src/harness/internal/connect/web: github.com/smartpcr/agent-plugin/src/harness/internal/connect/web.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg40.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseekapi
+ok   src/harness/internal/connect/web/deepseekapi: github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseekapi.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg41.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseeksearch
+ok   src/harness/internal/connect/web/deepseeksearch: github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseeksearch.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg42.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/guard
+ok   src/harness/internal/connect/web/guard: github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/guard.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg43.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/httpfetch
+ok   src/harness/internal/connect/web/httpfetch: github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/httpfetch.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg44.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/tools
+ok   src/harness/internal/connect/web/tools: github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/tools.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg45.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/context/clock
+ok   src/harness/internal/context/clock: github.com/smartpcr/agent-plugin/src/harness/internal/context/clock.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg46.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/context/compact
+ok   src/harness/internal/context/compact: github.com/smartpcr/agent-plugin/src/harness/internal/context/compact.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg47.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/basic
+ok   src/harness/internal/context/compact/basic: github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/basic.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg48.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/command
+ok   src/harness/internal/context/compact/command: github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/command.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg49.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/imageoffload
+ok   src/harness/internal/context/compact/imageoffload: github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/imageoffload.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg50.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/prune
+ok   src/harness/internal/context/compact/prune: github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/prune.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg51.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/recall
+ok   src/harness/internal/context/compact/recall: github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/recall.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg52.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/context/fileref
+ok   src/harness/internal/context/fileref: github.com/smartpcr/agent-plugin/src/harness/internal/context/fileref.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg53.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/context/instructions
+ok   src/harness/internal/context/instructions: github.com/smartpcr/agent-plugin/src/harness/internal/context/instructions.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg54.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/context/request
+ok   src/harness/internal/context/request: github.com/smartpcr/agent-plugin/src/harness/internal/context/request.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg55.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/context/sessionref
+ok   src/harness/internal/context/sessionref: github.com/smartpcr/agent-plugin/src/harness/internal/context/sessionref.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg56.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/context/skill
+ok   src/harness/internal/context/skill: github.com/smartpcr/agent-plugin/src/harness/internal/context/skill.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg57.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/fsprovider
+ok   src/harness/internal/context/skill/fsprovider: github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/fsprovider.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg58.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/harnessdocs
+ok   src/harness/internal/context/skill/harnessdocs: github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/harnessdocs.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg59.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/office
+ok   src/harness/internal/context/skill/office: github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/office.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg60.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/tool
+ok   src/harness/internal/context/skill/tool: github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/tool.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg61.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/context/tmux
+ok   src/harness/internal/context/tmux: github.com/smartpcr/agent-plugin/src/harness/internal/context/tmux.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg63.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal
+ok   src/harness/internal/delegate/goal: github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg64.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/command
+ok   src/harness/internal/delegate/goal/command: github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/command.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg65.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/rounds
+ok   src/harness/internal/delegate/goal/rounds: github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/rounds.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg66.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/tools
+ok   src/harness/internal/delegate/goal/tools: github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/tools.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg67.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs
+ok   src/harness/internal/delegate/jobs: github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg68.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/local
+ok   src/harness/internal/delegate/jobs/local: github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/local.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg69.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/tools
+ok   src/harness/internal/delegate/jobs/tools: github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/tools.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg70.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/delegate/plan
+ok   src/harness/internal/delegate/plan: github.com/smartpcr/agent-plugin/src/harness/internal/delegate/plan.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg71.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule
+ok   src/harness/internal/delegate/schedule: github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg72.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule/tools
+ok   src/harness/internal/delegate/schedule/tools: github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule/tools.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg73.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/delegate/steer
+ok   src/harness/internal/delegate/steer: github.com/smartpcr/agent-plugin/src/harness/internal/delegate/steer.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg74.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent
+ok   src/harness/internal/delegate/subagent: github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg75.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/acp
+ok   src/harness/internal/delegate/subagent/acp: github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/acp.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg76.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/claudecode
+ok   src/harness/internal/delegate/subagent/claudecode: github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/claudecode.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg78.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/external
+ok   src/harness/internal/delegate/subagent/external: github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/external.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg80.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/sdkchild
+ok   src/harness/internal/delegate/subagent/sdkchild: github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/sdkchild.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg81.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/tools
+ok   src/harness/internal/delegate/subagent/tools: github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/tools.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg82.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team
+ok   src/harness/internal/delegate/team: github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg83.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team/tools
+ok   src/harness/internal/delegate/team/tools: github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team/tools.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg84.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow
+ok   src/harness/internal/delegate/workflow: github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg85.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/engine
+ok   src/harness/internal/delegate/workflow/engine: github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/engine.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg86.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/tools
+ok   src/harness/internal/delegate/workflow/tools: github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/tools.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg87.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/access
+ok   src/harness/internal/host/access: github.com/smartpcr/agent-plugin/src/harness/internal/host/access.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg88.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/assets
+ok   src/harness/internal/host/assets: github.com/smartpcr/agent-plugin/src/harness/internal/host/assets.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg89.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/auth
+ok   src/harness/internal/host/auth: github.com/smartpcr/agent-plugin/src/harness/internal/host/auth.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg90.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation
+ok   src/harness/internal/host/conversation: github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg91.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/diag
+ok   src/harness/internal/host/diag: github.com/smartpcr/agent-plugin/src/harness/internal/host/diag.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg92.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/diag/crashtest
+ok   src/harness/internal/host/diag/crashtest: github.com/smartpcr/agent-plugin/src/harness/internal/host/diag/crashtest.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg93.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse
+ok   src/harness/internal/host/dirbrowse: github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg94.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse/local
+ok   src/harness/internal/host/dirbrowse/local: github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse/local.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg95.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect
+ok   src/harness/internal/host/inspect: github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg96.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect/inspecttest
+ok   src/harness/internal/host/inspect/inspecttest: github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect/inspecttest.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg97.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect/tool
+ok   src/harness/internal/host/inspect/tool: github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect/tool.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg98.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory
+ok   src/harness/internal/host/inventory: github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg99.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/launch
+ok   src/harness/internal/host/launch: github.com/smartpcr/agent-plugin/src/harness/internal/host/launch.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg100.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/listen
+ok   src/harness/internal/host/listen: github.com/smartpcr/agent-plugin/src/harness/internal/host/listen.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg101.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/openpath
+ok   src/harness/internal/host/openpath: github.com/smartpcr/agent-plugin/src/harness/internal/host/openpath.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg102.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/creator
+ok   src/harness/internal/host/routes/creator: github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/creator.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg103.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/files
+ok   src/harness/internal/host/routes/files: github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/files.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg104.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/jobs
+ok   src/harness/internal/host/routes/jobs: github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/jobs.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg105.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/openin
+ok   src/harness/internal/host/routes/openin: github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/openin.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg106.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions
+ok   src/harness/internal/host/routes/sessions: github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg107.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings
+ok   src/harness/internal/host/routes/settings: github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg108.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/terminals
+ok   src/harness/internal/host/routes/terminals: github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/terminals.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg109.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/workspaces
+ok   src/harness/internal/host/routes/workspaces: github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/workspaces.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg110.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing
+ok   src/harness/internal/host/sharing: github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg111.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/stream
+ok   src/harness/internal/host/stream: github.com/smartpcr/agent-plugin/src/harness/internal/host/stream.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg112.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/otlplog
+ok   src/harness/internal/host/telemetry/otlplog: github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/otlplog.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg113.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/report
+ok   src/harness/internal/host/telemetry/report: github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/report.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg114.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm
+ok   src/harness/internal/host/userterm: github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg116.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/web
+ok   src/harness/internal/host/web: github.com/smartpcr/agent-plugin/src/harness/internal/host/web.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg117.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/wsconn
+ok   src/harness/internal/host/wsconn: github.com/smartpcr/agent-plugin/src/harness/internal/host/wsconn.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg118.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/wsfiles
+ok   src/harness/internal/host/wsfiles: github.com/smartpcr/agent-plugin/src/harness/internal/host/wsfiles.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg119.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/human
+ok   src/harness/internal/human: github.com/smartpcr/agent-plugin/src/harness/internal/human.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg120.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/human/account
+ok   src/harness/internal/human/account: github.com/smartpcr/agent-plugin/src/harness/internal/human/account.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg121.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/human/approval
+ok   src/harness/internal/human/approval: github.com/smartpcr/agent-plugin/src/harness/internal/human/approval.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg122.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/human/command
+ok   src/harness/internal/human/command: github.com/smartpcr/agent-plugin/src/harness/internal/human/command.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg123.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/human/feedback
+ok   src/harness/internal/human/feedback: github.com/smartpcr/agent-plugin/src/harness/internal/human/feedback.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg124.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/human/identity
+ok   src/harness/internal/human/identity: github.com/smartpcr/agent-plugin/src/harness/internal/human/identity.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg125.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/human/permission
+ok   src/harness/internal/human/permission: github.com/smartpcr/agent-plugin/src/harness/internal/human/permission.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg126.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/human/question
+ok   src/harness/internal/human/question: github.com/smartpcr/agent-plugin/src/harness/internal/human/question.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg127.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/human/question/tool
+ok   src/harness/internal/human/question/tool: github.com/smartpcr/agent-plugin/src/harness/internal/human/question/tool.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg128.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/human/secret
+ok   src/harness/internal/human/secret: github.com/smartpcr/agent-plugin/src/harness/internal/human/secret.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg129.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file
+ok   src/harness/internal/human/secret/file: github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg130.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/keychain
+ok   src/harness/internal/human/secret/keychain: github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/keychain.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg131.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/redact
+ok   src/harness/internal/human/secret/redact: github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/redact.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg132.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/llm
+ok   src/harness/internal/llm: github.com/smartpcr/agent-plugin/src/harness/internal/llm.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg133.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/llm/meter
+ok   src/harness/internal/llm/meter: github.com/smartpcr/agent-plugin/src/harness/internal/llm/meter.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg134.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/claudecode
+ok   src/harness/internal/llm/provider/claudecode: github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/claudecode.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg135.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/clientroute
+ok   src/harness/internal/llm/provider/clientroute: github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/clientroute.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg136.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/clientroute/listing
+ok   src/harness/internal/llm/provider/clientroute/listing: github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/clientroute/listing.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg137.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/copilot
+ok   src/harness/internal/llm/provider/copilot: github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/copilot.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg138.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/deepseek
+ok   src/harness/internal/llm/provider/deepseek: github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/deepseek.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg140.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/keyed
+ok   src/harness/internal/llm/provider/keyed: github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/keyed.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg143.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay
+ok   src/harness/internal/llm/replay: github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg144.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/llm/retry
+ok   src/harness/internal/llm/retry: github.com/smartpcr/agent-plugin/src/harness/internal/llm/retry.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg145.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/llm/titlemodel
+ok   src/harness/internal/llm/titlemodel: github.com/smartpcr/agent-plugin/src/harness/internal/llm/titlemodel.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg146.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport
+ok   src/harness/internal/llm/transport: github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg147.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab
+ok   src/harness/internal/llm/vocab: github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg148.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/anthropic
+ok   src/harness/internal/llm/wire/anthropic: github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/anthropic.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg149.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/gemini
+ok   src/harness/internal/llm/wire/gemini: github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/gemini.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg150.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/jsontext
+ok   src/harness/internal/llm/wire/jsontext: github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/jsontext.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg151.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openaichat
+ok   src/harness/internal/llm/wire/openaichat: github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openaichat.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg152.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openairesp
+ok   src/harness/internal/llm/wire/openairesp: github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openairesp.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg153.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/media/browser
+ok   src/harness/internal/media/browser: github.com/smartpcr/agent-plugin/src/harness/internal/media/browser.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg154.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/media/browser/conformance
+ok   src/harness/internal/media/browser/conformance: github.com/smartpcr/agent-plugin/src/harness/internal/media/browser/conformance.test
+ok   src/harness: go test -c -tags= -cover -covermode=set -coverpkg=./... -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cover-1493575744\bin\pkg156.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/media/browser/tools
