@@ -47,9 +47,7 @@ func TestLaneOpenInAndCreatePlugin(t *testing.T) {
 		t.Fatalf("add the workspace %s: %d, %v", r.work, added, err)
 	}
 	r.open(t)
-	if err := r.b.Click("#session-panel-toggle"); err != nil {
-		t.Fatal(err)
-	}
+	r.waitFor(t, "the session panel open", `(`+panelOpen+`, document.querySelector('#session-panel').matches(':popover-open'))`)
 	r.redraw(t, "#session-panel")
 	r.waitFor(t, "the operator's application in the panel", `(`+panelOpen+`, document.querySelector('#session-panel [data-app="lane-app"] button').getBoundingClientRect().height > 0) && `+
 		// Read here, before another redraw empties the list.
@@ -78,9 +76,7 @@ func TestLaneOpenInAndCreatePlugin(t *testing.T) {
 	r.waitFor(t, "the application in the file browser's header", `document.querySelector('#fb-openin [data-app="lane-app"] button').getBoundingClientRect().height > 0`)
 
 	r.open(t)
-	if err := r.b.Click("#session-panel-toggle"); err != nil {
-		t.Fatal(err)
-	}
+	r.waitFor(t, "the session panel open", `(`+panelOpen+`, document.querySelector('#session-panel').matches(':popover-open'))`)
 	r.redraw(t, "#session-panel")
 	r.waitFor(t, "\"Create your plugin\" in the panel", `(() => {
   if (!location.pathname.endsWith('/`+laneSession+`')) return false;
