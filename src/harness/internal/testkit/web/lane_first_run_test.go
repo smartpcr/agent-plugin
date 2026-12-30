@@ -54,8 +54,15 @@ func TestLaneFirstRunWithoutCSPViolations(t *testing.T) {
 	const endpoint = "http://127.0.0.1:9/v1"
 	open("/settings?section=sharing")
 	wait("the sharing section", `!!`+el("sharing-model-request-endpoint")+` && !!`+el("sharing-model-request-switch-toggle"))
-	typeIn("sharing-model-request-endpoint", endpoint)
-	click("sharing-model-request-endpoint-save")
+	// Set and saved in one evaluation: the stream draws the section again as it
+	// connects, and a redraw during the typing would take the field away.
+	r.waitFor(t, "the endpoint set and its save pressed", lanePress("#sharing-model-request-endpoint-save", el("sharing-model-request-endpoint")+`?.defaultValue === '`+endpoint+`'`, `(() => {
+  if (!b.form['htmx-internal-data']) return false;
+  const e = b.form.querySelector('#sharing-model-request-endpoint');
+  e.value = '`+endpoint+`';
+  e.dispatchEvent(new Event('input', {bubbles: true}));
+  return e.value === '`+endpoint+`';
+})()`))
 	wait("the endpoint stored", el("sharing-model-request-endpoint")+`?.defaultValue === '`+endpoint+`'`)
 	click("sharing-model-request-switch-toggle")
 	wait("model requests on", el("sharing-model-request-switch-toggle")+`?.getAttribute('aria-checked') === 'true'`)
