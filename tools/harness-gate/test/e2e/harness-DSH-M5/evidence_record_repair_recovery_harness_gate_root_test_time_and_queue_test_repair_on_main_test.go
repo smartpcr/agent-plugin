@@ -587,16 +587,25 @@ func (p *rttProof) readInner(block string) error {
 func (r *rttRun) line(l, label, rest string) (err error) {
 	switch {
 	case label == "commit":
+		if r.commit != "" {
+			return fmt.Errorf("run %s names its commit twice: %q", r.what, l)
+		}
 		if m := rttAtRe.FindStringSubmatch(l); m != nil {
 			r.commit = m[1]
 		}
 	case label == "exit code":
+		if r.exited {
+			return fmt.Errorf("run %s has two exit codes: %q", r.what, l)
+		}
 		r.exited = true
 		if r.exit, err = strconv.Atoi(rest); err != nil {
 			return fmt.Errorf("run %s has no exit code of its own: %q", r.what, l)
 		}
 	case label == "package time":
 		if m := rttTimeRe.FindStringSubmatch(l); m != nil {
+			if _, twice := r.times[m[1]]; twice {
+				return fmt.Errorf("run %s has two times of the package %s: %q", r.what, m[1], l)
+			}
 			r.times[m[1]], err = strconv.ParseFloat(m[2], 64)
 		}
 	case l == "panic lines: none":
@@ -944,6 +953,16 @@ func rttCurrent(text string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("the description has no %q block above %q", rttBlock, rttOld)
 	}
+	headings := 0
+	for _, l := range strings.Split(above, "\n") {
+		l = strings.TrimSpace(l)
+		if title := strings.TrimLeft(l, "#"); title != l && strings.TrimSpace(title) == rttBlock {
+			headings++
+		}
+	}
+	if headings > 1 {
+		return "", fmt.Errorf("the description has %d headings %q above %q, want 1", headings, rttBlock, rttOld)
+	}
 	if _, twice := mgfSection(below, rttBlock); twice || strings.Contains(below, "\n### "+rttOld+"\n") {
 		return "", fmt.Errorf("a heading %q or %q stands below the replaced proof's", rttBlock, rttOld)
 	}
@@ -1158,6 +1177,9 @@ func TestGateRootTestProofIsReadStrictly(t *testing.T) {
 		"a missing FAIL list":           edit(6, "fail lines: none", ""),
 		"a missing panic list":          edit(1, "panic lines: none", ""),
 		"another commit":                edit(4, strings.Repeat("c", 40), strings.Repeat("d", 40)),
+		"a second exit code":            edit(6, "exit code: 0", "exit code: 1\n\nexit code: 0"),
+		"a second commit":               edit(4, "commit: ", "commit: `"+strings.Repeat("d", 40)+"`\n\ncommit: "),
+		"a second time of a package":    edit(6, "package time: ", "package time: "+rctsMod+" 71.000 s\n\npackage time: "),
 		"another command":               edit(9, "-timeout 30m", "-timeout 60m"),
 		"(d) without the self gate":     edit(10, "DSH_GATE_SELF=1 ", ""),
 		"(b) at B with four tests":      edit(3, "--- FAIL: "+rttFive[2], "    --- FAIL: "+rttFive[2]),
@@ -1210,6 +1232,7 @@ func TestGateRootTestProofIsTheOneAboveTheReplaced(t *testing.T) {
 		"no replaced heading":       now,
 		"no block":                  old,
 		"the block below":           old + "\n" + now,
+		"a second block above":      now + now + old,
 		"a second block below":      now + old + now,
 		"the replaced one twice":    now + old + old,
 		"another replaced heading":  now + "### Replaced proof (P-276)\n\nold\n",
