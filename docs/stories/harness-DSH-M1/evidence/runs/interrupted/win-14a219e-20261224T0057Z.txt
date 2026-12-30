@@ -130,7 +130,7 @@ ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset/pers
         ]0;C:\Users\XIAODO~1.RED\AppData\Local\Temp\dshbin-1289458303\build-485168217\dsh.exe[?25hdsh: audit: outbound permits: 1: web-fetch
         dsh: audit: outbound kinds: model-request=off, session-upload=off, session-log-contribution=off, model-request-extras=off, feedback=off, analytics=off, telemetry=off, update-check=off, account-notices=off, translation=off, speech-audio=off, mcp=off, web-fetch=on
         dsh: warning: 1 entries are not active: storage.attachments (storage.attachments) at bundles/web.yml:160:7: failed: cordis: service "storage.attachments" is already registered at <storage.attachments>
-        dsh: open http://127.0.0.1:65429/?token=H1okN-w9ZdrO5Pemyt0NG_SW3gWQp9GSc0DC87_SW5I
+        dsh: open http://127.0.0.1:65429/?token=[launch token redacted, P-250 (4) (6)]
         dsh: a browser signed in as owner (Go-http-client/1.1) at 2026-12-23T17:42:47-08:00; to sign every browser out, POST http://127.0.0.1:65429/auth/revoke-all
     temphome.go:27: temphome: removing C:\Users\XIAODO~1.RED\AppData\Local\Temp\dsh233543164775\home: unlinkat C:\Users\XIAODO~1.RED\AppData\Local\Temp\dsh233543164775\home\dsh.db: The process cannot access the file because it is being used by another process.
 FAIL
