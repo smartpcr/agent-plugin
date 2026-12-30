@@ -3,10 +3,15 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -177,5 +182,57 @@ func TestGuardedPreflightOutcomeReachesTheRecord(t *testing.T) {
 				t.Errorf("the batch is %s %q, want %s naming %q", st, why, tc.state, tc.why)
 			}
 		})
+	}
+}
+
+// Each scenario of step 50.9 logs every listing its batch asks for under the
+// batch's own label: its log calls, read from its source and printed as `go test`
+// prints them, leave the runner no listing to miss.
+func TestGuardedBatch509ScenariosLogTheirListings(t *testing.T) {
+	root := filepath.Join("..", "..")
+	scenarios, err := acceptance.ScanScenarios(root, []string{filepath.Join(root, "src", "harness", "internal", "testkit", "scenarios")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	verb := regexp.MustCompile(`%[+#]?[a-z]`)
+	for _, name := range []string{"50.9", "50.9u"} {
+		b := guarded.Batches[name]
+		for id := range b.Listings {
+			i := slices.IndexFunc(scenarios, func(s acceptance.Scenario) bool { return s.ID == id })
+			if i < 0 {
+				t.Errorf("%s has no scenario test", id)
+				continue
+			}
+			s := scenarios[i]
+			f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root, filepath.FromSlash(s.File)), nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := "=== RUN   " + s.Test + "\n"
+			for _, d := range f.Decls {
+				if fn, ok := d.(*ast.FuncDecl); !ok || fn.Name.Name != s.Test {
+					continue
+				}
+				ast.Inspect(d, func(n ast.Node) bool {
+					call, ok := n.(*ast.CallExpr)
+					if !ok || len(call.Args) == 0 {
+						return true
+					}
+					fun, ok := call.Fun.(*ast.SelectorExpr)
+					format, lit := call.Args[0].(*ast.BasicLit)
+					if !ok || !lit || fun.Sel.Name != "Logf" {
+						return true
+					}
+					if text, err := strconv.Unquote(format.Value); err == nil {
+						out += "    scenario_test.go:1: " + verb.ReplaceAllString(text, "1") + "\n"
+					}
+					return true
+				})
+			}
+			g := &guardedRun{batch: &b, plan: acceptance.Plan{Scenarios: []acceptance.Scenario{s}}}
+			if err := g.listings(evidenceLines(out)); err != nil {
+				t.Errorf("%v; it logs:\n%s", err, out)
+			}
+		}
 	}
 }

@@ -150,7 +150,7 @@ func TestNothingIsUploadedWithoutConsentAndAnUploadSurvivesAKill(t *testing.T) {
 		}
 		mark := proxy.mark(t)
 		nothingYet("(2) before the confirmation:")
-		t.Logf("evidence: uploads captured before consent, from before the host started: %d records", len(received(before)))
+		t.Logf("evidence: uploads captured before consent: %d records, counted from before the host started", len(received(before)))
 		if err := drive.active(t).Click(view4Preview + " button[type=submit]"); err != nil {
 			t.Fatalf("(2) confirming the preview: %v", err)
 		}
