@@ -262,6 +262,7 @@ func TestLanediagClassesEveryTimeout(t *testing.T) {
 			[]string{"load 1", "main 2"}, verdictLoad, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			out := t.TempDir()
 			record := diagRecord(t, out, headSHA, append(slices.Clone(c.output), tail...)...)
 			var calls []string
@@ -322,7 +323,8 @@ func TestLanediagStopsOnALockOrTreeError(t *testing.T) {
 		}),
 	} {
 		t.Run(name, func(t *testing.T) {
-			head, base, headSHA, _ := diagRepo(t)
+			t.Parallel()
+			head, base, headSHA, _ := leasedDiagRepo(t)
 			out := t.TempDir()
 			record := diagRecord(t, out, headSHA, append(timedOut(diagPkg, "1"), testGateFailed)...)
 			var calls []string
@@ -373,6 +375,7 @@ func TestLanediagChecksItsWorktrees(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			head, base, headSHA, _ := diagRepo(t)
 			out := t.TempDir()
 			record := diagRecord(t, out, headSHA, append(timedOut(diagPkg, "1"), testGateFailed)...)
@@ -998,6 +1001,7 @@ func TestLanediagCheckRecomputesEveryClass(t *testing.T) {
 		}, "does not match"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			out := t.TempDir()
 			record := diagRecord(t, out, headSHA, append(append(timedOut(diagPkg, "1"), timedOut(diagPkg, "2")...), "harness-gate: FAIL test (31m)", testGateFailed)...)
 			var calls []string
@@ -1266,6 +1270,7 @@ func TestLanediagClassesTheCommittedTwoTimeoutRecord(t *testing.T) {
 			[]string{"class " + stdio + " load", "class " + archtest + " load", verdictNot}, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			out := t.TempDir()
 			record := diagRecord(t, out, headSHA, c.output...)
 			var calls []string
@@ -1300,6 +1305,7 @@ func TestLanediagClassesTheCommittedTwoTimeoutRecord(t *testing.T) {
 		{"load-interrupted over an own class", "class-win-%s-20261211T0811Z-a1.txt", verdictNot, verdictLoad},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			out := t.TempDir()
 			record := diagRecord(t, out, headSHA, fixture...)
 			var calls []string

@@ -74,32 +74,38 @@ func TestPolicyTextGolden(t *testing.T) {
 		{"text_with_matching_pass", 0},
 		{"text_edited_after_pass", 1},
 	}
-	var got strings.Builder
-	for _, tree := range trees {
-		root := policyTextRepo(t, tree.name)
-		if tree.name == "text_with_matching_pass" {
-			if run := policyGit(t, root, "rev-parse", "HEAD~1"); run != policyRunCommit {
-				t.Fatalf("the fixture's run commit is %s, want %s (the run record names it)", run, policyRunCommit)
-			}
+	outputs := make([]string, len(trees))
+	t.Run("trees", func(t *testing.T) {
+		for i, tree := range trees {
+			t.Run(tree.name, func(t *testing.T) {
+				t.Parallel()
+				root := policyTextRepo(t, tree.name)
+				if tree.name == "text_with_matching_pass" {
+					if run := policyGit(t, root, "rev-parse", "HEAD~1"); run != policyRunCommit {
+						t.Fatalf("the fixture's run commit is %s, want %s (the run record names it)", run, policyRunCommit)
+					}
+				}
+				code, stdout, stderr := runClosureGate(t, "policy-text", "--root", root)
+				outputs[i] = fmt.Sprintf("== %s (exit %d)\n%s", tree.name, code, stdout)
+				if stderr != "" {
+					outputs[i] += "stderr: " + stderr
+				}
+				if code != tree.code {
+					t.Errorf("exit %d, want %d\n%s%s", code, tree.code, stdout, stderr)
+				}
+				if refused := strings.Contains(stdout, "REFUSED "+PolicyTextRule); refused != (tree.code != 0) {
+					t.Errorf("a refusal naming %s is printed: %v, want %v\n%s", PolicyTextRule, refused, tree.code != 0, stdout)
+				}
+			})
 		}
-		code, stdout, stderr := runClosureGate(t, "policy-text", "--root", root)
-		fmt.Fprintf(&got, "== %s (exit %d)\n%s", tree.name, code, stdout)
-		if stderr != "" {
-			fmt.Fprintf(&got, "stderr: %s", stderr)
-		}
-		if code != tree.code {
-			t.Errorf("%s: exit %d, want %d\n%s%s", tree.name, code, tree.code, stdout, stderr)
-		}
-		if refused := strings.Contains(stdout, "REFUSED "+PolicyTextRule); refused != (tree.code != 0) {
-			t.Errorf("%s: a refusal naming %s is printed: %v, want %v\n%s", tree.name, PolicyTextRule, refused, tree.code != 0, stdout)
-		}
-	}
+	})
+	got := strings.Join(outputs, "")
 	golden := filepath.Join("testdata", "policytext", "expected.golden")
 	if *updateGolden {
 		if os.Getenv("CI") != "" {
 			t.Fatal("-update is refused under CI: regenerate the golden locally and review the diff")
 		}
-		if err := os.WriteFile(golden, []byte(got.String()), 0o644); err != nil {
+		if err := os.WriteFile(golden, []byte(got), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -107,8 +113,8 @@ func TestPolicyTextGolden(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read golden (run with -update locally to create it): %v", err)
 	}
-	if norm := strings.ReplaceAll(string(want), "\r\n", "\n"); norm != got.String() {
-		t.Errorf("policy-text output differs from %s\n--- got\n%s--- want\n%s", golden, got.String(), norm)
+	if norm := strings.ReplaceAll(string(want), "\r\n", "\n"); norm != got {
+		t.Errorf("policy-text output differs from %s\n--- got\n%s--- want\n%s", golden, got, norm)
 	}
 }
 
@@ -286,23 +292,23 @@ func TestPolicyTextRunProvenance(t *testing.T) {
 		{"run that did not pass", policyRunCommit[:7], failedRun, `is "failed", not passed`, ""},
 		{"run commit without the text", withoutText[:7], noTextRun, "commit " + withoutText + " does not contain " + PolicyTextDir + "/linux.md", ""},
 	} {
-		setSandbox7Row(t, root, c.commit, c.run, policyFixtureText, 12)
-		body := string(pristine)
-		if c.record != "" {
-			body = c.record
-		}
-		if err := os.WriteFile(runRecordPath(root, run), []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if code, stdout, _ := runClosureGate(t, "policy-text", "--root", root); code != 1 || !strings.Contains(stdout, c.marker) || !strings.Contains(stdout, "REFUSED "+PolicyTextRule) {
-			t.Errorf("%s: exit %d, want 1 with %q\n%s", c.name, code, c.marker, stdout)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			root := closureTree(t, root)
+			setSandbox7Row(t, root, c.commit, c.run, policyFixtureText, 12)
+			if c.record != "" {
+				if err := os.WriteFile(runRecordPath(root, run), []byte(c.record), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if code, stdout, _ := runClosureGate(t, "policy-text", "--root", root); code != 1 || !strings.Contains(stdout, c.marker) || !strings.Contains(stdout, "REFUSED "+PolicyTextRule) {
+				t.Errorf("exit %d, want 1 with %q\n%s", code, c.marker, stdout)
+			}
+		})
 	}
-	setSandbox7Row(t, root, policyRunCommit, run, policyFixtureText, 12)
-	if err := os.WriteFile(runRecordPath(root, run), pristine, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if code, stdout, _ := runClosureGate(t, "policy-text", "--root", root); code != 0 || !strings.Contains(stdout, "run "+run+" at "+policyRunCommit) {
+	full := closureTree(t, root) // the cases above copy root once this function returns
+	setSandbox7Row(t, full, policyRunCommit, run, policyFixtureText, 12)
+	if code, stdout, _ := runClosureGate(t, "policy-text", "--root", full); code != 0 || !strings.Contains(stdout, "run "+run+" at "+policyRunCommit) {
 		t.Errorf("the full commit in the row: exit %d\n%s", code, stdout)
 	}
 }
@@ -480,7 +486,7 @@ func TestSandbox7RecordReadsShardReports(t *testing.T) {
 	emptyLog := write("empty.txt", prov+"no test ran\n")
 
 	shards := []string{"--attempt", attempt, "--report", linuxR}
-	for _, c := range []struct {
+	refusals := []struct {
 		name string
 		args []string
 		want string
@@ -500,11 +506,17 @@ func TestSandbox7RecordReadsShardReports(t *testing.T) {
 		{"failed scenario", append(shards, "--report", darwinR, "--go-test-log", passLog, "--go-test-log", failLog), "the scenario failed"},
 		{"no passed run", append(shards, "--report", darwinR, "--go-test-log", emptyLog), "no passed " + sandbox7Test},
 		{"no platform subtest", append(shards, "--report", darwinR, "--go-test-log", topLog, "--go-test-log", shardLog), "counts linux but no --go-test-log shows \"--- PASS: " + sandbox7Test + "/linux\""},
-	} {
-		if id, stderr := sandbox7RecordRun(t, root, 2, c.args...); id != "" || !strings.Contains(stderr, c.want) {
-			t.Errorf("%s: run %q, stderr %q, want %q", c.name, id, stderr, c.want)
-		}
 	}
+	t.Run("refused", func(t *testing.T) {
+		for _, c := range refusals {
+			t.Run(c.name, func(t *testing.T) {
+				t.Parallel()
+				if id, stderr := sandbox7RecordRun(t, root, 2, c.args...); id != "" || !strings.Contains(stderr, c.want) {
+					t.Errorf("run %q, stderr %q, want %q", id, stderr, c.want)
+				}
+			})
+		}
+	})
 	if entries, _ := os.ReadDir(filepath.Join(root, filepath.FromSlash(PolicyRunsDir))); len(entries) != 0 {
 		t.Fatalf("a refused input wrote %d records", len(entries))
 	}

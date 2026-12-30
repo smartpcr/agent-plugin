@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	iofs "io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -85,14 +88,48 @@ func write(t *testing.T, path, body string) {
 	}
 }
 
+// firstCommit is a repository with one commit, which each test copies: made anew
+// for every rig, it took hundreds of the package's Git starts.
+var firstCommit struct {
+	sync.Once
+	files fstest.MapFS
+}
+
 // scratch is a repository with one commit.
 func scratch(t *testing.T) string {
 	t.Helper()
+	firstCommit.Do(func() {
+		dir := t.TempDir()
+		git(t, dir, "init", "-q")
+		write(t, filepath.Join(dir, "a.txt"), "one\n")
+		git(t, dir, "add", "-A")
+		git(t, dir, "commit", "-q", "-m", "first")
+		files := fstest.MapFS{}
+		if err := iofs.WalkDir(os.DirFS(dir), ".", func(path string, d iofs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			f := &fstest.MapFile{Mode: iofs.ModeDir | 0o755}
+			if !d.IsDir() {
+				f.Mode = 0o644
+				if f.Data, err = os.ReadFile(filepath.Join(dir, path)); err != nil {
+					return err
+				}
+			}
+			files[path] = f
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		firstCommit.files = files
+	})
+	if firstCommit.files == nil {
+		t.Fatal("the repository the tests copy was not made")
+	}
 	dir := t.TempDir()
-	git(t, dir, "init", "-q")
-	write(t, filepath.Join(dir, "a.txt"), "one\n")
-	git(t, dir, "add", "-A")
-	git(t, dir, "commit", "-q", "-m", "first")
+	if err := os.CopyFS(dir, firstCommit.files); err != nil {
+		t.Fatal(err)
+	}
 	return dir
 }
 

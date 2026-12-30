@@ -34,6 +34,7 @@ func (r *rig) realBackend(t *testing.T) {
 // prepare`) creates, leaves, enters and restores worktrees with every Git run
 // under its own restricted token. A repository nobody prepared is refused.
 func TestWorkspaceWriteUnderTheRealBackend(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, worktree.Config{})
 	r.realBackend(t)
 	r.res.Network = true // a restricted token cannot deny it
@@ -95,6 +96,7 @@ func TestWorkspaceWriteUnderTheRealBackend(t *testing.T) {
 // Under the real restricted tokens a cleanup removes a clean checkout and names
 // a dirty one, and leaves nothing it was granted behind.
 func TestCleanupUnderTheRealBackend(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, worktree.Config{})
 	r.realBackend(t)
 	h := r.session(t)
@@ -148,6 +150,7 @@ func gitBash(t *testing.T, dir string) string {
 // msys-shells-under-token), so it fails, and the limit's text in
 // areas/x-forge-worktree.md is to be removed, once the source checkout is refused.
 func TestSourceCheckoutUnderAWorktreeSessionsToken(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, worktree.Config{})
 	r.realBackend(t)
 	r.res.Network = true // a restricted token cannot deny it
