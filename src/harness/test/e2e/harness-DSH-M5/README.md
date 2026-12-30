@@ -1297,6 +1297,15 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_rehearsal_finding_repair_recovery_speech_suite_captured_output_check_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
   quoted in the body of #1049 under *Filtered e2e command (P-195)*.
+- `rehearsal_finding_repair_recovery_built_program_cleanup_wait_repair_on_main` (prefix `bcw`) proves Stage 23.4
+  (P-278): `dshbin`'s clean-up waits for a `dsh.exe` that Windows releases late. Scenario 1 holds that file open under
+  its own `t.TempDir()`, so it needs Windows, and runs the package's own two clean-up tests with `-race`, so it needs
+  cgo. Scenario 2 reads the change in git. Scenario 3 holds #1050's *Built program clean-up (P-278)* block to git and
+  does not make the ten catalogue runs again. Scenarios 2 and 3 need a full-history clone and fetch `origin/main`;
+  scenario 3 also needs a signed-in `gh`. All fail elsewhere rather than skip. `TestBcw*` hold the negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_rehearsal_finding_repair_recovery_built_program_cleanup_wait_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
+  quoted in the body of #1050 under *Filtered e2e command (P-195)*.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
