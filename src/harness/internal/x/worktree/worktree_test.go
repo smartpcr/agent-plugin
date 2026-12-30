@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	iofs "io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -85,14 +88,48 @@ func write(t *testing.T, path, body string) {
 	}
 }
 
+// firstCommit is a repository with one commit, which each test copies: made anew
+// for every rig, it took hundreds of the package's Git starts.
+var firstCommit struct {
+	sync.Once
+	files fstest.MapFS
+}
+
 // scratch is a repository with one commit.
 func scratch(t *testing.T) string {
 	t.Helper()
+	firstCommit.Do(func() {
+		dir := t.TempDir()
+		git(t, dir, "init", "-q")
+		write(t, filepath.Join(dir, "a.txt"), "one\n")
+		git(t, dir, "add", "-A")
+		git(t, dir, "commit", "-q", "-m", "first")
+		files := fstest.MapFS{}
+		if err := iofs.WalkDir(os.DirFS(dir), ".", func(path string, d iofs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			f := &fstest.MapFile{Mode: iofs.ModeDir | 0o755}
+			if !d.IsDir() {
+				f.Mode = 0o644
+				if f.Data, err = os.ReadFile(filepath.Join(dir, path)); err != nil {
+					return err
+				}
+			}
+			files[path] = f
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		firstCommit.files = files
+	})
+	if firstCommit.files == nil {
+		t.Fatal("the repository the tests copy was not made")
+	}
 	dir := t.TempDir()
-	git(t, dir, "init", "-q")
-	write(t, filepath.Join(dir, "a.txt"), "one\n")
-	git(t, dir, "add", "-A")
-	git(t, dir, "commit", "-q", "-m", "first")
+	if err := os.CopyFS(dir, firstCommit.files); err != nil {
+		t.Fatal(err)
+	}
 	return dir
 }
 
@@ -114,6 +151,22 @@ type rig struct {
 	// active are the sessions whose archive mark was cleared again.
 	active map[session.ID]bool
 	flaky  *flakyFlush
+	// onStat, when set, runs after each look of the directory check at a path.
+	onStat func(path string)
+}
+
+// watchedFS is the local file system, which tells the rig of each Stat.
+type watchedFS struct {
+	fs.FS
+	r *rig
+}
+
+func (w watchedFS) Stat(ctx context.Context, ref fs.Ref) (fs.Info, error) {
+	info, err := w.FS.Stat(ctx, ref)
+	if w.r.onStat != nil {
+		w.r.onStat(ref.Path)
+	}
+	return info, err
 }
 
 // flakyFlush is a session whose next fail flushes fail after the append.
@@ -207,14 +260,15 @@ func openHost(t *testing.T, l home.Layout, repo string) *rig {
 	reg := views.New()
 	must(views.Key.Provide(root, reg))
 	must(session.StoreKey.Provide(root, st))
-	must(fs.Key.Provide(root, fs.FS(local.New())))
+	r := &rig{repo: repo, root: root, views: reg, st: st, box: &seam{}}
+	must(fs.Key.Provide(root, fs.FS(watchedFS{local.New(), r})))
 	if err := must(root.Use(workdir.Component, cordis.None{})).Wait(); err != nil {
 		t.Fatal(err)
 	}
-	wd := must(workdir.ServiceKey.Get(root))
-	return &rig{repo: repo, root: root, views: reg, st: st, wd: wd, box: &seam{},
-		res: &sandboxtest.Resolver{Default: sandbox.WorkspaceWrite, Workdir: wd},
-		svc: session.NewService(root, st, session.Config{Folder: reg})}
+	r.wd = must(workdir.ServiceKey.Get(root))
+	r.res = &sandboxtest.Resolver{Default: sandbox.WorkspaceWrite, Workdir: r.wd}
+	r.svc = session.NewService(root, st, session.Config{Folder: reg})
+	return r
 }
 
 func openRig(t *testing.T, cfg worktree.Config, l home.Layout, repo string) *rig {
@@ -353,7 +407,8 @@ func TestDirtyWorktreeSurvivesDelete(t *testing.T) {
 	if len(ps) != 1 || ps[0].Path != p.Path || ps[0].State != worktree.Retained || ps[0].Reason != worktree.ReasonDirty {
 		t.Fatalf("pending %+v, want %s retained as dirty", ps, p.Path)
 	}
-	if len(r.told) != 2 || r.told[1].Status != worktree.StatusRetained || r.told[1].Reason != worktree.ReasonDirty {
+	if len(r.told) != 2 || r.told[1].Status != worktree.StatusRetained || r.told[1].Reason != worktree.ReasonDirty ||
+		!slices.Equal(r.told[1].Files, []string{"unsaved.txt"}) {
 		t.Fatalf("told %+v", r.told)
 	}
 
@@ -543,6 +598,13 @@ func TestRestoreAfterRemovalByHand(t *testing.T) {
 				t.Fatalf("the directory somebody made is not as it was: %v", err)
 			}
 
+			if !c.left {
+				wd, err := r.wd.Ensure(bg, h.ID())
+				wantReason(t, err, workdir.CodeUnavailable)
+				if wd.Path != p.Path || must(r.Of(bg, h.ID())).Current == nil {
+					t.Fatalf("the session went on in %q without its worktree", wd.Path)
+				}
+			}
 			got, err := r.Restore(bg, h.ID(), ops[0].ID)
 			if err != nil || !got.Completed || !exists(filepath.Join(p.Path, "a.txt")) || exists(filepath.Join(p.Path, "b.txt")) == c.branchGone {
 				t.Fatalf("restore: %+v %v", got, err)
@@ -553,7 +615,114 @@ func TestRestoreAfterRemovalByHand(t *testing.T) {
 			if ops, ps := must(r.Removed(bg, h.ID())), must(r.Pending(bg, h.ID())); len(ops)+len(ps) != 0 {
 				t.Fatalf("after the restore: removed %+v, pending %+v", ops, ps)
 			}
+			if in := must(r.wd.Ensure(bg, h.ID())).Path == p.Path; in == c.left {
+				t.Fatalf("after the restore the session is in the worktree: %v", in)
+			}
 		})
+	}
+}
+
+// refused checks that a tool call of the session finds no directory, and that the
+// session stays in its worktree at path.
+func (r *rig) refused(t *testing.T, id session.ID, path string) {
+	t.Helper()
+	wd, err := r.wd.Ensure(bg, id)
+	if !herr.Has(err, workdir.CodeUnavailable) || wd.Path != path {
+		t.Errorf("a tool call went on in %q: %v, want %s", wd.Path, err, workdir.CodeUnavailable)
+	}
+	if now := must(r.Of(bg, id)).Current; now == nil || now.Path != path {
+		t.Errorf("the session is in worktree %+v, want %s", now, path)
+	}
+}
+
+// A tool call that comes while Restore brings the checkout back does not move the
+// session to its project, nor does one that finds the directory missing just
+// before Restore, or whatever it makes there on the way, puts one in place.
+func TestNoRecoveryWhileRestoreRuns(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, worktree.Config{})
+	h := r.session(t)
+	p := must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"}))
+	if err := os.RemoveAll(p.Path); err != nil {
+		t.Fatal(err)
+	}
+	r.onStat = func(path string) {
+		if path == p.Path && !exists(path) {
+			if err := os.Mkdir(path, 0o755); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	r.refused(t, h.ID(), p.Path)
+	r.onStat = nil
+	if err := os.Remove(p.Path); err != nil {
+		t.Fatal(err)
+	}
+
+	asked := false
+	r.box.before = func(_ sandbox.Policy, argv []string) error {
+		if slices.Contains(argv, "add") {
+			asked = true
+			r.refused(t, h.ID(), p.Path)
+			if got := must(r.Missing(bg, h.ID())); got != p.Path {
+				t.Errorf("missing %q, want %s", got, p.Path)
+			}
+		}
+		return nil
+	}
+	got, err := r.Restore(bg, h.ID(), must(r.Removed(bg, h.ID()))[0].ID)
+	if err != nil || !got.Completed || !asked {
+		t.Fatalf("restore: %+v %v, asked meanwhile %v", got, err, asked)
+	}
+	if in := r.at(t, h.ID()); in != p.Path || must(r.Missing(bg, h.ID())) != "" {
+		t.Fatalf("after the restore the session is at %s, want %s", in, p.Path)
+	}
+}
+
+// A session whose host died during its Restore is held in the missing worktree
+// too, before the sweep and after it, and Restore finishes from inside.
+func TestNoRecoveryAfterACrashedRestore(t *testing.T) {
+	t.Parallel()
+	a, b := twoHosts(t)
+	h := b.session(t)
+	p := must(b.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"}))
+	if err := os.RemoveAll(p.Path); err != nil {
+		t.Fatal(err)
+	}
+	op := must(b.Removed(bg, h.ID()))[0].ID
+	b.box.before = func(_ sandbox.Policy, argv []string) error {
+		if !slices.Contains(argv, "add") {
+			return nil
+		}
+		if err := b.st.Close(bg); err != nil {
+			t.Error(err)
+		}
+		return errRefused
+	}
+	if _, err := b.Restore(bg, h.ID(), op); err == nil {
+		t.Fatal("the restore of a stopped host succeeded")
+	}
+
+	again, _, err := a.svc.Open(bg, nil, h.ID(), session.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = again.Close(bg) })
+	if _, err := a.wd.Attach(bg, again, nil); !herr.Has(err, workdir.CodeUnavailable) {
+		t.Fatalf("attached with %v, want %s", err, workdir.CodeUnavailable)
+	}
+	for _, want := range []worktree.OpState{worktree.Running, worktree.Uncertain} {
+		if ps := must(a.Pending(bg, h.ID())); len(ps) != 1 || ps[0].ID != op || ps[0].State != want {
+			t.Fatalf("pending %+v, want the restore %s", ps, want)
+		}
+		a.refused(t, h.ID(), p.Path)
+		if err := a.Sweep(bg, func(worktree.Op) {}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := a.Restore(bg, h.ID(), op)
+	if err != nil || !got.Completed || !exists(filepath.Join(p.Path, "a.txt")) || a.at(t, h.ID()) != p.Path {
+		t.Fatalf("restore: %+v %v, the session at %s", got, err, a.at(t, h.ID()))
 	}
 }
 
@@ -588,6 +757,78 @@ func TestFailedRestoreAfterRemovalByHandCanBeRepeated(t *testing.T) {
 	}
 	if got, err := r.Restore(bg, h.ID(), op); err != nil || !got.Completed || !exists(filepath.Join(p.Path, "a.txt")) {
 		t.Fatalf("restore: %+v %v", got, err)
+	}
+}
+
+// A Restore from inside a removed checkout that is refused leaves no directory
+// behind, neither where the repository was nor in its pool, and can be repeated
+// once what refused it is over.
+func TestRefusedRestoreLeavesNoDirectory(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		refuse, allow func(t *testing.T, r *rig, id session.ID)
+		want          herr.Reason
+		gone          string // what must not be there after the refusal, in the repository
+	}{
+		"repository moved away": {
+			refuse: func(t *testing.T, r *rig, _ session.ID) { rename(t, r.repo, r.repo+"-moved") },
+			allow:  func(t *testing.T, r *rig, _ session.ID) { rename(t, r.repo+"-moved", r.repo) },
+			want:   worktree.CodeNotRepository,
+		},
+		"Git directory gone": { // as at the mount point of an unmounted volume
+			refuse: func(t *testing.T, r *rig, _ session.ID) {
+				rename(t, filepath.Join(r.repo, ".git"), r.repo+"-git")
+			},
+			allow: func(t *testing.T, r *rig, _ session.ID) {
+				rename(t, r.repo+"-git", filepath.Join(r.repo, ".git"))
+			},
+			want: worktree.CodeNotRepository,
+			gone: ".agents",
+		},
+		"read-only session": {
+			refuse: func(t *testing.T, r *rig, id session.ID) { setMode(t, r, id, sandbox.ReadOnly) },
+			allow:  func(t *testing.T, r *rig, id session.ID) { setMode(t, r, id, sandbox.WorkspaceWrite) },
+			want:   worktree.CodeOutsideRoots,
+			gone:   ".agents",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, worktree.Config{})
+			h := r.session(t)
+			p := must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"}))
+			if err := os.RemoveAll(filepath.Join(r.repo, ".agents")); err != nil {
+				t.Fatal(err)
+			}
+			c.refuse(t, r, h.ID())
+			ops := must(r.Removed(bg, h.ID()))
+			if len(ops) != 1 {
+				t.Fatalf("listed %+v, want the create alone", ops)
+			}
+			_, err := r.Restore(bg, h.ID(), ops[0].ID)
+			wantReason(t, err, c.want)
+			if left := filepath.Join(r.repo, c.gone); exists(left) {
+				t.Fatalf("the refused restore left %s behind", left)
+			}
+			c.allow(t, r, h.ID())
+			if got, err := r.Restore(bg, h.ID(), ops[0].ID); err != nil || !got.Completed || !exists(filepath.Join(p.Path, "a.txt")) {
+				t.Fatalf("restore once it is allowed: %+v %v", got, err)
+			}
+		})
+	}
+}
+
+func rename(t *testing.T, from, to string) {
+	t.Helper()
+	if err := os.Rename(from, to); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func setMode(t *testing.T, r *rig, id session.ID, m sandbox.Mode) {
+	t.Helper()
+	if err := r.res.SetMode(bg, id, m); err != nil {
+		t.Fatal(err)
 	}
 }
 

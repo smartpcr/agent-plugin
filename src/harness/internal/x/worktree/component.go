@@ -27,7 +27,14 @@ var Key = cordis.NewServiceKey[Service](Name)
 // background once loaded, and cleans up after a session that is archived, or
 // deleted by this process or another. Unloading it cancels and awaits what it runs, and removes nothing.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
-	d := Deps{OnCleanup: func(a CleanupArgs) { CleanupChanged.Notify(ctx, a) }}
+	d := Deps{OnCleanup: func(a CleanupArgs) {
+		// A deleted session has no page left that could show what was kept.
+		if a.Status == StatusRetained && a.Reason == ReasonDirty {
+			ctx.Logger().Errorf("%s: worktree %s of session %s is kept: it has uncommitted files %q. By hand: %q",
+				Name, a.Path, a.Session, a.Files, a.Commands)
+		}
+		CleanupChanged.Notify(ctx, a)
+	}}
 	var err error
 	if d.Sessions, err = session.Key.Get(ctx); err != nil {
 		return err

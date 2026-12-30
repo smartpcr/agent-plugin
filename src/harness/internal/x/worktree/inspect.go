@@ -4,11 +4,14 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
@@ -184,4 +187,30 @@ func (s *Seam) Bases(ctx context.Context, id session.ID, query string, limit int
 // Removed implements Service.
 func (s *Seam) Removed(ctx context.Context, id session.ID) ([]Op, error) {
 	return s.j.rows(ctx, func(o Op) bool { return o.Session == id && o.removed() })
+}
+
+// Missing implements Service. The row of a removed checkout is running while a
+// Restore works on it, and uncertain after one that a crash cut short.
+func (s *Seam) Missing(ctx context.Context, id session.ID) (string, error) {
+	st, err := s.Of(ctx, id)
+	if err != nil || st.Current == nil {
+		return "", err
+	}
+	path := st.Current.Path
+	rows, err := s.j.rows(ctx, func(o Op) bool {
+		return o.Session == id && o.Path == path && o.Kind != KindEnter && o.State != Retained
+	})
+	if err != nil || len(rows) == 0 {
+		return "", err
+	}
+	if slices.ContainsFunc(rows, func(o Op) bool { return o.State == Removed }) {
+		return path, nil
+	}
+	fi, err := os.Lstat(path)
+	// A recovery is asked about because the directory was not there: one that is by
+	// now is Restore's, for its policy or for good, and no reason to leave.
+	if errors.Is(err, os.ErrNotExist) || err == nil && fi.IsDir() && workdir.Recovering(ctx) {
+		return path, nil
+	}
+	return "", nil
 }

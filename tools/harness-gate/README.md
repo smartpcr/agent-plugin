@@ -858,6 +858,31 @@ judges it per stage and run kind, so `m5stage.go` dispatches its commands first.
   built, not done, per platform (from the `**Proves.**` lines and the
   `**Done when.**` clauses under each `### DH-D-...` heading of
   `docs/harness/areas` and `docs/harness/libs`). DH-S-58 is the acceptance stage.
+- `guarded --batch 54.7` runs `DH-E-XFORGE-1`, `-2`, `-4`, `DH-E-SUBAGENT-7` and
+  `-XFORGE-3`. Each worktree scenario logs `worktrees before`, `branches before`,
+  `worktrees after` and `branches after`, each as `evidence: <listing>: <repository>:
+  ...`, XFORGE-3 `pull request after` and `merge request after`, as `evidence:
+  <listing>: ...`. The listings are owed for each repository a scenario names and by
+  each route's subtest that logs one. On Linux the scratch directory (`TMPDIR`) must
+  lie outside `/tmp`, which bubblewrap hides from the Git that removes a checkout.
+  On Windows `TEMP` and `TMP` must name a short directory (`C:\t`): the control
+  sockets of the web hosts of XFORGE-2 and -4 lie below it, and a socket's path ends at
+  108 bytes. Its user needs full control of it (`icacls C:\t /grant "*<the user's SID>:(OI)(CI)F"`):
+  under *Modify*, which a directory at a drive's root gives, `dsh sandbox prepare` fails.
+  `DH-E-SUBAGENT-7` needs `DSH_SCENARIO_CODEX_PATH`, a native, signed-in Codex at 0.153.4
+  or later: unset, it ends `dropped (environment unavailable: codex)` and starts nothing.
+  XFORGE-3 needs `DSH_GITHUB_TEST_REPO`
+  and `DSH_GITLAB_TEST_REPO`: with one unset it ends `dropped (environment
+  unavailable: <service>)` and no code host is asked. When both are set the runner
+  first asks `gh auth status` and `glab auth status`. It also needs the recording
+  proxy the sharing scenarios use (`DSH_TLS_PROXY_URL`, `DSH_EXTRA_CA_CERTS`,
+  `DSH_SCENARIO_M5_PROXY_LOG`, `DSH_SCENARIO_M5_PROXY_PROBE`), one that puts the method
+  before each record's URL (`<METHOD> <URL>`, then the body), since that is what tells a
+  read from a write; on Windows `gh` and
+  `glab` trust only the system's certificate store, so the operator adds the proxy's
+  authority there for the run. The scenario puts a forwarding proxy of its own before that
+  one, which reads from the system (`/proc`, or `netstat` and `tasklist`) which program
+  sent each request to a code host. The scenario signs `gh` out and in again.
 - The evidence lint fails a record line holding a secret shape
   (`acceptance/secretscan.go`; named by line, never by value) and a row that ran
   outside the gate venue without a `Versions` (or `External versions`) and an
