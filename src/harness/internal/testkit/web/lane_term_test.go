@@ -61,6 +61,13 @@ func lanePress(sel, done, ready string) string {
 })()`
 }
 
+// laneNewTerm is the expression that presses the side panel's "New terminal"
+// once on a page whose address has the tab before as its side: the press loads
+// the page of the new terminal's tab.
+func laneNewTerm(before string) string {
+	return lanePress("#aside form.side-new button", `new URLSearchParams(location.search).get('side') !== `+strconv.Quote(before), `true`)
+}
+
 // laneFullScreen is a command line of the lane's shell (bash on POSIX, pwsh on
 // Windows) that runs a full-screen program: it switches to the alternate
 // screen and, whenever the terminal's size changes, clears it and writes
@@ -96,9 +103,7 @@ func TestLaneTerminalSurvivesReload(t *testing.T) {
 	r.waitFor(t, "the side panel's toggle pressed", lanePress("#side-toggle", `/[?&]side=t1/.test(location.search)`, `true`))
 	r.waitFor(t, "the side panel's New terminal button", `/[?&]side=t1/.test(location.search) && !!document.querySelector('#aside form.side-new button')`)
 	// A mouse click, as a person's: nothing (the header's toolbar) may cover it.
-	if err := r.b.Click("#aside form.side-new button"); err != nil {
-		t.Fatalf("new terminal: %v", err)
-	}
+	r.waitFor(t, "New terminal pressed", laneNewTerm("t1"))
 	r.waitFor(t, "the attached terminal", `/[?&]side=term(%3A|:)/.test(location.search) && !!`+laneTermFrame)
 	if fit, err := scenario.Eval[bool](r.b, `(() => { const el = (`+laneTermFrame+`).querySelector('dsh-terminal'); const p = el.fit.proposeDimensions(); return !!p && p.cols === el.term.cols && p.rows === el.term.rows; })()`); err != nil || !fit {
 		t.Errorf("the terminal does not fit its pane (%v)", err)
