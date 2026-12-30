@@ -20,7 +20,6 @@ import (
 // its first act and exits runs nothing before holdTree has put it in its job,
 // and the grandchild dies with the job although its parent is gone.
 func TestHoldTreeOwnsAnImmediateGrandchild(t *testing.T) {
-	t.Parallel()
 	dir := t.TempDir()
 	started, late := filepath.Join(dir, "started"), filepath.Join(dir, "late")
 	script := filepath.Join(dir, "spawn.cmd")
