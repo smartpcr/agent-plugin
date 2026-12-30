@@ -1306,6 +1306,17 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_rehearsal_finding_repair_recovery_built_program_cleanup_wait_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
   quoted in the body of #1050 under *Filtered e2e command (P-195)*.
+- `rehearsal_finding_repair_recovery_browser_lane_sharing_endpoint_typing_repair_on_main` (prefix `ept`) proves Stage
+  23.3 (P-277): two browser tests set the sharing endpoint and press its Save in one evaluation, so that a redraw of the
+  section cannot take the field away. Scenario 1 checks out #1055's head and runs both tests ten times while an overlay
+  outside it redraws the section every 10 ms, so it needs the Windows lane machine and Chrome. Scenario 2 reads the
+  change in git. Scenario 3 holds #1055's *Endpoint typing repair (P-277)* block to git and to its hosted run and judges
+  the quoted runs again; it does not make them again. All need a full-history clone and fetch `origin/main`; scenario 3
+  also needs a signed-in `gh`. All fail elsewhere rather than skip. `testdata/ept/forced_probe.txt` is the probe of that
+  block. The judge of a run is `hsc`'s. `TestEpt*` hold the negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_rehearsal_finding_repair_recovery_browser_lane_sharing_endpoint_typing_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+  This is also the recorded run. Its output is not committed (P-195 (3)): it is quoted in the body of #1055 under
+  *Filtered e2e command (P-195)*.
 - `rehearsal_finding_repair_recovery_upload_resume_language_and_host_notice_repair_on_main` (prefix `uln`) proves
   Stage 23.1 (P-273): a confirmed upload with a masked value goes on after a kill, the owner's language follows every
   browser, and an open page keeps its host notice through a normal stop. Scenarios 1 to 6 run the product from two
