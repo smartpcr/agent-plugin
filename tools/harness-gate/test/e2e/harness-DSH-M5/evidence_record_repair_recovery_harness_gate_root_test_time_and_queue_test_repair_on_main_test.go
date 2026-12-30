@@ -427,7 +427,7 @@ type rttProof struct {
 	runs             []rttRun
 	refusals, setups rttList
 	replaced         rttList
-	quoted           []string // every line inside a fence
+	quoted           []string // every line inside a fence, and any other line that matches rttLeftRe
 }
 
 var (
@@ -442,6 +442,8 @@ var (
 	rttFailRe   = regexp.MustCompile(`^( *)--- FAIL: (\S+) \([0-9.]+s\)$`)
 	rttSumRe    = regexp.MustCompile("`[0-9a-fA-F]{64}`")
 	rttSweptRe  = regexp.MustCompile(`^lanerun: swept \d+ processes$`)
+	rttLeftRe   = regexp.MustCompile(`lanerun: tree not emptied|tree not emptied:`)
+	rttExit123  = regexp.MustCompile("\\bexit(?: code)?:? `?123\\b")
 	rttAgentRe  = regexp.MustCompile(`(?i)\bcause:.*\b(command line|path|log name|build|worktree|clone|script)\b`)
 	rttReasonRe = regexp.MustCompile(`\breason: *\S`)
 	rttListRe   = regexp.MustCompile(`\b(panic|fail) lines:`)
@@ -497,6 +499,9 @@ func rttRead(block string) (*rttProof, error) {
 		}
 		if l == "" {
 			continue
+		}
+		if rttLeftRe.MatchString(l) {
+			p.quoted = append(p.quoted, l)
 		}
 		intro = l
 		label, rest, _ := strings.Cut(l, ": ")
@@ -674,8 +679,18 @@ func (l rttList) given(name string) error {
 	return nil
 }
 
+// noneLeft wants no try that left a process: P-269 (5) starts nothing after an exit 123.
+func (l rttList) noneLeft() error {
+	for _, it := range l.items {
+		if rttExit123.MatchString(it) {
+			return fmt.Errorf("a try before the proof left a process: %s", it)
+		}
+	}
+	return nil
+}
+
 func (p *rttProof) refused() error {
-	if err := errors.Join(p.refusals.given("refusals"), p.setups.given("set-up failures")); err != nil {
+	if err := errors.Join(p.refusals.given("refusals"), p.setups.given("set-up failures"), p.refusals.noneLeft(), p.setups.noneLeft()); err != nil {
 		return err
 	}
 	code, lock := regexp.MustCompile(`\bexit(?: code)?:? (\d+)\b`), []string{"121", "124", "125"}
@@ -882,7 +897,7 @@ func rttPairs(item string) (int, error) {
 }
 
 func (p *rttProof) replacedOK() error {
-	if err := p.replaced.given("replaced logs of C"); err != nil {
+	if err := errors.Join(p.replaced.given("replaced logs of C"), p.replaced.noneLeft()); err != nil {
 		return err
 	}
 	ended, cut, outside := 0, 0, 0
@@ -1099,6 +1114,10 @@ func TestGateRootTestProofIsReadStrictly(t *testing.T) {
 	}
 	lists := "with `ended:`, reason: run 9 (c), outside failure\n  panic lines: none\n  fail lines: `--- FAIL: TestOutside (1.00s)`"
 
+	setup := func(text string) string {
+		return strings.Replace(good, "set-up failures: none", "set-up failures:\n\n- `ccccccc-20261229T010203Z-1`, "+text, 1)
+	}
+
 	for name, block := range map[string]string{
 		"complete":                      good,
 		"B valid by the six tests":      edit(5, "exit code: 0", "exit code: 1", "fail lines: none", fails(rttSix[0])),
@@ -1107,7 +1126,8 @@ func TestGateRootTestProofIsReadStrictly(t *testing.T) {
 		"one replaced log":              replaced(1, lists),
 		"a replaced log with fences":    replaced(1, "with `ended:`, reason: run 5\n  panic lines:\n\n  ```\n  panic: boom\n  ```\n\n  fail lines:\n\n  ```\n  --- FAIL: TestX (1.00s)\n  ```"),
 		"two replaced logs not ended":   replaced(2, "without `ended:`, reason: exit 122"),
-		"a set-up failure of the agent": strings.Replace(good, "set-up failures: none", "set-up failures:\n\n- `ccccccc-20261229T010203Z-1`, exit 2, `lanerun: error: x`, cause: a wrong path", 1),
+		"a set-up failure of the agent": setup("exit 2, `lanerun: error: x`, cause: a wrong path"),
+		"a log said to leave nothing":   replaced(1, "without `ended:`, reason: exit 122, no `tree not emptied`"),
 	} {
 		if err := rttJudge(block); err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -1128,6 +1148,11 @@ func TestGateRootTestProofIsReadStrictly(t *testing.T) {
 		"replaced, not ended, bare":     replaced(1, "without `ended:`, reason: exit 122\n  panic lines:\n  fail lines: none"),
 		"replaced, an empty reason":     replaced(1, "with `ended:`, reason:\n  panic lines: none\n  fail lines: none"),
 		"a process left, in a list":     replaced(1, lists+"\n\n  ```\n  lanerun: tree not emptied: [7]\n  ```"),
+		"replaced, a process left":      replaced(1, "without `ended:`, reason: `lanerun: tree not emptied: [7]`"),
+		"replaced, exit 123":            replaced(1, "without `ended:`, reason: exit 123"),
+		"set-up, a process left":        setup("exit 2, error line `lanerun: tree not emptied: [7]`, cause: the script"),
+		"set-up, exit 123":              setup("exit 123, error line `lanerun: error: x`, cause: the script"),
+		"a process left, in the text":   strings.Replace(good, "**Supervisor logs**\n", "**Supervisor logs**\n\nOne log holds `lanerun: tree not emptied: [7]`.\n", 1),
 		"the ratio above 60%":           edit(6, "50.000 s", "71.000 s"),
 		"(a) failed in WSL":             edit(2, "exit code: 0", "exit code: 1"),
 		"a missing FAIL list":           edit(6, "fail lines: none", ""),
@@ -1152,7 +1177,7 @@ func TestGateRootTestProofIsReadStrictly(t *testing.T) {
 		"no lock":                       strings.Replace(good, "lanerun: acquired after 0.0 s\n", "", 1),
 		"a launch name used twice":      strings.Replace(good, "010203Z-1`, exit 121", "010203Z-2`, exit 121", 1),
 		"no word on refusals":           strings.Replace(good, "refusals:\n", "", 1),
-		"the lock error as the cause":   strings.Replace(good, "set-up failures: none", "set-up failures:\n\n- `ccccccc-20261229T010203Z-1`, exit 120, `lanerun: lock error: x`, cause: access denied", 1),
+		"the lock error as the cause":   setup("exit 120, `lanerun: lock error: x`, cause: access denied"),
 		"another hold in WSL":           strings.Replace(good, rttHolds["c"], rttHolds["a"], 1),
 		"a process left":                strings.Replace(good, "lanerun: swept 0 processes\n", "lanerun: swept 0 processes\nlanerun: tree not emptied: [7]\n", 1),
 		"no swept line":                 strings.Replace(good, "lanerun: swept 0 processes\n", "", 1),
