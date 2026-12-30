@@ -1,0 +1,51 @@
+//line probe.go:1
+// laneProbe redraws #aside once, as the host serves it now, when PROBE is site.
+func laneProbe(t *testing.T, r *laneRun, site string) {
+	if os.Getenv("PROBE") != site {
+		return
+	}
+	out, err := scenario.Eval[string](r.b, `(() => { try {
+  const old = document.querySelector('#aside');
+  const q = new XMLHttpRequest();
+  q.open('GET', location.href, false);
+  q.send();
+  const a = new DOMParser().parseFromString(q.responseText, 'text/html').querySelector('#aside');
+  if (!a) return 'redraws=0 error=no #aside served';
+  htmx.swap('#aside', a.outerHTML, {swapStyle: 'outerHTML'});
+  return 'redraws=1 error=' + (old && !old.isConnected ? '' : 'the old #aside stayed');
+} catch (e) { return 'redraws=0 error=' + e; } })()`)
+	if err != nil {
+		out = "redraws=0 error=" + err.Error()
+	}
+	t.Logf("PROBE site=%s %s", site, out)
+	if site == "SENT" && os.Getenv("PROBE_TWICE") != "" {
+		laneProbeType(t, r, "lanemark", "laneTwice")
+	}
+}
+
+// laneProbeType types "echo <word>" once, by the rule of P-274 (4) with a mark of its own.
+func laneProbeType(t *testing.T, r *laneRun, word, mark string) {
+	island := `(` + laneTermFrame + `)?.querySelector('dsh-terminal')`
+	r.waitFor(t, "the probe's "+word+" typed", `(() => { if (window.`+mark+`) return true; const el = `+island+`; if (!el?.matches('[data-state="connected"][data-owner="true"]') || el.term.options.disableStdin || el.ws?.readyState !== WebSocket.OPEN) return false; window.`+mark+` = true; el.term.input('echo `+word+`\r', true); return true; })()`)
+}
+
+// laneProbeCount counts, once the line "lanefence" shows, the lines that are exactly "lanemark".
+func laneProbeCount(t *testing.T, r *laneRun) {
+	if os.Getenv("PROBE") != "SENT" {
+		return
+	}
+	laneProbeType(t, r, "lanefence", "laneFenced")
+	r.waitFor(t, "the probe's fence", `(() => {
+  const b = (`+laneTermFrame+`)?.querySelector('dsh-terminal')?.term.buffer.active;
+  const lines = [];
+  for (let i = 0; b && i < b.length; i++) lines.push(b.getLine(i).translateToString(true).trimEnd());
+  if (!lines.includes('lanefence')) return false;
+  window.laneOutputs = lines.filter((l) => l === 'lanemark').length;
+  return true;
+})()`)
+	n, err := scenario.Eval[int](r.b, `window.laneOutputs`)
+	if err != nil {
+		t.Fatalf("SENT count: %v", err)
+	}
+	t.Logf("SENT outputs=%d", n)
+}
