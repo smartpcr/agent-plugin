@@ -1,0 +1,14 @@
+2026-12-29T13:52:12Z limits: affinity 0xFFFF, GOFLAGS=-p=16, GOMAXPROCS=16, CARGO_BUILD_JOBS=16, RUST_TEST_THREADS=16; GIT_CONFIG_* cleared
+2026-12-29T13:52:35Z evidence commit E: ecfa5c9628498c42ae40aea7934e015f66f58f40
+2026-12-29T13:52:37Z tree src/harness a917ecfb484a2b23ad1ce7083deb5037ae88f57f
+2026-12-29T13:52:37Z tree tools/harness-gate f976da89a57d6c3a3c16c7680d3470d29b36e3e3
+2026-12-29T13:52:37Z tree docs a4af2e665f85ab64f575dbf7ed8f4b578bd02e23
+2026-12-29T13:52:37Z git merge-base --is-ancestor f6aeb1a1a3ea346a30eeb9041316e1ae5cb6f1ea ecfa5c9628498c42ae40aea7934e015f66f58f40 : exit 0
+2026-12-29T13:52:37Z git merge-base --is-ancestor d77b500ed5d15fc39b29c2416c89cc569d11c80a ecfa5c9628498c42ae40aea7934e015f66f58f40 : exit 0
+2026-12-29T13:52:37Z git merge-base --is-ancestor 668fd4db1f0bfcac405234bfb2be89db2f985974 ecfa5c9628498c42ae40aea7934e015f66f58f40 : exit 0
+2026-12-29T13:52:39Z wsl lane starts, log E:\work\lanes\s75-i6\wsl-ecfa5c9.log
+2026-12-29T13:53:23Z wsl lane: preflight passed: ext4 checkout, uid 1000, go1.27.5, CC=gcc, clean tree, TMPDIR=/tmp
+2026-12-29T13:54:18Z harness-gate: gate 1/14 gofmt -- every Go file is gofmt-formatted
+2026-12-29T13:54:19Z harness-gate: gate 2/14 vet -- go vet and the project's own analyzers (nosleep, onespawn, cleanup, fuzzcheck, rootcall, typeassert, scenarioimport, lintignore), also on the e2e layer; prints the //lint:ignore exception total
+2026-12-29T13:55:36Z harness-gate: gate 3/14 staticcheck -- the pinned staticcheck per module, with -tags= and -tags=replay,scenario,bench
+2026-12-29T13:56:14Z harness-gate: gate 4/14 modules -- go mod tidy -diff and go mod verify per module, the module rules (RM-1..RM-4), a reason on every pin (RM-10) and the architecture rules of each build tag over the dsh graph (M5-TC-57) and, through archcheck -surface -routes, over the surface the reader extracts from the source (surface.Read) merged with the routes TestRouteSurface reads from the live web compositions (C242 rules 5, 6, 9 and 10)

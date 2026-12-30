@@ -22,6 +22,13 @@ import (
 // value to a call of a function outside the module gets an edge to each module
 // function the library may call on its behalf through that value (flow.go).
 func (p *Program) Calls() []Call {
+	calls, _ := p.calls((*flow).callbacks)
+	return calls
+}
+
+// calls is Calls with trace following each value handed to a library: callbacks,
+// or the direct trace the tests compare it with. It returns the flow used too.
+func (p *Program) calls(trace func(f *flow, from *ssa.Function, v ssa.Value, seen map[callback]bool)) ([]Call, *flow) {
 	seen := map[Call]bool{}
 	var calls []Call
 	add := func(from, to *ssa.Function) {
@@ -60,10 +67,10 @@ func (p *Program) Calls() []Call {
 					continue
 				}
 				if c.IsInvoke() {
-					f.callbacks(fn, c.Value, map[callback]bool{})
+					trace(f, fn, c.Value, map[callback]bool{})
 				}
 				for _, arg := range c.Args {
-					f.callbacks(fn, arg, map[callback]bool{})
+					trace(f, fn, arg, map[callback]bool{})
 				}
 			}
 		}
@@ -74,7 +81,7 @@ func (p *Program) Calls() []Call {
 		}
 		return strings.Compare(a.To, b.To)
 	})
-	return calls
+	return calls, f
 }
 
 func (p *Program) inModule(fn *ssa.Function) bool {

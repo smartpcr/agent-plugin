@@ -1,0 +1,12 @@
+run: t1
+reader: 39e0a5ca94c739aa6132c86ac1ad049ded785a2d
+tree: c7ed00bc38894cdbe22d4bc94750c3c963cf611d
+host: wsl
+tag: dsh_bedrock
+command: GOWORK=off GOPROXY=off /home/dsh/p268/39e0a5c/tools/harness-gate/p268read/p268read /home/dsh/p268/c7ed00b/src/harness dsh_bedrock /mnt/e/work/lanes/p268-149a1cc/out/t1-wsl-39e0a5c-c7ed00b-dsh_bedrock.json
+started: 2026-12-29T20:55:36.240Z
+output: /mnt/e/work/lanes/p268-149a1cc/out/t1-wsl-39e0a5c-c7ed00b-dsh_bedrock.json, 9443424 bytes, SHA-256 875530A797AED2189270B4EB8602C2E2CE0BEE7E899B99A2C7770DFA5A522074
+ended: 2026-12-29T21:00:18.344Z
+exit: 0
+peak-memory: 6142296064 bytes (resident set of the largest process of the run)
+sha256: 4fd6781cf57033040e85be385887316b0f09e365ab61b7ae1b27dc40c49c2bbb

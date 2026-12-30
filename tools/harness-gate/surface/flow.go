@@ -67,6 +67,13 @@ type flow struct {
 	closures     map[*ssa.Function][]*ssa.MakeClosure
 	frames       map[frame]*frame
 
+	// The trace of a stored value (stored.go).
+	nodes  map[storedKey]*storedNode
+	open   []*storedNode
+	cur    *storedNode
+	visits int // values stepped
+	sets   funcSets
+
 	// The methods of each module type a library function calls in the VTA
 	// graph.
 	libByRecv map[*types.TypeName][]*ssa.Function
@@ -81,6 +88,8 @@ func (p *Program) newFlow(add func(from, to *ssa.Function)) *flow {
 		fields:       map[fieldKey][]ssa.Value{},
 		closures:     map[*ssa.Function][]*ssa.MakeClosure{},
 		frames:       map[frame]*frame{},
+		nodes:        map[storedKey]*storedNode{},
+		sets:         newFuncSets(),
 		libByRecv:    map[*types.TypeName][]*ssa.Function{},
 	}
 	for fn := range ssautil.AllFunctions(p.SSA) {
@@ -205,11 +214,25 @@ func (f *flow) callbacks(from *ssa.Function, v ssa.Value, seen map[callback]bool
 }
 
 func (f *flow) trace(from *ssa.Function, v ssa.Value, stored bool, ctx *frame, seen map[callback]bool) {
+	if v == nil {
+		return
+	}
+	if stored {
+		f.traceStored(from, v, ctx, seen)
+		return
+	}
 	key := callback{from, v, stored, ctx}
-	if v == nil || seen[key] {
+	if seen[key] {
 		return
 	}
 	seen[key] = true
+	f.step(from, v, stored, ctx, seen)
+}
+
+// step follows v one step back to the values it can hold: the body of trace
+// and of visit, which differ only in what they do with a value already met.
+func (f *flow) step(from *ssa.Function, v ssa.Value, stored bool, ctx *frame, seen map[callback]bool) {
+	f.visits++
 	follow := func(vals []ssa.Value, ok, st bool) {
 		if !ok {
 			f.unresolved(from, v)
@@ -232,7 +255,7 @@ func (f *flow) trace(from *ssa.Function, v ssa.Value, stored bool, ctx *frame, s
 		f.trace(from, x.Fn, stored, ctx, seen)
 	case *ssa.Function:
 		if f.p.inModule(x) {
-			f.add(from, x)
+			f.emit(from, x)
 		}
 	case *ssa.Const:
 		// nil holds no function.
@@ -592,7 +615,7 @@ func (f *flow) unresolved(from *ssa.Function, v ssa.Value) {
 func (f *flow) methods(from *ssa.Function, t types.Type) {
 	if tn := typeName(t); tn != nil {
 		for _, g := range f.libByRecv[tn] {
-			f.add(from, g)
+			f.emit(from, g)
 		}
 	}
 }
