@@ -2,6 +2,7 @@ package shell_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -38,11 +39,21 @@ func (q *queue) Replace(_ string, draw func() (ui.SafeHTML, error)) {
 
 // Once the app is stopping the shell draws nothing on a page: not on a stream
 // that opens then, not on a change, and not in a redraw that was queued before
-// the stop and is written after it.
+// the stop and is written after it, which calls no contribution. A redraw that
+// was drawing when the stop came writes nothing either.
 func TestAStoppingHostDrawsNothing(t *testing.T) {
 	root, s := testkit.Tree(t), shell.New()
+	rendered, whileDrawing := 0, func() {}
 	f, err := root.Apply("shell", func(ctx *cordis.Context) error {
-		return s.Declare(ctx, shell.Region{Name: shell.RegionNotices, Kind: shell.List})
+		if err := s.Declare(ctx, shell.Region{Name: shell.RegionNotices, Kind: shell.List}); err != nil {
+			return err
+		}
+		return s.Contribute(ctx, shell.Contribution{Region: shell.RegionNotices, ID: "counted",
+			Render: func(context.Context, ui.Req, shell.Scope, ui.SafeHTML) (ui.SafeHTML, error) {
+				rendered++
+				whileDrawing()
+				return mark("<p>counted</p>"), nil
+			}})
 	})
 	if err != nil || f.Wait() != nil {
 		t.Fatal(err, f.Wait())
@@ -61,7 +72,8 @@ func TestAStoppingHostDrawsNothing(t *testing.T) {
 		return q
 	}
 	q := open()
-	regions := len(q.drawn)
+	opened := q.drawn
+	regions := len(opened)
 	if regions == 0 {
 		t.Fatal("a stream that opens on a running host is not drawn")
 	}
@@ -72,7 +84,16 @@ func TestAStoppingHostDrawsNothing(t *testing.T) {
 	}
 	sh.ch <- struct{}{}
 	sh.ch <- struct{}{} // taken once the first change is queued
-	close(stopping)
+	whileDrawing = sync.OnceFunc(func() { close(stopping) })
+	rendered = 0
+	for i, draw := range opened {
+		if h, err := draw(); err != nil || (rendered > 0 && h.String() != "") {
+			t.Errorf("region %d, drawing when the stop came, writes %q (%v)", i, h, err)
+		}
+	}
+	if rendered != 1 {
+		t.Fatalf("the contribution was drawn %d times up to the stop, want once", rendered)
+	}
 	sh.ch <- struct{}{} // taken once the second one is handled, on either side of the stop
 	queued := len(q.drawn)
 	if queued < 2*regions {
@@ -82,6 +103,9 @@ func TestAStoppingHostDrawsNothing(t *testing.T) {
 		if h, err := draw(); err != nil || h.String() != "" {
 			t.Errorf("redraw %d, queued before the stop, writes %q (%v) after it", i, h, err)
 		}
+	}
+	if rendered != 1 {
+		t.Errorf("redraws after the stop drew the contribution %d times", rendered-1)
 	}
 	sh.ch <- struct{}{}
 	if n := len(q.drawn) - queued; n != 0 {

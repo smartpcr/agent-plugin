@@ -25,11 +25,19 @@ type Redactor struct {
 }
 
 // Masker gives what masks the secret store's values: each call looks the store
-// up as it is mounted now and returns every value it has released, empty with
-// no store. A pass over a session's records takes one snapshot before its first
-// record and masks every record with it.
+// up as it is mounted now and returns every value it has released, with the
+// store itself; with no store the snapshot is empty and the store nil. A pass
+// over a session's records takes one snapshot before its first record and masks
+// every record with it.
 type Masker interface {
-	Snapshot() secret.Snapshot
+	Snapshot() (secret.Snapshot, *secret.Store)
+}
+
+// look is one lookup of the secret store: the store, nil when none is mounted,
+// and what it had released.
+type look struct {
+	known secret.Snapshot
+	store *secret.Store
 }
 
 // BaselineID is the baseline redactor's id; it always runs, and runs last.
@@ -115,12 +123,13 @@ func (g *Registry) rules(known secret.Snapshot) []Redactor {
 	return append(append(make([]Redactor, 0, len(g.list)+1), g.list...), Baseline(known))
 }
 
-// snapshot is the masker's: the values released now by the store mounted now.
-func (g *Registry) snapshot() secret.Snapshot {
+// look looks the masker's store up as it is mounted now.
+func (g *Registry) look() look {
 	if g.masker == nil {
-		return secret.Snapshot{}
+		return look{}
 	}
-	return g.masker.Snapshot()
+	known, st := g.masker.Snapshot()
+	return look{known, st}
 }
 
 func fingerprint(rules []Redactor) string {

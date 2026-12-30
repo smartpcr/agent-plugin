@@ -76,10 +76,12 @@ func redraw(s Shell, sub stream.Subscription, stopping <-chan struct{}) {
 			sc.Key = sub.Env().Side
 		}
 		sub.Replace("#"+r.id, func() (ui.SafeHTML, error) {
+			// The page ignores an empty event.
+			if closed(stopping) {
+				return ui.SafeHTML{}, nil
+			}
 			inner := s.RenderRegion(sub.Context(), sub.Env(), r.region, sc, ui.SafeHTML{})
-			// Asked after drawing: a composition drawn while the app was not
-			// stopping yet had lost nothing to the unload. The page ignores an
-			// empty event.
+			// Asked again after drawing: the unload may have begun meanwhile.
 			if closed(stopping) {
 				return ui.SafeHTML{}, nil
 			}

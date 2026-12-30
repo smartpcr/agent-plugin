@@ -186,9 +186,9 @@ func ResumeAll(ctx context.Context, s *Service, st store.Store) (int, error) {
 // the snapshot is empty (the baseline's patterns still apply).
 type secretMasker struct{ ctx *cordis.Context }
 
-func (m secretMasker) Snapshot() secret.Snapshot {
+func (m secretMasker) Snapshot() (secret.Snapshot, *secret.Store) {
 	st, _ := secret.Key.Lookup(m.ctx)
-	return st.Snapshot()
+	return st.Snapshot(), st
 }
 
 // logHandler writes the uploader's diagnostics to the fiber's logger.
