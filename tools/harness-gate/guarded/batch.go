@@ -84,6 +84,10 @@ type Batch struct {
 	// for the run to the IDs that need it. While its input is unset those IDs are
 	// recorded dropped and start nothing; the others run (harness:DSH-M5 D-M5-5).
 	Provided map[string]ProvidedService
+	// OwnPreflights is set when each scenario preflights its provided services
+	// itself: the runner only asks that their inputs are set, and names every one
+	// that is not (Missing).
+	OwnPreflights bool
 	// CredentialPolicy are IDs of the batch that need a vendor credential the
 	// credential policy withholds: they start nothing and are recorded
 	// closure.ResultCredentialPolicy (harness:DSH-M5 D-M5-3).
@@ -127,6 +131,8 @@ const M4Story = "harness:DSH-M4"
 // Batches are the guarded batches "harness-gate guarded --batch" runs
 // (harness:DSH-M4 implementation-plan Stages 3.5 and 3.6; e2e-scenarios.md Phase 5).
 var Batches = map[string]Batch{
+	"50.9":  batch509,
+	"50.9u": batch509u,
 	"27.8": {
 		Step: "27.8", Story: M4Story, Stage: "DH-S-27",
 		IDs:         []string{"DH-E-FS-4", "DH-E-CLI-1", "DH-E-CLI-2", "DH-E-VIEW-2"},
@@ -242,52 +248,13 @@ var Batches = map[string]Batch{
 		Environment: "scratch homes and plugin dirs, pinned Chrome and the signed-in Claude Code route",
 		SecretScan:  true,
 		Provided: map[string]ProvidedService{
-			"hosted-oauth-mcp": {Input: HostedMCPInput, IDs: []string{"DH-E-CONNECT-3", "DH-E-UISET-5"}, Account: "hosted test account", Probe: probeDiscovery},
+			"hosted-oauth-mcp": {Input: HostedMCPInput, IDs: []string{"DH-E-CONNECT-3", "DH-E-UISET-5"}, Account: "hosted test account"},
 		},
 		Listings: map[string][]string{
 			"DH-E-BOOT-5":    {ListPluginsBefore, ListPluginsAfter, ListCopiesAfter, ListVersions},
 			"DH-E-EXT-3":     {ListPluginsBefore, ListPluginsAfter, ListCopiesAfter, ListVersions},
 			"DH-E-CONNECT-3": {ListLinked, ListUnlinked, ListVersions},
 			"DH-E-UISET-5":   {ListLinked, ListUnlinked, ListVersions},
-		},
-	},
-	// harness:DSH-M5 Stage 3.8: real upstream sessions imported into a scratch home,
-	// a vendor upload seen by a capturing proxy, and a second device following a
-	// session across an update. Step 50.9's updater scenario is batch 50.9u.
-	"50.9": {
-		Step: "50.9", Story: closure.M5Story, Stage: "DH-S-50",
-		IDs:              []string{"DH-E-STORE-3", "DH-E-STORE-4", "DH-E-VIEW-4", "DH-E-WEBAPP-3"},
-		Lanes:            []Lane{WSL},
-		Environment:      "scratch homes, capturing proxy and second device",
-		SecretScan:       true,
-		CredentialPolicy: []string{"DH-E-STORE-4"},
-		Provided: map[string]ProvidedService{
-			"upstream-sessions":      {Input: UpstreamSessionsInput, IDs: []string{"DH-E-STORE-3"}},
-			"vendor-upload-endpoint": {Input: VendorUploadInput, IDs: []string{"DH-E-VIEW-4"}, Account: "opted-in vendor test account"},
-			"tls-proxy":              {Input: TLSProxyInput, IDs: []string{"DH-E-VIEW-4"}},
-			"second-machine-browser": {Input: SecondBrowserInput, IDs: []string{"DH-E-WEBAPP-3"}},
-			"published-release":      {Input: UpdateFeedInput, IDs: []string{"DH-E-WEBAPP-3"}},
-		},
-		Listings: map[string][]string{
-			"DH-E-STORE-3":  {ListHomeBefore, ListHomeAfter, ListVersions},
-			"DH-E-VIEW-4":   {ListUploadsBefore, ListUploadsAfter, ListVersions},
-			"DH-E-WEBAPP-3": {ListBinaryBefore, ListBinaryAfter, ListVersions},
-		},
-	},
-	// The updater third of step 50.9, on both lanes: WSL on the lane machine, Windows
-	// in the hosted updater2-windows job, which signs its candidates (P-32 (i)).
-	"50.9u": {
-		Key: "50.9u", Step: "50.9", Story: closure.M5Story, Stage: "DH-S-50",
-		IDs:         []string{"DH-E-ELECTRONUPDATER-2"},
-		Lanes:       []Lane{WSL, Windows},
-		Environment: "scratch home and private test-key feed of N and N+1",
-		MacOS:       true,
-		SecretScan:  true,
-		Provided: map[string]ProvidedService{
-			"published-release": {Input: UpdateFeedInput, IDs: []string{"DH-E-ELECTRONUPDATER-2"}},
-		},
-		Listings: map[string][]string{
-			"DH-E-ELECTRONUPDATER-2": {ListBinaryBefore, ListBinaryAfter, ListVersions},
 		},
 	},
 }

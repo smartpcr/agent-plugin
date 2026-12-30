@@ -33,8 +33,9 @@ const (
 //
 // Given two machines on one network with a browser on each, release N serving
 // TLS under a certificate the second machine trusts, and N+1 beside it. When (1)
-// the host is started and opened here, `dsh web --no-open` runs again and the
-// second machine opens the link the running host printed; (2) a message is sent
+// the host is started and opened here, `dsh web --no-open` runs again, the owner
+// chooses a language in Settings, General, and the second machine, whose browser
+// asks for another, opens the link the running host printed; (2) a message is sent
 // here; (3) a draft is typed there; (4) the host is stopped, N+1 is put in the
 // place of N by hand and started. Then (1) both show the session, the second
 // command said where to look and printed no link, the first page shows a sign-in
@@ -57,10 +58,10 @@ const (
 // Inputs: DSH_SECOND_BROWSER_URL (the DevTools address of the second machine's
 // Chromium), DSH_UPDATE_FEED_URL (N under previous/stable, N+1 under stable, as
 // in DH-E-ELECTRONUPDATER-2), DSH_SCENARIO_WEBAPP3_LAYER (the web profile's layer
-// over {workspace}: a fixed network address, the certificate, the owner's
-// language and the model route), DSH_SCENARIO_WEBAPP3_ROUTE and _MODEL,
-// DSH_SCENARIO_WEBAPP3_LANG (the owner's language, one the second browser does
-// not ask for) and DSH_SCENARIO_WEBAPP3_CLEANUP.
+// over {workspace}: a fixed network address, the certificate and the model
+// route, and no language), DSH_SCENARIO_WEBAPP3_ROUTE and _MODEL,
+// DSH_SCENARIO_WEBAPP3_LANG (the language the owner chooses, one the second
+// browser does not ask for) and DSH_SCENARIO_WEBAPP3_CLEANUP.
 //
 //dsh:scenario DH-E-WEBAPP-3
 func TestASecondDeviceFollowsTheSessionAndAReplacedHostOffersAReload(t *testing.T) {
@@ -120,6 +121,22 @@ func TestASecondDeviceFollowsTheSessionAndAReplacedHostOffersAReload(t *testing.
 			}
 			return ""
 		})
+		// The owner chooses the language here before the second machine signs in (P-273 (7)).
+		if err := first.active(t).Navigate(origin + "/settings?section=general"); err != nil {
+			t.Fatalf("(1) opening Settings, General: %v", err)
+		}
+		first.awaitTrue(t, time.Minute, "(1) the language choice in Settings, General", `document.readyState === 'complete' && document.querySelector('#general-language-choice')`)
+		// A layer or a cookie that carried the language would show it already.
+		var own string
+		first.eval(t, fmt.Sprintf(`(() => { document.querySelector('#general-language-choice').value = %s; return document.documentElement.lang; })()`, jsString(lang)), &own)
+		if own == lang {
+			t.Errorf("(1) the first page is in %q before the owner chooses it", own)
+		}
+		if err := first.active(t).Click("#general-language-apply"); err != nil {
+			t.Fatalf("(1) choosing the language %q: %v", lang, err)
+		}
+		first.awaitTrue(t, time.Minute, "(1) the first page in the owner's language", fmt.Sprintf(`document.readyState === 'complete' && document.documentElement.lang === %s`, jsString(lang)))
+		first.openSession(t, origin, sid)
 		second.signIn(t, link)
 		for name, c := range map[string]*chromium{"first": first, "second": second} {
 			c.awaitTrue(t, time.Minute, "(1) the session list on the "+name+" machine", fmt.Sprintf(`document.querySelector('#nav-list a[href*=%s]')`, jsString("/sessions/"+sid)))

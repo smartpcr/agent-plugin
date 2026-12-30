@@ -22,16 +22,6 @@ type ProvidedService struct {
 	Input   string
 	IDs     []string
 	Account string
-	// Probe checks the service at the input's value before any scenario starts and
-	// says what it saw; neither that nor its error holds the value. Nil: the
-	// scenarios that need the service preflight it themselves.
-	Probe func(ctx context.Context, value string) (string, error)
-}
-
-// probeDiscovery is Discover as a Probe.
-func probeDiscovery(ctx context.Context, value string) (string, error) {
-	_, err := Discover(ctx, http.DefaultClient, value)
-	return "the discovery document loads", err
 }
 
 // HostedMCPInput names the hosted OAuth MCP service of the test account
@@ -47,34 +37,13 @@ const (
 	ListUnlinked      = "authorisations after unlink"
 )
 
-// The inputs of batches 50.9 and 50.9u (harness:DSH-M5 e2e-scenarios.md "DH-S-50"):
-// a directory of real upstream session files, the vendor's upload endpoint, the
-// capturing proxy in front of it, the second machine's browser and the private
-// test-key release feed.
-const (
-	UpstreamSessionsInput = "DSH_UPSTREAM_SESSIONS_DIR"
-	VendorUploadInput     = "DSH_VENDOR_UPLOAD_URL"
-	TLSProxyInput         = "DSH_TLS_PROXY_URL"
-	SecondBrowserInput    = "DSH_SECOND_BROWSER_URL"
-	UpdateFeedInput       = "DSH_UPDATE_FEED_URL"
-)
-
-// The listings of batches 50.9 and 50.9u, as their scenarios log them.
-const (
-	ListHomeBefore    = "home before import"
-	ListHomeAfter     = "home after import"
-	ListUploadsBefore = "uploads captured before consent"
-	ListUploadsAfter  = "uploads captured after consent"
-	ListBinaryBefore  = "binary sha256 before update"
-	ListBinaryAfter   = "binary sha256 after update"
-)
-
 // ListVersions is the evidence line that names the external programs of a run,
 // each as "<program> <version>": the Versions cell of its record row.
 const ListVersions = "versions"
 
 // AccountClass is the class of the account id runs on, never the account: the
-// client's own sign-in, a provided test account, or "no account" (the evidence lint refuses "none").
+// client's own sign-in, a provided test account, or acceptance.AccountClass's label
+// of a scenario without a credential: the records gate reads a bare "none" as unnamed.
 func (b Batch) AccountClass(id string) string {
 	if _, ok := RoutePreflight[id]; ok {
 		return "signed-in-route"
@@ -84,25 +53,26 @@ func (b Batch) AccountClass(id string) string {
 			return svc.Account
 		}
 	}
-	return "no account"
+	return "none (keyless)"
 }
 
-// Unprovided names, for each ID of run that cannot start, every service it needs that
-// nobody provided, sorted: the service's input is unset in lookup.
-func (b Batch) Unprovided(run []string, lookup func(string) (string, bool)) map[string][]string {
-	missing := map[string][]string{}
+// Unprovided splits run into what starts and, by service name, the IDs whose
+// service nobody provided: its input is unset in lookup.
+func (b Batch) Unprovided(run []string, lookup func(string) (string, bool)) (start []string, dropped map[string][]string) {
+	start, dropped = slices.Clone(run), map[string][]string{}
 	for _, name := range slices.Sorted(maps.Keys(b.Provided)) {
 		svc := b.Provided[name]
 		if v, _ := lookup(svc.Input); strings.TrimSpace(v) != "" {
 			continue
 		}
 		for _, id := range svc.IDs {
-			if slices.Contains(run, id) {
-				missing[id] = append(missing[id], name)
+			if i := slices.Index(start, id); i >= 0 {
+				start = slices.Delete(start, i, i+1)
+				dropped[name] = append(dropped[name], id)
 			}
 		}
 	}
-	return missing
+	return start, dropped
 }
 
 // MissingListings names the listings of id absent from lines, the evidence

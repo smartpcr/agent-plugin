@@ -7,6 +7,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/authsign"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
@@ -291,21 +293,23 @@ func updater2Sum(t *testing.T, p string) string {
 func updater2ReadOnly(t *testing.T, s *scenario.S, dir string) {
 	t.Helper()
 	const everyone = "*S-1-1-0"
-	set := func(windows []string, mode os.FileMode) error {
+	set := func(ctx context.Context, windows []string, mode os.FileMode) error {
 		if runtime.GOOS != "windows" {
 			return os.Chmod(dir, mode)
 		}
-		if out, err := exec.CommandContext(s.Context(), "icacls", append([]string{dir}, windows...)...).CombinedOutput(); err != nil {
+		if out, err := exec.CommandContext(ctx, "icacls", append([]string{dir}, windows...)...).CombinedOutput(); err != nil {
 			return fmt.Errorf("icacls %v: %w\n%s", windows, err, out)
 		}
 		return nil
 	}
-	s.Cleanup(func() {
-		if err := set([]string{"/remove:d", everyone}, 0o755); err != nil {
+	s.Cleanup(func() { // the scenario's own context has ended by now
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.Context()), time.Minute)
+		defer cancel()
+		if err := set(ctx, []string{"/remove:d", everyone}, 0o755); err != nil {
 			t.Errorf("making %s writable again: %v", dir, err)
 		}
 	})
-	if err := set([]string{"/deny", everyone + ":(WD,AD,DC)"}, 0o555); err != nil {
+	if err := set(s.Context(), []string{"/deny", everyone + ":(WD,AD,DC)"}, 0o555); err != nil {
 		t.Fatal(err)
 	}
 	probe := filepath.Join(dir, "probe")
@@ -322,15 +326,20 @@ func updater2SamePublisher(t *testing.T, n, replaced string) {
 	if runtime.GOOS != "windows" {
 		return
 	}
+	shell, err := exec.LookPath("powershell")
+	if err != nil {
+		t.Fatal(err)
+	}
 	signer := func(p string) string {
-		cmd := exec.CommandContext(t.Context(), "powershell", "-NoProfile", "-NonInteractive", "-Command",
-			`$s = Get-AuthenticodeSignature -LiteralPath $env:DSH_SCENARIO_SIGNED; "$($s.Status) $($s.SignerCertificate.Subject)"`)
-		cmd.Env = append(os.Environ(), "DSH_SCENARIO_SIGNED="+p)
-		out, err := cmd.CombinedOutput()
+		// authsign.Run drops a PowerShell 7 parent's PSModulePath, under which
+		// Windows PowerShell has no Get-AuthenticodeSignature.
+		out, err := authsign.Run(t.Context(), []string{shell, "-NoProfile", "-NonInteractive", "-Command",
+			`$ErrorActionPreference = 'Stop'; $s = Get-AuthenticodeSignature -LiteralPath $env:DSH_SCENARIO_SIGNED; "$($s.Status) $($s.SignerCertificate.Subject)"`},
+			[]string{"DSH_SCENARIO_SIGNED=" + p})
 		if err != nil {
-			t.Fatalf("reading the signature of %s: %v\n%s", p, err, out)
+			t.Fatalf("reading the signature of %s: %v", p, err)
 		}
-		return strings.TrimSpace(string(out))
+		return strings.TrimSpace(out)
 	}
 	was, is := signer(n), signer(replaced)
 	if !strings.HasPrefix(is, "Valid ") || is != was {

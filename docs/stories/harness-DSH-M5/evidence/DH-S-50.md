@@ -30,7 +30,7 @@ A `later` row is authored by this stage and runs at its DH-S-58 step; its result
 | DH-E-STORE-4 | 50.9 | Linux (WSL) | guarded | scratch homes, capturing proxy and second device | a3ddb64 | open (credential policy) | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt |  | none | wsl | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt |
 | DH-E-VIEW-4 | 50.9 | Linux (WSL) | guarded | scratch homes, capturing proxy and second device | a3ddb64 | dropped (environment unavailable: vendor-upload-endpoint) | [preflight record](runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt#preflight) |  | none | wsl | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt |
 | DH-E-ELECTRONUPDATER-2 | 50.9 | Linux (WSL) | guarded | scratch home and private test-key feed of N and N+1 | a3ddb64 | passed | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-wsl-a3ddb64.txt | N 0.5.0, N+1 0.5.1, linux/amd64 | no account | wsl | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-wsl-a3ddb64.txt |
-| DH-E-ELECTRONUPDATER-2 | 50.9 | Windows | guarded | scratch home and private test-key feed of N and N+1 | a3ddb64 | fail (listen: control socket path over 108 bytes) | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-windows-a3ddb64.txt | N 0.5.0, N+1 0.5.1, windows/amd64 | no account | windows | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-windows-a3ddb64.txt |
+| DH-E-ELECTRONUPDATER-2 | 50.9 | Windows | guarded | scratch home and private test-key feed of N and N+1 | af91806 | fail (the test could not read the replaced program's signature) | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-windows-af91806.txt | N 0.5.0, N+1 0.5.1, windows/amd64 | no account | windows | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-windows-af91806.txt |
 | DH-E-ELECTRONUPDATER-2 | 50.9 | macOS | guarded |  |  | not run (macos-return-stage) | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-wsl-a3ddb64.txt |  | none | macos | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-wsl-a3ddb64.txt |
 | DH-E-WEBAPP-3 | 50.9 | Linux (WSL) | guarded | scratch homes, capturing proxy and second device | a3ddb64 | dropped (environment unavailable: second-machine-browser) | [preflight record](runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt#preflight) |  | none | wsl | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt |
 | DH-E-HOST-3 | 58.2 | -- | later |  |  | pending |  |  |  |  |  |  |
@@ -1468,20 +1468,27 @@ A failure in code this stage does not touch, recorded and not investigated (open
 
 DH-S-48 is open, so every run here is a rehearsal and closes nothing (D-M5-1).
 
-Batch 50.9u, both on commit `a3ddb643643a01b2ed2c5b2c6d504e74ec41faf8`:
+Batch 50.9u, on commit `a3ddb643643a01b2ed2c5b2c6d504e74ec41faf8` unless another is named:
 
 - **WSL: passed.** `runs/DH-S-50-guarded-50.9u-wsl-a3ddb64.txt`. N 0.5.0 and N+1 0.5.1 were built with
   `-tags dsh_testupdatekey` and served from a loopback feed written by `harness-gate update-metadata`. Archives
   (sha256): N `33f25630…`, N+1 `cb0a4492…`, tampered `4659e199…`.
-- **Windows: failed, before any update.** `runs/DH-S-50-guarded-50.9u-windows-a3ddb64.txt`, from run 52712737599 of
+- **Windows, first run: failed, before any update.** `runs/DH-S-50-guarded-50.9u-windows-a3ddb64.txt`, from run 52712737599 of
   `harness-testsign.yml`, job `updater2-windows` (record artifact 18226345655, feed artifact 18226140817). The job
   signed N and N+1 (one subject, `CN=dsh M5 test signing`) and wrote the feed (archives: N `02da6fcd…`, N+1
   `cdd64b86…`, tampered `25973fb1…`). Host A then printed no launch link: `listen unix …\run\web-6a89ac244bd9.sock:
-  bind: invalid argument`. That path is 127 characters and Windows allows 108 bytes. The job now sets a short `TEMP`
-  (95 characters); it has to be dispatched again on a commit that holds the change.
-- Two cells of these rows differ from the records. The records print the account class `none`, which the evidence lint
-  refuses as a placeholder; the runner now writes `no account`. The Windows record prints `failed`, which is not a
-  word of the outcome vocabulary; the runner now writes `fail`, and the row adds the cause.
+  bind: invalid argument`. That path is 127 characters and Windows allows 108 bytes. The job now sets a short `TEMP`.
+- **Windows, second run: failed, after the update; the row above.** `runs/DH-S-50-guarded-50.9u-windows-af91806.txt`,
+  from run 52804156569 on commit `af91806aa86d5404b3106d5a08074967258dc543` (record artifact 18263452495, feed artifact
+  18261959760). The tampered archive, the foreign-key feed and the read-only copy were refused, and the program was
+  replaced by N+1's bytes. Two faults of the test, not of the product, then failed it. Its Windows PowerShell inherited
+  the `PSModulePath` of the job's `pwsh` and could not load `Get-AuthenticodeSignature`, so the check that N and N+1 have
+  one publisher has no result; the checks after it (the running host asks for a restart, no files left) logged no
+  failure. Its cleanup ran `icacls` on a context that had ended. Both are repaired in `updater_swap_scenario_test.go`; the job has to be dispatched again on a commit
+  that holds the repair.
+- Cells that differ from the records: the WSL and first Windows records print the account class `none`, which the
+  evidence lint refuses as a placeholder, so the WSL row reads `no account`, as the second Windows record does. The
+  runner now writes `none (keyless)`. The Windows row adds the cause to the record's `fail`.
 
 Batch 50.9, WSL, same commit: `runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt`. It started no scenario. The capturing proxy
 and the feed were set. The upstream sessions (STORE-3), the vendor upload endpoint (VIEW-4) and the second machine
@@ -1490,15 +1497,15 @@ and the feed were set. The upstream sessions (STORE-3), the vendor upload endpoi
 Stand-in runs of the scenario tests on WSL (local proxy and model stub, `vendor.test`, a second Chromium in its own
 network namespace). They show what the tests and the product do; none is a result for a provided service:
 
-- **DH-E-VIEW-4: failed at (3).** Before P-266 this scenario stalled earlier, at the upload dialog (logs of that time:
-  `c8.log`, sha256 `a1233d9d6366d881854b28ebce86ae7612019f0ba87707335c70814f82aefec1`, and `p3.log`, 4 stalls in 200,
+- **DH-E-VIEW-4: failed at (3); cause P-273.** Earlier runs stalled at the upload dialog, with P-266 as the cause
+  (logs of that time: `c8.log`, sha256 `a1233d9d6366d881854b28ebce86ae7612019f0ba87707335c70814f82aefec1`, and `p3.log`, 4 stalls in 200,
   sha256 `35acbdbdf986146b7447a06c389b28468d4d7d3d4614767f2f1ffe1de33badc9`). Now consent, preview and the kill
   during the upload work, and 0 records left before consent. After the restart no upload resumes.
   The session's log holds `session-upload/authorised` and, 467 ms later, `session-upload/ended` with
   `needs-reconfirmation`. `secret.Store.MaskString` masks only values the store has released. After a restart it has
   released none when `upload.ResumeAll` runs, so the recomputed digest differs. Nothing more was sent.
-- **DH-E-WEBAPP-3: failed at (1) and (4).** At (1) the second machine's page is in its browser's language, not the
-  owner's: `resolveLang` (`internal/host/web/env.go`) reads a cookie and `Accept-Language`, never a stored preference.
+- **DH-E-WEBAPP-3: failed at (1) and (4); cause P-273.** At (1) the second machine's page is in its browser's
+  language, not the owner's: `resolveLang` (`internal/host/web/env.go`) reads a cookie and `Accept-Language`, never a stored preference.
   At (4), when the host stops normally, `#product-gone` leaves the open pages: unloading `ui.product` withdraws its
   notice and the shell's stream redraws `#shell-notices` without it. The pages then say "reconnecting" but not "host
   not reachable". (2) held. (3) held once the first page opened the session again: the draft is the host's record
