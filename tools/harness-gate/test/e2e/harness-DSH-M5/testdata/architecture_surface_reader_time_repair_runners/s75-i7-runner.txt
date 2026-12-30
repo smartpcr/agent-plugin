@@ -1,0 +1,28 @@
+2026-12-29T18:48:40Z limits: affinity 0xFFFF, GOFLAGS=-p=16, GOMAXPROCS=16, CARGO_BUILD_JOBS=16, RUST_TEST_THREADS=16; GIT_CONFIG_* cleared
+2026-12-29T18:49:26Z evidence commit E: 2b9bc1fef3526ed089a863242a552acc2555fc53
+2026-12-29T18:49:29Z tree src/harness 4065e50c94f31dcc22ae251e4c6dc2bd34f0997b
+2026-12-29T18:49:29Z tree tools/harness-gate 899dc0d2b7ef946bd00807a50e1190231eb438ab
+2026-12-29T18:49:29Z tree docs 789a7053de7ff8c889e988ccc5dee056ab7f7870
+2026-12-29T18:49:29Z git merge-base --is-ancestor f6aeb1a1a3ea346a30eeb9041316e1ae5cb6f1ea 2b9bc1fef3526ed089a863242a552acc2555fc53 : exit 0
+2026-12-29T18:49:29Z git merge-base --is-ancestor d77b500ed5d15fc39b29c2416c89cc569d11c80a 2b9bc1fef3526ed089a863242a552acc2555fc53 : exit 0
+2026-12-29T18:49:29Z git merge-base --is-ancestor 668fd4db1f0bfcac405234bfb2be89db2f985974 2b9bc1fef3526ed089a863242a552acc2555fc53 : exit 0
+2026-12-29T18:49:32Z wsl lane starts, log E:\work\lanes\s75-i7\wsl-2b9bc1f.log
+2026-12-29T18:49:32Z wsl lane pid 28420
+2026-12-29T18:49:32Z win lane starts, log E:\work\lanes\s75-i7\win-2b9bc1f.log
+2026-12-29T18:49:32Z win lane pid 46472
+2026-12-29T18:49:52Z win win lane: preflight passed: NTFS checkout, not elevated, go1.27.5, CC=gcc, clean tree, pwsh 7.6.11 (C:\Program Files\PowerShell\7\pwsh.exe)
+2026-12-29T18:49:52Z win harness-gate: gate 1/14 gofmt -- every Go file is gofmt-formatted
+2026-12-29T18:49:53Z win harness-gate: PASS gofmt (7.473s)
+2026-12-29T18:49:53Z win harness-gate: gate 2/14 vet -- go vet and the project's own analyzers (nosleep, onespawn, cleanup, fuzzcheck, rootcall, typeassert, scenarioimport, lintignore),
+2026-12-29T18:50:33Z wsl wsl lane: preflight passed: ext4 checkout, uid 1000, go1.27.5, CC=gcc, clean tree, TMPDIR=/tmp
+2026-12-29T18:50:53Z wsl harness-gate: gate 1/14 gofmt -- every Go file is gofmt-formatted
+2026-12-29T18:50:53Z wsl harness-gate: PASS gofmt (1.351s)
+2026-12-29T18:50:53Z wsl harness-gate: gate 2/14 vet -- go vet and the project's own analyzers (nosleep, onespawn, cleanup, fuzzcheck, rootcall, typeassert, scenarioimport, lintignore),
+2026-12-29T18:52:13Z wsl harness-gate: PASS vet (1m22.596s)
+2026-12-29T18:52:13Z wsl harness-gate: gate 3/14 staticcheck -- the pinned staticcheck per module, with -tags= and -tags=replay,scenario,bench
+2026-12-29T18:53:14Z wsl harness-gate: PASS staticcheck (45.292s)
+2026-12-29T18:53:14Z wsl harness-gate: gate 4/14 modules -- go mod tidy -diff and go mod verify per module, the module rules (RM-1..RM-4), a reason on every pin (RM-10) and the architec
+2026-12-29T19:00:54Z win harness-gate: PASS vet (10m51.818s)
+2026-12-29T19:00:54Z win harness-gate: gate 3/14 staticcheck -- the pinned staticcheck per module, with -tags= and -tags=replay,scenario,bench
+2026-12-29T19:03:15Z win harness-gate: PASS staticcheck (2m17.16s)
+2026-12-29T19:03:15Z win harness-gate: gate 4/14 modules -- go mod tidy -diff and go mod verify per module, the module rules (RM-1..RM-4), a reason on every pin (RM-10) and the architec

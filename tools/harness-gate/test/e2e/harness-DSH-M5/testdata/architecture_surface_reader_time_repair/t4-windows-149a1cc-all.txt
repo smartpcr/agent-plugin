@@ -1,0 +1,103 @@
+run: t4
+reader: 149a1cce844746e994f184f10e54790b5dc85d08
+tree: 149a1cce844746e994f184f10e54790b5dc85d08
+host: windows
+tag: all
+command: GOWORK=off go -C tools/harness-gate run . --root ../.. --through modules
+started: 2026-12-29T22:32:36.209Z
+output: none
+harness-gate: toolchain go1.27.5 (the go floor of src/harness/go.mod; children run with GOTOOLCHAIN=go1.27.5, GOROOT=C:\Program Files\Go)
+harness-gate: gate 1/4 gofmt -- every Go file is gofmt-formatted
+gofmt: 3419 files checked
+harness-gate: PASS gofmt (53.314s)
+harness-gate: gate 2/4 vet -- go vet and the project's own analyzers (nosleep, onespawn, cleanup, fuzzcheck, rootcall, typeassert, scenarioimport, lintignore), also on the e2e layer; prints the //lint:ignore exception total
+ok   src/go: go vet -tags= ./...
+ok   src/go: go vet -tags=replay,scenario,bench ./...
+ok   src/go: go vet -tags=e2e ./...
+ok   src/sdk: go vet -tags= ./...
+ok   src/sdk: go vet -tags=replay,scenario,bench ./...
+ok   src/sdk: go vet -tags=e2e ./...
+ok   src/harness: go vet -tags= ./...
+ok   src/harness: go vet -tags=replay,scenario,bench ./...
+ok   src/harness: go vet -tags=e2e ./...
+ok   src/go: go vet -tags= -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build1632234653\b001\exe\harness-gate.exe ./...: 2 findings, checked against the vet baseline below
+ok   src/go: go vet -tags=replay,scenario,bench -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build1632234653\b001\exe\harness-gate.exe ./...: 2 findings, checked against the vet baseline below
+ok   src/go: go vet -tags=e2e -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build1632234653\b001\exe\harness-gate.exe ./...: 2 findings, checked against the vet baseline below
+ok   src/sdk: go vet -tags= -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build1632234653\b001\exe\harness-gate.exe ./...
+ok   src/sdk: go vet -tags=replay,scenario,bench -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build1632234653\b001\exe\harness-gate.exe ./...
+ok   src/sdk: go vet -tags=e2e -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build1632234653\b001\exe\harness-gate.exe ./...
+ok   src/harness: go vet -tags= -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build1632234653\b001\exe\harness-gate.exe ./...: 132 findings, checked against the vet baseline below
+ok   src/harness: go vet -tags=replay,scenario,bench -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build1632234653\b001\exe\harness-gate.exe ./...: 155 findings, checked against the vet baseline below
+ok   src/harness: go vet -tags=e2e -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build1632234653\b001\exe\harness-gate.exe ./...: 155 findings, checked against the vet baseline below
+vet baseline: 0 new, 180 known (tools/harness-gate/vet-baseline.txt), 14 fixed and removable
+vet baseline: remove the fixed entries with: harness-gate vet-baseline
+exceptions: 244 (SA1012 1, SA1019 3, SA2001 1, ST1005 3, U1000 2, cleanup 2, errdiscard 3, nosleep 1, onespawn 1, scenarioimport 163, typeassert 64)
+harness-gate: PASS vet (24m8.391s)
+harness-gate: gate 3/4 staticcheck -- the pinned staticcheck per module, with -tags= and -tags=replay,scenario,bench
+ok   src/go: staticcheck -tags= ./...
+ok   src/go: staticcheck -tags=replay,scenario,bench ./...
+ok   src/sdk: staticcheck -tags= ./...
+ok   src/sdk: staticcheck -tags=replay,scenario,bench ./...
+ok   src/harness: staticcheck -tags= ./...
+ok   src/harness: staticcheck -tags=replay,scenario,bench ./...
+harness-gate: PASS staticcheck (4m4.506s)
+harness-gate: gate 4/4 modules -- go mod tidy -diff and go mod verify per module, the module rules (RM-1..RM-4), a reason on every pin (RM-10) and the architecture rules of each build tag over the dsh graph (M5-TC-57) and, through archcheck -surface -routes, over the surface the reader extracts from the source (surface.Read) merged with the routes TestRouteSurface reads from the live web compositions (C242 rules 5, 6, 9 and 10)
+ok   src/go: go mod tidy -diff
+ok   src/go: go mod verify
+ok   src/sdk: go mod tidy -diff
+ok   src/sdk: go mod verify
+ok   src/harness: go mod tidy -diff
+ok   src/harness: go mod verify
+ok   src/go/test/e2e: go mod tidy -diff
+ok   src/go/test/e2e: go mod verify
+ok   tools/goreleaser: go mod tidy -diff
+ok   tools/goreleaser: go mod verify
+ok   tools/harness-gate: go mod tidy -diff
+ok   tools/harness-gate: go mod verify
+ok   tools/harness-trace: go mod tidy -diff
+ok   tools/harness-trace: go mod verify
+ok   tools/hugo: go mod tidy -diff
+ok   tools/hugo: go mod verify
+ok   src/harness: surface.Read (the default build)
+ok   src/harness: go test -tags= -count=1 -timeout=5m0s -run ^TestRouteSurface$ ./internal/testkit/archcheck -args -routes-out=C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-arch-3227815104\routes-0.json
+ok   src/harness: go build -tags= -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-arch-3227815104\archcheck-0.exe ./internal/testkit/archcheck
+ok   src/harness: architecture rules over the default build (archcheck -tag= -graph -surface -routes)
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred: not linked into cmd/dsh (-tags=), not checked
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakeoauth: not linked into cmd/dsh (-tags=), not checked
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery: not linked into cmd/dsh (-tags=), not checked
+ok   src/harness: surface.Read (-tags=dsh_bedrock)
+ok   src/harness: go test -tags=dsh_bedrock -count=1 -timeout=5m0s -run ^TestRouteSurface$ ./internal/testkit/archcheck -args -routes-out=C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-arch-3227815104\routes-1.json
+ok   src/harness: go build -tags=dsh_bedrock -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-arch-3227815104\archcheck-1.exe ./internal/testkit/archcheck
+ok   src/harness: architecture rules over -tags=dsh_bedrock (archcheck -tag=dsh_bedrock -graph -surface -routes)
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred: not linked into cmd/dsh (-tags=dsh_bedrock), not checked
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakeoauth: not linked into cmd/dsh (-tags=dsh_bedrock), not checked
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery: not linked into cmd/dsh (-tags=dsh_bedrock), not checked
+ok   src/harness: surface.Read (-tags=dsh_vertex)
+ok   src/harness: go test -tags=dsh_vertex -count=1 -timeout=5m0s -run ^TestRouteSurface$ ./internal/testkit/archcheck -args -routes-out=C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-arch-3227815104\routes-2.json
+ok   src/harness: go build -tags=dsh_vertex -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-arch-3227815104\archcheck-2.exe ./internal/testkit/archcheck
+ok   src/harness: architecture rules over -tags=dsh_vertex (archcheck -tag=dsh_vertex -graph -surface -routes)
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred: not linked into cmd/dsh (-tags=dsh_vertex), not checked
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakeoauth: not linked into cmd/dsh (-tags=dsh_vertex), not checked
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery: not linked into cmd/dsh (-tags=dsh_vertex), not checked
+ok   src/harness: surface.Read (-tags=dsh_azure)
+ok   src/harness: go test -tags=dsh_azure -count=1 -timeout=5m0s -run ^TestRouteSurface$ ./internal/testkit/archcheck -args -routes-out=C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-arch-3227815104\routes-3.json
+ok   src/harness: go build -tags=dsh_azure -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-arch-3227815104\archcheck-3.exe ./internal/testkit/archcheck
+ok   src/harness: architecture rules over -tags=dsh_azure (archcheck -tag=dsh_azure -graph -surface -routes)
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred: not linked into cmd/dsh (-tags=dsh_azure), not checked
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakeoauth: not linked into cmd/dsh (-tags=dsh_azure), not checked
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery: not linked into cmd/dsh (-tags=dsh_azure), not checked
+ok   src/harness: surface.Read (-tags=dsh_testupdatekey)
+ok   src/harness: go test -tags=dsh_testupdatekey -count=1 -timeout=5m0s -run ^TestRouteSurface$ ./internal/testkit/archcheck -args -routes-out=C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-arch-3227815104\routes-4.json
+ok   src/harness: go build -tags=dsh_testupdatekey -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-arch-3227815104\archcheck-4.exe ./internal/testkit/archcheck
+ok   src/harness: architecture rules over -tags=dsh_testupdatekey (archcheck -tag=dsh_testupdatekey -graph -surface -routes)
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred: not linked into cmd/dsh (-tags=dsh_testupdatekey), not checked
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakeoauth: not linked into cmd/dsh (-tags=dsh_testupdatekey), not checked
+     registrar github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery: not linked into cmd/dsh (-tags=dsh_testupdatekey), not checked
+modules: 3 product, 1 test and 4 tools modules checked
+harness-gate: PASS modules (16m19.869s)
+harness-gate: PASSED all 4 gates
+harness-gate: --through modules ran 4 of 14 gates; this is not a full gate pass
+ended: 2026-12-29T23:19:15.818Z
+exit: 0
+peak-memory: 8807243776 bytes (committed memory of the largest process of the run)
+sha256: 4611755616e267c60202d341577a2b62817f99765f69f1494552e6fa09557783
