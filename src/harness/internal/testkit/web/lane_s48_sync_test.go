@@ -90,9 +90,7 @@ func TestLaneS48TerminalSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.waitFor(t, "the side panel's New terminal button", laneReady+`!!document.querySelector('#aside form.side-new button')`)
-	if err := r.b.Click("#aside form.side-new button"); err != nil {
-		t.Fatalf("new terminal: %v", err)
-	}
+	r.waitFor(t, "New terminal pressed", laneNewTerm("t1"))
 	// The island shows connected as its socket opens, but takes input only
 	// once the host's control frame makes it the owner; keys typed before
 	// that are dropped.
