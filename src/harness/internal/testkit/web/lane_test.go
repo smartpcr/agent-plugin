@@ -64,14 +64,6 @@ func (r *laneRun) reloadEquals(t *testing.T, before []string) {
 	}
 }
 
-// startLaneFlags stands in for the helper of that name while main's lane_run.go
-// is merged: a lane whose Chromium takes flags starts again once it is back there.
-func startLaneFlags(t *testing.T, _, _ string, _ func(t *testing.T, root, wd string), _ []any, flags []scenario.BrowserFlag) *laneRun {
-	t.Helper()
-	t.Fatalf("the lane cannot start Chromium with %d added flags before startLaneFlags is in lane_run.go", len(flags))
-	return nil
-}
-
 // approvalWaits is the expression true when the one pending approval is call's
 // and call's tool card says it waits. That state is the last frame of the call
 // before its answer: each earlier one lands above the approval and pushes its

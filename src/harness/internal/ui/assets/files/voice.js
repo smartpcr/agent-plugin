@@ -1,7 +1,4 @@
-// The voice-input island <dsh-voice> (C207): it records, posts the recording
-// and gives the text to the composer form named by "for". Package voiceinput
-// (x/voiceinput) documents its rules. It never writes into the textarea and
-// never sends.
+// The voice-input island <dsh-voice> (C207); x/voiceinput documents its rules.
 const RATE = 16000;
 const DEVICE = 'dsh.voice:device';
 
@@ -42,12 +39,12 @@ export default class Voice extends HTMLElement {
     return e;
   }
 
-  // live reports whether no discard came after gen and the element is in the page.
+  // live: no discard came after gen and the element is in the page.
   live(gen) { return gen === this.gen && this.isConnected; }
 
   label(name) { return this.getAttribute('label-' + name) || ''; }
 
-  // say shows the label name, with the message of e when it has one.
+  // say shows a label and e's message.
   say(name, e) { this.note.textContent = this.label(name) + (e && e.message ? ' ' + e.message : ''); }
 
   button(name, act) {
@@ -61,8 +58,7 @@ export default class Voice extends HTMLElement {
 
   form() { return document.getElementById(this.getAttribute('for') || 'composer-form'); }
 
-  // hold keeps Record off until free is given what it returned; a discard frees
-  // it earlier.
+  // hold keeps Record off until free, or a discard.
   hold() {
     this.busy = {};
     this.gate();
@@ -95,7 +91,7 @@ export default class Voice extends HTMLElement {
     } finally {
       this.opening = false;
     }
-    // Discarded while the microphone was being opened: release it unused.
+    // Discarded while opening.
     if (!this.live(gen)) { mute(stream); return; }
     this.stream = stream;
     try {
@@ -142,8 +138,7 @@ export default class Voice extends HTMLElement {
     if (track.readyState === 'ended') lost();
   }
 
-  // stop releases the microphone and posts the capture; without keep it drops
-  // that, a microphone being opened and a transcription in flight (gen moves).
+  // stop posts the capture; without keep it discards every step under way.
   stop(keep) {
     this.gen++;
     if (!keep && this.dataset.state === 'transcribing') {
@@ -160,7 +155,6 @@ export default class Voice extends HTMLElement {
     this.post(body, this.rev, this.draft).finally(() => this.free(op));
   }
 
-  // release lets the microphone go and shows the control idle.
   release() {
     mute(this.stream);
     this.stream = null;
@@ -234,15 +228,12 @@ export default class Voice extends HTMLElement {
   }
 }
 
-// typed is the text form's field holds now.
 const typed = (form) => (form.elements.text ? form.elements.text.value : '');
 
 const mute = (stream) => stream.getTracks().forEach((t) => t.stop());
 
-// deliver gives text to the composer of form: 'done' once the island took the
-// event or the draft was stored and redrawn, 'saved' when stored but not
-// redrawn, 'stale' after a 409. A null rev appends to the stored draft, or to
-// the form's text when that was edited.
+// deliver gives text to form's composer: 'done', 'saved' (stored, not redrawn),
+// 'stale' (a 409) or 'failed'. A null rev appends to the stored or edited text.
 async function deliver(form, text, rev) {
   const ev = new CustomEvent('dsh:insert-text', { detail: { text }, bubbles: true, cancelable: true });
   if (!form.dispatchEvent(ev)) return 'done';
@@ -285,7 +276,6 @@ async function view(form) {
   return tpl.content;
 }
 
-// stored is the draft composer.view draws.
 async function stored(form) {
   const g = (await view(form)).querySelector('form.composer-form');
   if (!g) throw new Error('composer view: no form');
@@ -309,8 +299,7 @@ function wav(chunks, rate) {
   const n = Math.floor(total * RATE / rate);
   const buf = new ArrayBuffer(44 + n * 2);
   const v = new DataView(buf);
-  // "RIFF", size, "WAVE", "fmt ", 16, PCM and mono, rate, bytes a second,
-  // 2-byte frames of 16 bits, "data", size.
+  // The 44-byte WAV header.
   [0x46464952, 36 + n * 2, 0x45564157, 0x20746d66, 16, 0x10001, RATE, RATE * 2, 0x100002, 0x61746164, n * 2]
     .forEach((x, i) => v.setUint32(i * 4, x, true));
   for (let i = 0; i < n; i++) {
