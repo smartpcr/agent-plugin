@@ -1,0 +1,12 @@
+run: t1
+reader: 149a1cce844746e994f184f10e54790b5dc85d08
+tree: c7ed00bc38894cdbe22d4bc94750c3c963cf611d
+host: wsl
+tag: dsh_azure
+command: GOWORK=off GOPROXY=off /home/dsh/p268/149a1cc/tools/harness-gate/p268read/p268read /home/dsh/p268/c7ed00b/src/harness dsh_azure /mnt/e/work/lanes/p268-149a1cc/out/t1-wsl-149a1cc-c7ed00b-dsh_azure.json
+started: 2026-12-29T21:09:29.226Z
+output: /mnt/e/work/lanes/p268-149a1cc/out/t1-wsl-149a1cc-c7ed00b-dsh_azure.json, 9431077 bytes, SHA-256 837468A8687C28D55C9B750CCF89F8580CE2E290DC22F796AEB6062B40D16281
+ended: 2026-12-29T21:10:12.113Z
+exit: 0
+peak-memory: 5681381376 bytes (resident set of the largest process of the run)
+sha256: 5314b40554738eb4ac557d2b39ee9db01cdb7349bd75217aa2e6a8d923a549e2
