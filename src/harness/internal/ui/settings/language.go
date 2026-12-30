@@ -18,7 +18,7 @@ import (
 
 // PrefLanguage is the preference that holds a principal's language: a tag of
 // ui.Offered, or "" for the browser's. ui/msg cannot declare it, because
-// ui/prefs imports ui/msg.
+// ui/prefs depends on ui/msg through ui/shell.
 const PrefLanguage = "ui.language"
 
 // The language card's route.
