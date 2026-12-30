@@ -124,8 +124,8 @@ func TestPolicyTextGolden(t *testing.T) {
 	norm := strings.ReplaceAll(string(want), "\r\n", "\n")
 	if partial {
 		for i, out := range outputs {
-			if !strings.Contains(norm, out) {
-				t.Errorf("policy-text output of %s is not in %s\n--- got\n%s--- want\n%s", trees[i].name, golden, out, norm)
+			if want := goldenSection(norm, trees[i].name); out != "" && out != want {
+				t.Errorf("policy-text output of %s differs from its section of %s\n--- got\n%s--- want\n%s", trees[i].name, golden, out, want)
 			}
 		}
 		return
@@ -133,6 +133,20 @@ func TestPolicyTextGolden(t *testing.T) {
 	if norm != got {
 		t.Errorf("policy-text output differs from %s\n--- got\n%s--- want\n%s", golden, got, norm)
 	}
+}
+
+// goldenSection is the whole section of tree name in golden, from its "== name"
+// heading to the next heading or the end, "" when there is none.
+func goldenSection(golden, name string) string {
+	i := strings.Index("\n"+golden, "\n== "+name+" (exit ")
+	if i < 0 {
+		return ""
+	}
+	section := golden[i:]
+	if j := strings.Index(section, "\n== "); j >= 0 {
+		section = section[:j+1]
+	}
+	return section
 }
 
 func editFile(t *testing.T, path, old, new string) {
