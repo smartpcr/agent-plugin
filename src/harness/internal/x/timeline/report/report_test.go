@@ -488,8 +488,8 @@ func TestNoReportWhileIdle(t *testing.T) {
 func TestNoReportWhenTheTurnEndsBeforeDispatch(t *testing.T) {
 	request, attempt := timeline.ReportRequestType.Name(), timeline.ReportAttemptType.Name()
 	for name, c := range map[string]struct {
-		// endAt is the preparation the turns end in; 0 is the first call, which
-		// holds the route's only slot while the second session's call waits.
+		// endAt is the preparation the turns end in; 0 is none: they
+		// end once the first call holds the route's only slot and the second waits.
 		endAt          int64
 		sessions, sent int
 		// logged is what the sessions hold after the turns ended.
@@ -508,32 +508,30 @@ func TestNoReportWhenTheTurnEndsBeforeDispatch(t *testing.T) {
 				}
 				scripted := tkmodel.NewScripted(t, script...)
 				var hs []session.Handle
-				var ended atomic.Bool
 				end := func() {
-					ended.Store(true)
 					for _, h := range hs {
 						must(h.CloseOpen(bg, surface.CauseInterrupted))
 					}
 				}
 				var prepared atomic.Int64
+				held := make(chan struct{})
 				g := start(t, path, report.Config{Reports: true, RollupFactors: []int{}}, probe{inner: scripted, cap: 1,
 					prepare: func() {
 						if prepared.Add(1) == c.endAt {
 							end()
 						}
 					},
-					check: func(context.Context) {
-						if !ended.Load() {
-							time.Sleep(time.Second)
-							end()
-						}
-					}})
+					check: func(context.Context) { <-held }})
 				for range c.sessions {
 					h := must(g.svc.Create(bg, nil, session.CreateOptions{Scope: scope.Key{}}))
 					hs = append(hs, h)
 					work(h, 1, "go")
 				}
-				clock.Advance(15*time.Minute + 2*time.Second)
+				clock.Advance(15 * time.Minute)
+				if c.endAt == 0 {
+					end()
+				}
+				close(held)
 				clock.Settle()
 				if n := len(scripted.Attempts()); n != c.sent {
 					t.Errorf("%d calls, want %d", n, c.sent)
