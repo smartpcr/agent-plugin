@@ -538,6 +538,8 @@ func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computer
 //   - x.forge.registry, x.forge.github, x.forge.gitlab, x.forge.bind and x.forge.ui
 //     (C209 to C212), the status of a session's change requests read through the
 //     user's own gh or glab, inserted by bundles/x.forge.yml;
+//   - x.recall.tools (DH-D-XINSPECT-6, C226), the model's search over the earlier
+//     sessions of its workspace, inserted by bundles/x.session-recall.yml;
 //   - x.timeline.tree and x.timeline.reports (DH-D-XINSPECT-4, -5, C225), the
 //     weighted task tree and its timed reports, inserted by bundles/x.timeline.yml.
 func X() []catalog.Item {
@@ -558,6 +560,7 @@ func X() []catalog.Item {
 		{Name: forgegitlab.Name, Component: forgegitlab.Component, Config: reflect.TypeFor[forgecli.Config]()},
 		{Name: forgebind.Name, Component: forgebind.Component, Config: reflect.TypeFor[forgebind.Config](), Provides: []string{forgebind.Key.Name()}},
 		forgeui.Item(),
+		recall.Item(),
 	}, append(loops(), timelines()...)...)
 }
 

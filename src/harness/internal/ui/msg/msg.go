@@ -370,6 +370,8 @@ const (
 	FeatureGuideAutoreviewDesc           Key = "feature-guide.autoreview.description"
 	FeatureGuideRalph                    Key = "feature-guide.ralph"
 	FeatureGuideRalphDesc                Key = "feature-guide.ralph.description"
+	FeatureGuideSessionRecall            Key = "feature-guide.session-recall"
+	FeatureGuideSessionRecallDesc        Key = "feature-guide.session-recall.description"
 	FeatureGuideTimeline                 Key = "feature-guide.timeline"
 	FeatureGuideTimelineDesc             Key = "feature-guide.timeline.description"
 )
@@ -1493,6 +1495,7 @@ var keys = []Key{
 	ForgeAdd, ForgeAddURL, ForgeRemove, ForgeRemoved, ForgeUndo, ForgeAddressUnknown, ForgeNotBound,
 	ForgeChanges, ForgeAsk, ForgeAskText, ForgeAskOff,
 	FeatureGuideAutoreview, FeatureGuideAutoreviewDesc, FeatureGuideRalph, FeatureGuideRalphDesc,
+	FeatureGuideSessionRecall, FeatureGuideSessionRecallDesc,
 	FeatureGuideTimeline, FeatureGuideTimelineDesc,
 	FeedbackSessionOpen, FeedbackSessionText, FeedbackAttach, FeedbackSubmit, FeedbackExport, FeedbackNotSent, FeedbackSent, FeedbackNoUpload, FeedbackPending, FeedbackUploading, FeedbackUploadEnded, FeedbackUploadReplaced, FeedbackUploadUnrecorded,
 	FeedbackUp, FeedbackDown, FeedbackClear, FeedbackNote, FeedbackRemark, FeedbackSave, FeedbackCategoryGeneral,
