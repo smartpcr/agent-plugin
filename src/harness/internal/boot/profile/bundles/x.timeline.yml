@@ -1,0 +1,24 @@
+# x.timeline: the weighted task tree (X7, DH-D-XINSPECT-4, C225), an optional
+# bundle (DH-ADR-BUNDLE-1): one group, disabled by default, that no shipped
+# profile stacks. A layer that stacks it and sets `disabled: false` on x.timeline
+# gives the model the timeline tools in place of todo_write, and keeps the tree in
+# the session's log. The timed reports (DH-D-XINSPECT-5) have their own switch:
+# each is a model call on the session's route, so `reports` stays false until a
+# layer sets it on x.timeline:reports. `ui` is the owner's strip and session-panel
+# section over both.
+- insert:
+    - id: x.timeline
+      group: true
+      disabled: true
+      children:
+        - id: tree
+          name: x.timeline.tree
+          config:
+            replaceTodo: true
+            reminderSteps: 24
+        - id: reports
+          name: x.timeline.reports
+          config:
+            reports: false
+        - id: ui
+          name: x.timeline.ui

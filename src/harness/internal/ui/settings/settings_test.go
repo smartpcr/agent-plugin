@@ -821,3 +821,43 @@ func TestShippedLiveFieldsAreLabelled(t *testing.T) {
 		t.Fatal("no shipped live field found")
 	}
 }
+
+// The timed reports' switch is a card of its own on the Live section: off until
+// the owner turns it on, and it says that each report is a model call.
+//
+//dsh:test DH-T-XINSPECT-10
+func TestTimedReportsHaveTheirOwnSwitch(t *testing.T) {
+	const name = "x.timeline.reports"
+	items := builtin.X()
+	i := slices.IndexFunc(items, func(it catalog.Item) bool { return string(it.Name) == name })
+	if i < 0 {
+		t.Fatalf("%s is not a built-in", name)
+	}
+	cat, err := catalog.Build(items[i : i+1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for on, state := range map[bool]string{false: `<option value="false" selected>Off`, true: `<option value="true" selected>On`} {
+		layer := "- insert:\n    - id: timeline.reports\n      name: " + name + "\n"
+		if on {
+			layer += "      config: {reports: true}\n"
+		}
+		home, def := temphome.Dir(t), profile.Definition{Name: "probe"}
+		temphome.Write(t, profile.LayerPath(home, def.Name), layer)
+		cs, err := config.NewService(config.ServiceOptions{Catalog: cat, Stack: func(read config.ReadFile) ([]loader.Layer, []loader.Issue, error) {
+			return profile.Stack(def, profile.Sources{Home: home, Read: profile.ReadFile(read)})
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := settings.Cards(ui.Req{Lang: "en"}, settingroutes.Layer, mustDescribe(t, form.New(cs, cat)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"Timed progress reports", "Each report is a model call", state} {
+			if !strings.Contains(h.String(), want) {
+				t.Errorf("reports %v: the card does not say %q:\n%s", on, want, h)
+			}
+		}
+	}
+}

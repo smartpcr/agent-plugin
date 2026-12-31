@@ -533,6 +533,48 @@ func TestRouteConcurrencyCap(t *testing.T) {
 	}
 }
 
+// A BeforeDispatch check is asked once the route's slot is held, and an attempt
+// it refuses settles aborted, calls no provider and gives the slot back.
+func TestBeforeDispatchRefusesAnAttempt(t *testing.T) {
+	release, started := make(chan struct{}), make(chan struct{})
+	f := &fake{scripts: []script{func(_ context.Context, y func(vocab.Chunk, error) bool) {
+		close(started)
+		<-release
+		for _, c := range append(text("ok"), vocab.Finish{Reason: vocab.FinishStop}) {
+			y(c, nil)
+		}
+	}, chunks(append(text("ok"), vocab.Finish{Reason: vocab.FinishStop})...)}}
+	rt := llm.New()
+	must(rt.Register("cap", llm.Route{ID: "r/a", Adapter: f, MaxConcurrent: 1}))
+	req := must(newSession(t).NextRequest())
+	stream := func(ctx context.Context) (rec llm.Attempt) {
+		drain(must(rt.Prepare(bg, "r/a", "m", vocab.Controls{})).Stream(ctx, req, llm.AttemptSinkFunc(func(a llm.Attempt) error { rec = a; return nil })))
+		return rec
+	}
+	var wg sync.WaitGroup
+	unhold := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(func() { unhold(); wg.Wait() })
+	wg.Go(func() { stream(bg) })
+	<-started
+
+	short, cancel := context.WithTimeout(bg, 20*time.Millisecond)
+	defer cancel()
+	asked := 0
+	refuse := func() error { asked++; return errors.New("too late") }
+	stream(llm.BeforeDispatch(short, refuse))
+	if asked != 0 {
+		t.Error("the check was asked while the attempt waited for a slot")
+	}
+	unhold()
+	wg.Wait()
+	if a := stream(llm.BeforeDispatch(bg, refuse)); asked != 1 || a.Finish.Reason != vocab.FinishAborted || a.Finish.Failure.Code != vocab.CodeAborted || f.attempts.Load() != 1 {
+		t.Errorf("a refused attempt: asked %d times, %+v, %d provider calls", asked, a.Finish, f.attempts.Load())
+	}
+	if a := stream(llm.BeforeDispatch(bg, func() error { return nil })); !a.Succeeded() || f.attempts.Load() != 2 {
+		t.Errorf("the attempt after a refused one: %+v", a.Finish)
+	}
+}
+
 // DH-T-LLM-3: a prepared call runs once. A second Stream, sequential or
 // concurrent, is refused with llm/invalid-request and one record, before any
 // provider I/O.

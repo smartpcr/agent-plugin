@@ -544,7 +544,9 @@ func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computer
 //     (DH-D-XINSPECT-2, C222), the owner's inspector, inserted by
 //     bundles/x.inspect.yml;
 //   - x.recall.tools (DH-D-XINSPECT-6, C226), the model's search over the earlier
-//     sessions of its workspace, inserted by bundles/x.session-recall.yml.
+//     sessions of its workspace, inserted by bundles/x.session-recall.yml;
+//   - x.timeline.tree and x.timeline.reports (DH-D-XINSPECT-4, -5, C225), the
+//     weighted task tree and its timed reports, inserted by bundles/x.timeline.yml.
 func X() []catalog.Item {
 	return append([]catalog.Item{
 		browsercdp.Item(),
@@ -565,7 +567,7 @@ func X() []catalog.Item {
 		forgeui.Item(),
 		inspectprofile.Item(),
 		recall.Item(),
-	}, append(xinspect.Items(), loops()...)...)
+	}, append(append(xinspect.Items(), loops()...), timelines()...)...)
 }
 
 // Sandbox is the sandbox family's items: the resolver, whose item comes from ops,
