@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/search"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
@@ -161,6 +162,8 @@ func (s *Store) Search(ctx context.Context, q search.Query) (search.Page, error)
 			args = append(args, id)
 		}
 	}
+	fw, fa := filterSQL(q.Filter)
+	where, args = append(where, fw...), append(args, fa...)
 	sqlText := `SELECT d.doc_id, s.id, d.seq, d.role, d.text, e.time FROM search_docs d
 		JOIN sessions s ON s.uid = d.session
 		JOIN events e ON e.session = d.session AND e.seq = d.seq
@@ -189,6 +192,15 @@ func (s *Store) Search(ctx context.Context, q search.Query) (search.Page, error)
 					continue
 				}
 			}
+			if q.Admit != nil {
+				ok, err := q.Admit(c.Session, c.Seq)
+				if err != nil {
+					return search.Page{}, err
+				}
+				if !ok {
+					continue
+				}
+			}
 			cands = append(cands, c.Candidate)
 		}
 	}
@@ -199,6 +211,73 @@ func (s *Store) Search(ctx context.Context, q search.Query) (search.Page, error)
 	q.Visible = nil
 	return search.Rank(q, cands, truncated)
 }
+
+// filterSQL is the clauses of f and their arguments, over the sessions row s
+// and the events row e of Search's statement.
+func filterSQL(f search.Filter) (where []string, args []any) {
+	add := func(clause string, as ...any) { where, args = append(where, clause), append(args, as...) }
+	in := func(vs []string) (string, []any) {
+		as := make([]any, len(vs))
+		for i, v := range vs {
+			as[i] = v
+		}
+		return `(?` + strings.Repeat(`, ?`, len(vs)-1) + `)`, as
+	}
+	if f.Except != "" {
+		add(`s.id <> ?`, f.Except)
+	}
+	if !f.CreatedFrom.IsZero() {
+		add(`s.created_at >= ?`, nanos(f.CreatedFrom))
+	}
+	if !f.CreatedTo.IsZero() {
+		add(`s.created_at <= ?`, nanos(f.CreatedTo))
+	}
+	const parent = `(CASE WHEN s.creator <> '' THEN s.creator ELSE s.fork_source END)`
+	if len(f.Parents) > 0 {
+		list, as := in(f.Parents)
+		clause := parent + ` IN ` + list
+		if f.Roots {
+			clause = `(` + clause + ` OR ` + parent + ` = '')`
+		}
+		add(clause, as...)
+	} else if f.Roots {
+		add(parent + ` = ''`)
+	}
+	if f.SeqFrom > 0 {
+		add(`e.seq >= ?`, bounded(f.SeqFrom))
+	}
+	if f.SeqTo != nil {
+		add(`e.seq <= ?`, bounded(*f.SeqTo))
+	}
+	if !f.TimeFrom.IsZero() {
+		add(`e.time >= ?`, ceilMilli(f.TimeFrom))
+	}
+	if !f.TimeTo.IsZero() {
+		add(`e.time <= ?`, f.TimeTo.UnixMilli())
+	}
+	if len(f.Types) > 0 {
+		list, as := in(f.Types)
+		add(`e.type IN `+list, as...)
+	}
+	return where, args
+}
+
+// nanos is t as sessions.created_at holds it, clamped to what that can hold.
+func nanos(t time.Time) int64 {
+	switch {
+	case t.Before(time.Unix(0, math.MinInt64)):
+		return math.MinInt64
+	case t.After(time.Unix(0, math.MaxInt64)):
+		return math.MaxInt64
+	}
+	return t.UnixNano()
+}
+
+// ceilMilli is the first millisecond at or after t.
+func ceilMilli(t time.Time) int64 { return t.Add(time.Millisecond - 1).UnixMilli() }
+
+// bounded is seq as a column value; one past the column's range is its last.
+func bounded(seq store.Seq) int64 { return int64(min(seq, math.MaxInt64)) }
 
 // batchSize is how many matching documents one read transaction of Search
 // reads.

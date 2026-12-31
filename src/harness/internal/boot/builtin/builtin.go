@@ -172,6 +172,7 @@ import (
 	forgegitlab "github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/gitlab"
 	forgeui "github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/recall"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare"
 	xworktree "github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree"
 	worktreetools "github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree/tools"

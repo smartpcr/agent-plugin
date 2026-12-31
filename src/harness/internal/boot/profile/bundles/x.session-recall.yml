@@ -1,0 +1,13 @@
+# x.session-recall: earlier sessions of the workspace (X3, DH-D-XINSPECT-6,
+# C226), an optional bundle (DH-ADR-BUNDLE-1): one group, disabled by default,
+# that no shipped profile stacks. A layer that stacks it and sets
+# `disabled: false` on x.session-recall gives the model five read-only tools that
+# search and read the other sessions of its own workspace, with a prompt section
+# saying when to use them. An archived session is never found.
+- insert:
+    - id: x.session-recall
+      group: true
+      disabled: true
+      children:
+        - id: tools
+          name: x.recall.tools

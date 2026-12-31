@@ -20,6 +20,7 @@ Optional features in this installation:
 - x.hooks (off): Hook files. Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops.
 - x.ralph (off): Fresh-agent loop. Lets the model work on one objective in rounds, each with a new child agent; only your own request starts a run, and a run can use hours of model time.
 - x.reasoning-translation (off): Reasoning translation. Translates the model's reasoning into your language, on request, beside the original.
+- x.session-recall (off): Session recall. Lets the model search and read your earlier sessions of the same workspace, so it can pick up past decisions; it never sees another workspace or an archived session.
 - x.termtools (off): Agent terminals. Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing.
 - x.timeline (off): Weighted task tree. The model plans in one weighted task tree instead of the todo list, kept with the session. Timed reports have a switch of their own and stay off; each one is a model call.
 - x.webhook (off): GitHub webhooks. Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise.
