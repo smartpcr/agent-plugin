@@ -174,6 +174,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks"
 	xinspect "github.com/smartpcr/agent-plugin/src/harness/internal/x/inspect"
 	inspectprofile "github.com/smartpcr/agent-plugin/src/harness/internal/x/inspect/profile"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/recall"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare"
 	xworktree "github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree"
 	worktreetools "github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree/tools"
@@ -541,7 +542,9 @@ func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computer
 //     user's own gh or glab, inserted by bundles/x.forge.yml;
 //   - x.inspect.tree, x.inspect.http (DH-D-XINSPECT-1, C221) and x.inspect.profile
 //     (DH-D-XINSPECT-2, C222), the owner's inspector, inserted by
-//     bundles/x.inspect.yml.
+//     bundles/x.inspect.yml;
+//   - x.recall.tools (DH-D-XINSPECT-6, C226), the model's search over the earlier
+//     sessions of its workspace, inserted by bundles/x.session-recall.yml.
 func X() []catalog.Item {
 	return append([]catalog.Item{
 		browsercdp.Item(),
@@ -561,6 +564,7 @@ func X() []catalog.Item {
 		{Name: forgebind.Name, Component: forgebind.Component, Config: reflect.TypeFor[forgebind.Config](), Provides: []string{forgebind.Key.Name()}},
 		forgeui.Item(),
 		inspectprofile.Item(),
+		recall.Item(),
 	}, append(xinspect.Items(), loops()...)...)
 }
 
