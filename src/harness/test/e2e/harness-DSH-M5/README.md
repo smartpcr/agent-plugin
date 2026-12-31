@@ -1387,6 +1387,17 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_inspector_timeline_recall_and_chat_import_weighted_task_tree_and_timed_reports$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is quoted in
   the body of #1074 under *Filtered e2e command (P-195)*.
+- `inspector_timeline_recall_and_chat_import_inspector_and_host_profiles` (prefix `ihp`) proves Stage 9.1 (`x/inspect` and
+  its profile route). Scenarios 1 to 4 run the recorder and the shipped components in this process: the profile row sits
+  on real listeners, one of them remote by its `publicURL`, and the access row asks every inspector route as a
+  `share-viewer` and as another principal, then as the owner. Scenario 5 starts the built `dsh web` on a temporary home,
+  has one turn on a keyed route to a server of the test and reads the owner's pages. Its output shows neither the key nor
+  the sign-in link's token. Scenario 6 runs the plan's three commands in a clean checkout of `HEAD`, and scenario 7 the
+  golden's commands in this one. Scenarios 4 and 5 also run the stage's own named tests. The suite needs no service, key
+  or network, and takes about a minute and a half:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_inspector_timeline_recall_and_chat_import_inspector_and_host_profiles$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is quoted in
+  the body of #1073 under *Filtered e2e command (P-195)*.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
