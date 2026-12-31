@@ -5,6 +5,7 @@ package browser
 import (
 	"bufio"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chromedp/cdproto"
 
 	//lint:ignore scenarioimport tests the kit's own browser driver, which testkit/scenario wraps, so it bounds its wait with internal/testkit/procwait
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
@@ -344,5 +347,128 @@ func TestAPressIsNotLostToARedraw(t *testing.T) {
 	}
 	if err != nil || got != strings.Join(want, ",") {
 		t.Errorf("the page got %s (%v), want %s", got, err, strings.Join(want, ","))
+	}
+}
+
+// pressPage counts the presses its button gets by mouse button (0 left, 1
+// middle, 2 right), and those that land anywhere else.
+const pressPage = `<!doctype html><html><body>
+<div id="host"><div id="box"><button id="b">go</button><input id="i"></div></div><div id="pantry"></div>
+<script>
+window.presses = [0, 0, 0];
+window.astray = 0;
+document.addEventListener('mousedown', (e) => { if (e.target.id === 'b') presses[e.button]++; else astray++; });
+</script></body></html>`
+
+// pressBrowser is a browser and the address of a server of pressPage.
+func pressBrowser(t *testing.T) (*Browser, string) {
+	t.Helper()
+	Require(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(pressPage))
+	}))
+	t.Cleanup(srv.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	t.Cleanup(cancel)
+	b, err := New(ctx, filepath.Join(t.TempDir(), "profile"))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	return b, srv.URL
+}
+
+// pressed is what pressPage saw: the presses of its button by mouse button, the
+// presses elsewhere and the text of its field.
+func pressed(t *testing.T, b *Browser) string {
+	t.Helper()
+	got, err := Eval[string](b, `presses.join() + " astray " + astray + " text " + document.getElementById("i").value`)
+	if err != nil {
+		t.Fatalf("reading the page: %v", err)
+	}
+	return got
+}
+
+// A redraw between finding an element and using its node id ends no press: the
+// element is found again and pressed exactly once. "moved" keeps the element and
+// takes only its node id, as htmx does with a preserved form; "replaced" puts a
+// copy in its place.
+func TestPressFindsANodeARedrawMoved(t *testing.T) {
+	b, url := pressBrowser(t)
+	for _, redraw := range []struct{ name, js string }{
+		{"moved", `(() => {
+  const box = document.getElementById("box"), kept = document.getElementById("b");
+  document.getElementById("pantry").moveBefore(box, null);
+  document.getElementById("host").moveBefore(box, null);
+  return document.getElementById("b") === kept;
+})()`},
+		{"replaced", `(() => {
+  const box = document.getElementById("box"), old = document.getElementById("b");
+  box.replaceWith(box.cloneNode(true));
+  return document.getElementById("b") !== old;
+})()`},
+	} {
+		for _, c := range []struct {
+			name  string
+			press func() error
+			want  string
+		}{
+			{"Click", func() error { return b.Click("#b") }, "1,0,0 astray 0 text "},
+			{"MiddleClick", func() error { return b.MiddleClick("#b") }, "0,1,0 astray 0 text "},
+			{"RightClick", func() error { return b.RightClick("#b") }, "0,0,1 astray 0 text "},
+			{"SendKeys", func() error { return b.SendKeys("#i", "typed") }, "0,0,0 astray 0 text typed"},
+		} {
+			t.Run(redraw.name+"/"+c.name, func(t *testing.T) {
+				b.found = nil
+				if err := b.Navigate(url); err != nil {
+					t.Fatalf("Navigate: %v", err)
+				}
+				found := 0
+				b.found = func() {
+					if found++; found > 1 {
+						return
+					}
+					if ok, err := Eval[bool](b, redraw.js); err != nil || !ok {
+						t.Errorf("the redraw: %v, %v", ok, err)
+					}
+				}
+				if err := c.press(); err != nil {
+					t.Fatalf("%s: %v", c.name, err)
+				}
+				if found != 2 {
+					t.Errorf("the element was found %d times, want 2: one second try", found)
+				}
+				if got := pressed(t, b); got != c.want {
+					t.Errorf("the page saw %q, want %q", got, c.want)
+				}
+			})
+		}
+	}
+}
+
+// Another DevTools error, though it has the same code, ends the press at once.
+func TestPressRepeatsNoOtherError(t *testing.T) {
+	b, url := pressBrowser(t)
+	if err := b.Navigate(url); err != nil {
+		t.Fatalf("Navigate: %v", err)
+	}
+	found := 0
+	b.found = func() {
+		found++
+		if ok, err := Eval[bool](b, `(document.getElementById("b").style.display = "none") === "none"`); err != nil || !ok {
+			t.Errorf("hiding the button: %v, %v", ok, err)
+		}
+	}
+	err := b.Click("#b")
+	var e *cdproto.Error
+	if !errors.As(err, &e) || e.Code != -32000 || e.Message != "Node does not have a layout object" {
+		t.Errorf("Click = %v, want the DevTools error of an element with no layout", err)
+	}
+	if found != 1 {
+		t.Errorf("the element was found %d times, want 1: no second try", found)
+	}
+	if got, want := pressed(t, b), "0,0,0 astray 0 text "; got != want {
+		t.Errorf("the page saw %q, want %q", got, want)
 	}
 }

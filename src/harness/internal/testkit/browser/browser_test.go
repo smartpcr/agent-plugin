@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/cdproto"
+
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
@@ -381,5 +383,90 @@ func TestAttachFailsWithoutARunningBrowser(t *testing.T) {
 	t.Cleanup(func() { _ = l.Close() })
 	if _, err := Attach(t.Context(), "ws://"+addr+"/devtools/browser/none"); err == nil {
 		t.Errorf("Attach to %s, where nothing listens, succeeded", addr)
+	}
+}
+
+// A press is made again at the DevTools error of a lost node alone: another
+// message with the same code, the same message with another code and any other
+// error end it at once, also in a later try.
+func TestPressAgainRepeatsOnlyALostNode(t *testing.T) {
+	lost := &cdproto.Error{Code: -32000, Message: "Could not find node with given id"}
+	hidden := &cdproto.Error{Code: -32000, Message: "Node does not have a layout object"}
+	otherCode := &cdproto.Error{Code: -32602, Message: lost.Message}
+	plain := errors.New(lost.Error())
+	for _, c := range []struct {
+		name  string
+		tries []error
+		want  error
+	}{
+		{"pressed", []error{nil}, nil},
+		{"lost once", []error{lost, nil}, nil},
+		{"lost twice, wrapped", []error{fmt.Errorf("click: %w", lost), lost, nil}, nil},
+		{"same code, another message", []error{hidden}, hidden},
+		{"same message, another code", []error{otherCode}, otherCode},
+		{"no DevTools error", []error{plain}, plain},
+		{"another error after a lost node", []error{lost, hidden}, hidden},
+		{"a deadline of the caller's", []error{context.DeadlineExceeded}, context.DeadlineExceeded},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			n := 0
+			err := pressAgain(t.Context(), "#b", time.Minute, func(context.Context) error {
+				if n++; n > len(c.tries) {
+					t.Fatalf("try %d, want %d", n, len(c.tries))
+				}
+				return c.tries[n-1]
+			})
+			if err != c.want || n != len(c.tries) {
+				t.Errorf("%v after %d tries, want %v after %d", err, n, c.want, len(c.tries))
+			}
+		})
+	}
+}
+
+// The bound starts at the first lost node and covers the wait for the element;
+// the error names the selector, the tries and the bound, and wraps the last
+// DevTools error. A caller's context that ends first is reported as such.
+func TestPressAgainGivesUpAtItsBound(t *testing.T) {
+	const bound = 50 * time.Millisecond
+	last := &cdproto.Error{Code: -32000, Message: "Could not find node with given id"}
+	wait := func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+
+	n := 0
+	err := pressAgain(t.Context(), "#gone", bound, func(ctx context.Context) error {
+		switch n++; n {
+		case 1:
+			if _, ok := ctx.Deadline(); ok {
+				t.Error("the first try is bounded")
+			}
+			return &cdproto.Error{Code: last.Code, Message: last.Message}
+		case 2:
+			return last
+		}
+		return wait(ctx)
+	})
+	var got *cdproto.Error
+	if !errors.As(err, &got) || got != last {
+		t.Errorf("error %v does not wrap the last DevTools error", err)
+	}
+	for _, want := range []string{"#gone", "3 tries", bound.String()} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("error %v does not name %q", err, want)
+		}
+	}
+	if n != 3 {
+		t.Errorf("%d tries, want 3: the try the bound ended is not repeated", n)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	n = 0
+	err = pressAgain(ctx, "#gone", time.Minute, func(ctx context.Context) error {
+		if n++; n == 1 {
+			return last
+		}
+		cancel()
+		return wait(ctx)
+	})
+	if err != context.Canceled || n != 2 {
+		t.Errorf("%v after %d tries, want the caller's cancellation after 2", err, n)
 	}
 }
