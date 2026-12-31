@@ -1328,6 +1328,17 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   rather than skip. `TestUln*` hold the negative cases. It takes about 12 minutes, about 7 of them `vet`:
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_rehearsal_finding_repair_recovery_upload_resume_language_and_host_notice_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
   Its output is not committed (P-195 (3)): it is quoted in the body of #1052 under *Filtered e2e command (P-195)*.
+- `rehearsal_finding_repair_recovery_feedback_dialog_redraw_repair_on_main` (prefix `fdr`) proves Stage 23.6 (P-281):
+  an open feedback form keeps its text, preview, running upload and result when the page header is drawn again.
+  Scenario 1 runs `TestLaneFeedbackDialogSurvivesARedraw` once in this checkout, so it needs Chrome. An overlay outside
+  it adds log lines only, and the suite judges what they say of the form after each redraw, of the click on Send and of
+  the endpoint. Scenario 2 holds #1063's *Feedback form redraw (P-281)* block to git and to the hosted runs of its
+  commit; it does not make the quoted sessions again, and needs a signed-in `gh`. Scenario 3 reads the change in git.
+  Scenarios 2 and 3 need a full-history clone and fetch `origin/main`. All fail elsewhere rather than skip.
+  `TestFdr*` hold the negative cases, and only they read `testdata/fdr/block.md`:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_rehearsal_finding_repair_recovery_feedback_dialog_redraw_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
+  quoted in the body of #1063 under *Filtered e2e command (P-195)*.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
