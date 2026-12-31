@@ -69,6 +69,12 @@ adds the `Run kind:` line; a skeleton and a build-only record have none. The M5 
 - **External program versions**: the Versions column (browser, `tmux -V`, `soffice --version`, ...).
 - **Account class**: the Account class column, for example "signed-in Claude Code session"; never a
   credential, token or key (SP-11).
+- **Lane, Run kind and Record** (guarded rows): the lane that ran the row (`wsl`, `windows` or
+  `macos`), the run kind of the runner record the row was copied from, and that record's path under
+  `runs/`. A step may be recorded by several runner records; where the columns exist a row counts only
+  when its own Run kind reads `counted`. `DH-E-ELECTRONUPDATER-2` counts for step 50.9 only with a
+  counted row on each of `wsl` and `windows`, each naming that lane's batch `50.9u` record
+  (`runs/DH-S-50-guarded-50.9u-<lane>-<sha7>.txt`).
 - **Cleanup proof**: under Cleanup evidence, the before-and-after comparison the scenario names.
 
 ```markdown
@@ -88,10 +94,10 @@ Evidence record of impl.md DH-S-<n> for story `harness:DSH-M5`.
 
 ## Scenarios
 
-| Scenario | Step | Variant | Venue | Environment | Commit | Result | Artifacts | Versions | Account class |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| DH-E-... | <n>.<m> | Linux (WSL) | guarded / acceptance / later | <environment id> | <commit> | passed / fail (<diagnostic>) / fail (preflight: <service>) / dropped (environment unavailable: <service>) / open (credential policy) | <log link>, <preflight record link> | <program> <version> | <account class> |
-| DH-E-... | <n>.<m> | macOS | guarded / acceptance | | | not run (macos-return-stage) | | | |
+| Scenario | Step | Variant | Venue | Environment | Commit | Result | Artifacts | Versions | Account class | Lane | Run kind | Record |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| DH-E-... | <n>.<m> | Linux (WSL) | guarded / acceptance / later | <environment id> | <commit> | passed / fail (<diagnostic>) / fail (preflight: <service>) / dropped (environment unavailable: <service>) / open (credential policy) | <log link>, <preflight record link> | <program> <version> | <account class> | wsl / windows | rehearsal / counted | <runner record under runs/> |
+| DH-E-... | <n>.<m> | macOS | guarded / acceptance | | | not run (macos-return-stage) | | | | macos | rehearsal / counted | <runner record under runs/> |
 
 ## Manual checks register
 

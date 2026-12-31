@@ -955,7 +955,7 @@ func TestGuardedBatch5214Provided(t *testing.T) {
 		{"served", srv.URL, b.IDs, "the discovery document of " + guarded.HostedMCPInput + " loads\n", ""},
 		{"unreachable", gone.URL, nil, "", "no scenario is started: batch 52.14: fail (preflight: hosted-oauth-mcp)"},
 	} {
-		g := &guardedRun{story: closure.M5Story, stage: "DH-S-52", lane: guarded.WSL, batch: &b, record: "r.txt"}
+		g := &guardedRun{story: closure.M5Story, stage: "DH-S-52", lane: guarded.WSL, batch: &b, record: "r.txt", kind: closure.RunKindRehearsal}
 		var w bytes.Buffer
 		run, err := g.provided(t.Context(), b.IDs, func(string) (string, bool) { return tc.url, tc.url != "" }, &w)
 		if !slices.Equal(run, tc.run) || !strings.Contains(w.String(), tc.log) || (err != nil) != (tc.err != "") || err != nil && !strings.Contains(err.Error(), tc.err) {
@@ -969,7 +969,7 @@ func TestGuardedBatch5214Provided(t *testing.T) {
 		var want []string
 		got, ev := map[string]string{}, []string{"TestOther: versions: Other 9"}
 		row := func(id, cells string) {
-			want = append(want, "row: | "+id+" | 52.14 | "+guarded.WSL.Variant()+" | guarded | "+b.Environment+" | 0123456 | "+cells+" |\n")
+			want = append(want, "row: | "+id+" | 52.14 | "+guarded.WSL.Variant()+" | guarded | "+b.Environment+" | 0123456 | "+cells+" | wsl | rehearsal | r.txt |\n")
 		}
 		switch tc.name {
 		case "unset":
@@ -977,14 +977,14 @@ func TestGuardedBatch5214Provided(t *testing.T) {
 			ev = append(ev, "Test0: versions: Claude Code 2.1; Chromium 150.0.7000.9; Python 3.12.3")
 			row("DH-E-BOOT-5", "passed | r.txt | Claude Code 2.1; Chromium 150.0.7000.9; Python 3.12.3 | signed-in-route")
 			row("DH-E-EXT-3", "not run (no report row) | r.txt |  | none")
-			row("DH-E-CONNECT-3", "dropped (environment unavailable: hosted-oauth-mcp) | r.txt |  | none")
-			row("DH-E-UISET-5", "dropped (environment unavailable: hosted-oauth-mcp) | r.txt |  | none")
+			row("DH-E-CONNECT-3", "dropped (environment unavailable: hosted-oauth-mcp) | [preflight record](r.txt#preflight) |  | none")
+			row("DH-E-UISET-5", "dropped (environment unavailable: hosted-oauth-mcp) | [preflight record](r.txt#preflight) |  | none")
 		case "served":
 			got["DH-E-EXT-3"], got["DH-E-CONNECT-3"], got["DH-E-UISET-5"] = "skipped", "passed", "failed"
 			ev = append(ev, "Test2: versions: Chromium 150.0.7000.9", "Test2: versions: Chromium 150.0.7000.9")
 			row("DH-E-EXT-3", "skipped | r.txt |  | none")
 			row("DH-E-CONNECT-3", "passed | r.txt | Chromium 150.0.7000.9 | hosted test account")
-			row("DH-E-UISET-5", "failed | r.txt |  | hosted test account")
+			row("DH-E-UISET-5", "fail | r.txt |  | hosted test account")
 		}
 		g.commit = "0123456789abcdef"
 		for i, id := range run {
@@ -1090,14 +1090,14 @@ func TestGuardedM5EntryIsARehearsal(t *testing.T) {
 		return root
 	}
 	var w bytes.Buffer
-	if err := guardedM5Entry(tree("DH-S-47"), "DH-S-52", "52.14", &w); err != nil {
-		t.Fatalf("%v\n%s", err, w.String())
+	if kind, err := guardedM5Entry(tree("DH-S-47"), "DH-S-52", "52.14", &w); err != nil || kind != closure.RunKindRehearsal {
+		t.Fatalf("%q %v\n%s", kind, err, w.String())
 	}
 	if !strings.HasSuffix(w.String(), "\nRun kind: rehearsal\n") || !strings.Contains(w.String(), "entry: not counted: ") {
 		t.Errorf("the entry prints:\n%s", w.String())
 	}
 	w.Reset()
-	err := guardedM5Entry(tree("DH-S-37"), "DH-S-52", "52.14", &w)
+	_, err := guardedM5Entry(tree("DH-S-37"), "DH-S-52", "52.14", &w)
 	if err != nil || !strings.Contains(w.String(), "entry: not counted: DH-S-52: entry needs DH-S-43 built") || !strings.HasSuffix(w.String(), "\nRun kind: rehearsal\n") {
 		t.Errorf("with DH-S-43 not built: %v\n%s", err, w.String())
 	}

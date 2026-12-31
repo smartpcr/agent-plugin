@@ -1,0 +1,66 @@
+harness-gate evidence record
+commit: a3ddb643643a01b2ed2c5b2c6d504e74ec41faf8
+tree: clean (git status --porcelain --untracked-files=all is empty)
+command: harness-gate guarded --root . --batch 50.9 --lane wsl --evidence docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt
+goos/goarch: linux/amd64
+go version: go version go1.27.5 linux/amd64
+go floor: go1.27.5 (src/harness/go.mod); children run with GOTOOLCHAIN=go1.27.5
+goroot: /home/dsh/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.linux-amd64
+cc: gcc
+cc --version: gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+host os: Linux 6.18.64.2-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Wed Dec  9 21:59:47 UTC 2026 x86_64
+wsl distro: Ubuntu-24.04
+os-release: Ubuntu 24.04.5 LTS
+kernel: 6.18.64.2-microsoft-standard-WSL2
+children: CI=1
+started: 2026-12-30T08:54:11Z
+--- output ---
+harness-gate: toolchain go1.27.5 (the go floor of src/harness/go.mod; children run with GOTOOLCHAIN=go1.27.5, GOROOT=/home/dsh/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.linux-amd64)
+harness-gate: gate 1/6 entry -- harness-gate entry: the prior story is closed (M2-DEC-1)
+entry: not counted: DH-S-50: a guarded record marked counted is refused while DH-S-48 has no closed ClosureRecord (D-M5-1)
+entry: harness:DSH-M5: DH-S-50 step 50.9 admitted as a rehearsal, which never counts (D-M5-1)
+Run kind: rehearsal
+harness-gate: PASS entry (20ms)
+harness-gate: gate 2/6 require -- harness-gate require --stage DH-S-50, the lane's selection and the index
+require: harness-gate require --stage DH-S-50: DH-E-STORE-3,DH-E-STORE-4,DH-E-VIEW-4,DH-E-ELECTRONUPDATER-2,DH-E-WEBAPP-3
+require: batch 50.9 runs DH-E-STORE-3,DH-E-STORE-4,DH-E-VIEW-4,DH-E-WEBAPP-3 on the wsl lane
+preflight: DH-E-STORE-4 needs a vendor credential the credential policy withholds; it starts nothing (D-M5-3)
+preflight: service:published-release: DSH_UPDATE_FEED_URL is set; no scenario that needs it starts, so none preflight it
+preflight: service:second-machine-browser: DSH_SECOND_BROWSER_URL is unset: nobody provided it; DH-E-WEBAPP-3 start nothing
+preflight: service:tls-proxy: DSH_TLS_PROXY_URL is set; no scenario that needs it starts, so none preflight it
+preflight: service:upstream-sessions: DSH_UPSTREAM_SESSIONS_DIR is unset: nobody provided it; DH-E-STORE-3 start nothing
+preflight: service:vendor-upload-endpoint: DSH_VENDOR_UPLOAD_URL is unset: nobody provided it; DH-E-VIEW-4 start nothing
+preflight: DH-E-STORE-3 is dropped: not provided: upstream-sessions
+preflight: DH-E-VIEW-4 is dropped: not provided: vendor-upload-endpoint
+preflight: DH-E-WEBAPP-3 is dropped: not provided: second-machine-browser
+require: DH-E-STORE-4 on the wsl lane: open (credential policy)
+require: DH-E-STORE-3 on the wsl lane: dropped (environment unavailable: upstream-sessions)
+require: DH-E-VIEW-4 on the wsl lane: dropped (environment unavailable: vendor-upload-endpoint)
+require: DH-E-WEBAPP-3 on the wsl lane: dropped (environment unavailable: second-machine-browser)
+require: DSH_REQUIRE_SCENARIOS=
+harness-gate: PASS require (45ms)
+harness-gate: gate 3/6 inputs -- every run-time input of the planned scenarios set, programs resolved, sign-ins checked
+harness-gate: PASS inputs (0s)
+harness-gate: gate 4/6 build -- dsh built once from this checkout (DSH_BIN)
+ok   src/harness: go build -tags testhook -o /tmp/harness-gate-guarded-3505718713/dsh ./cmd/dsh
+build: DSH_BIN=/tmp/harness-gate-guarded-3505718713/dsh sha256 ca39ffafaeefb5b564378af3f1a5007c2939f6513f5a28163480b93bb5dd9dfe
+ok   src/harness: go build -tags testhook,e2e -o /tmp/harness-gate-guarded-3505718713/bin/dsh-scenario-driver ./internal/testkit/scenariodriver/cmd/dsh-scenario-driver
+build: dsh-scenario-driver=/tmp/harness-gate-guarded-3505718713/bin/dsh-scenario-driver sha256 efa7d8469eaa0c7f79a25f1f69fc31e7260bb528a03eb11cfd829d7cf481fa3a
+build: dsh-fs3-editor=/tmp/harness-gate-guarded-3505718713/bin/dsh-fs3-editor
+harness-gate: PASS build (3.277s)
+harness-gate: gate 5/6 preflight -- the signed-in route preflight answers a real prompt on each route a planned scenario needs
+preflight: no planned scenario needs a signed-in route preflight
+harness-gate: PASS preflight (0s)
+harness-gate: gate 6/6 scenarios -- go test -tags scenario of the plan on scratch homes; a skip or a planned test that did not pass fails
+scenarios: the lane runs no scenario of DH-S-50
+row: | DH-E-STORE-4 | 50.9 | Linux (WSL) | guarded | scratch homes, capturing proxy and second device | a3ddb64 | open (credential policy) | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt |  | none | wsl | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt |
+row: | DH-E-STORE-3 | 50.9 | Linux (WSL) | guarded | scratch homes, capturing proxy and second device | a3ddb64 | dropped (environment unavailable: upstream-sessions) | [preflight record](runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt#preflight) |  | none | wsl | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt |
+row: | DH-E-VIEW-4 | 50.9 | Linux (WSL) | guarded | scratch homes, capturing proxy and second device | a3ddb64 | dropped (environment unavailable: vendor-upload-endpoint) | [preflight record](runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt#preflight) |  | none | wsl | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt |
+row: | DH-E-WEBAPP-3 | 50.9 | Linux (WSL) | guarded | scratch homes, capturing proxy and second device | a3ddb64 | dropped (environment unavailable: second-machine-browser) | [preflight record](runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt#preflight) |  | none | wsl | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt |
+harness-gate: PASS scenarios (0s)
+harness-gate: PASSED all 6 gates
+secrets: passed: no key, session token or call token in /home/dsh/s38/repo/docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt
+--- end of output ---
+ended: 2026-12-30T08:54:14Z
+exit: 0
+sha256: cdc9c7fa85985fc0356014745bcf8e2596fc32a99eab63d673b2b832c4522982

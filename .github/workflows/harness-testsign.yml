@@ -23,8 +23,18 @@
 # certificate, key or thumbprint is committed or kept. No secret, no environment,
 # read-only permissions.
 #
-# updater2-windows (Stage 3.8) is dispatched the same way and its job is added by
-# that stage.
+# updater2-windows (Stage 3.8): the Windows third of DH-E-ELECTRONUPDATER-2 (step
+# 50.9, batch 50.9u). It makes its own certificate the same way, builds dsh N and N+1
+# with dsh_testupdatekey, signs both with testkit/authsign/cmd/dsh-testsign (no
+# timestamp), archives the signed bytes, writes the update metadata over those
+# archives under the committed test update key, and runs the guarded batch against
+# that feed on loopback. Each feed is <root>/stable/, the root being:
+#   feed             N+1, the release N is updated to
+#   feed/previous    N, the version installed first
+#   feed/tampered    N+1 with its archives altered after signing
+#   feed/foreign     N+1 signed by a key no build trusts
+# The record DH-S-50-guarded-50.9u-windows-<sha7>.txt and the feed are uploaded even
+# when the run fails.
 name: harness-testsign
 
 on:
@@ -108,4 +118,140 @@ jobs:
         with:
           name: testsign-win
           path: docs/stories/harness-DSH-M5/evidence/runs/testsign-win-*.txt
+          if-no-files-found: warn
+
+  updater2-windows:
+    name: updater rehearsal 50.9u (windows-latest)
+    if: inputs.job == 'updater2-windows'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      GOWORK: "off"
+      VERSION_N: "0.5.0"
+      VERSION_N1: "0.5.1"
+    steps:
+      - name: Check out without line-ending conversion
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Put signtool.exe and gcc on PATH
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $signtool = Get-ChildItem -Path (Join-Path $kits '*\x64\signtool.exe') |
+            Where-Object { $_.Directory.Parent.Name -as [version] } |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
+            Select-Object -First 1
+          if (-not $signtool) { throw "no x64 signtool.exe under $kits" }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $signtool.DirectoryName
+          Write-Output "signtool: $($signtool.FullName)"
+          $gcc = Get-Command gcc -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($gcc) {
+            Write-Output "gcc: $($gcc.Source)"
+            return
+          }
+          $dir = @('C:\msys64\ucrt64\bin', 'C:\mingw64\bin', 'C:\msys64\mingw64\bin') |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_ 'gcc.exe') } |
+            Select-Object -First 1
+          if (-not $dir) {
+            & 'C:\msys64\usr\bin\pacman.exe' -S --noconfirm --needed mingw-w64-ucrt-x86_64-gcc
+            if ($LASTEXITCODE -ne 0) { throw "pacman exited $LASTEXITCODE installing gcc" }
+            $dir = 'C:\msys64\ucrt64\bin'
+          }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $dir
+          Write-Output "gcc: $dir\gcc.exe"
+      - name: Create the per-job test signing certificate (P-27)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=dsh M5 test signing' -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddDays(1)
+          $cer = Join-Path $env:RUNNER_TEMP 'dsh-test-signing.cer'
+          Export-Certificate -Cert $cert -FilePath $cer | Out-Null
+          Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+          Remove-Item -LiteralPath $cer
+          Write-Output "::add-mask::$($cert.Thumbprint)"
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "DSH_TEST_SIGN_THUMBPRINT=$($cert.Thumbprint)`n")
+          Write-Output "test certificate: $($cert.Subject), valid until $($cert.NotAfter.ToString('u'))"
+      # Outputs go to RUNNER_TEMP: a guarded record needs a clean checkout.
+      - name: Build and sign N and N+1, then write the feeds
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Invoke-Checked([string]$exe, [string[]]$arguments) {
+            & $exe @arguments
+            if ($LASTEXITCODE -ne 0) { throw "$exe $($arguments -join ' ') exited $LASTEXITCODE" }
+          }
+          $work = Join-Path $env:RUNNER_TEMP 'updater2'
+          $feed = Join-Path $work 'feed'
+          $sign = Join-Path $work 'dsh-testsign.exe'
+          $gate = Join-Path $work 'harness-gate.exe'
+          New-Item -ItemType Directory -Force -Path $feed | Out-Null
+          Invoke-Checked go @('-C', 'src/harness', 'build', '-o', $sign, './internal/testkit/authsign/cmd/dsh-testsign')
+          Invoke-Checked go @('-C', 'tools/harness-gate', 'build', '-tags', 'dsh_testupdatekey', '-o', $gate, '.')
+
+          $releases = @(
+            @{ Version = $env:VERSION_N; Dir = (Join-Path $feed 'previous\stable') }
+            @{ Version = $env:VERSION_N1; Dir = (Join-Path $feed 'stable') }
+          )
+          $env:CGO_ENABLED = '0'
+          foreach ($r in $releases) {
+            $r.Exe = Join-Path $work "$($r.Version)\dsh.exe"
+            Invoke-Checked go @('-C', 'src/harness', 'build', '-trimpath', '-tags', 'dsh_testupdatekey', '-ldflags', "-s -w -X main.version=$($r.Version)", '-o', $r.Exe, './cmd/dsh')
+            Invoke-Checked $sign @('sign', $r.Exe)
+          }
+          $subjects = @(foreach ($r in $releases) { Invoke-Checked $sign @('verify', $r.Exe) })
+          if ($subjects.Count -ne 2 -or $subjects[0] -ne $subjects[1]) {
+            throw "N and N+1 do not name one signer: $($subjects -join '; ')"
+          }
+          Write-Output "N and N+1 are signed by $($subjects[0])"
+
+          foreach ($r in $releases) {
+            New-Item -ItemType Directory -Force -Path $r.Dir | Out-Null
+            Compress-Archive -LiteralPath $r.Exe, 'LICENSE' -DestinationPath (Join-Path $r.Dir "dsh_$($r.Version)_windows_amd64.zip")
+          }
+          $env:DSH_UPDATE_KEY = Get-Content -Raw -LiteralPath 'tools/harness-gate/publish/testdata/updatekey/test.key'
+          Invoke-Checked $gate @('update-metadata', '--version', $env:VERSION_N, '--dir', $releases[0].Dir)
+          Invoke-Checked $gate @('update-metadata', '--version', $env:VERSION_N1, '--dir', $releases[1].Dir, '--tampered', (Join-Path $feed 'tampered\stable'), '--foreign', (Join-Path $feed 'foreign\stable'))
+      - name: Guarded batch 50.9u on the windows lane
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'updater2'
+          $record = "docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-windows-$($env:GITHUB_SHA.Substring(0, 7)).txt"
+          $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+          # The runner's own temp path makes the scenario's control socket path longer
+          # than the 108 bytes Windows allows (run 52712737599: "bind: invalid argument").
+          $short = Join-Path (Split-Path -Qualifier $env:RUNNER_TEMP) 't'
+          New-Item -ItemType Directory -Force -Path $short | Out-Null
+          $env:TEMP = $env:TMP = $short
+          $server = Start-Process -FilePath $python -ArgumentList @('-m', 'http.server', '8471', '--bind', '127.0.0.1', '--directory', "`"$(Join-Path $work 'feed')`"") -PassThru -RedirectStandardError (Join-Path $work 'feed-server.log')
+          try {
+            $env:DSH_UPDATE_FEED_URL = 'http://127.0.0.1:8471'
+            Invoke-WebRequest -Uri "$env:DSH_UPDATE_FEED_URL/stable/update.json" -MaximumRetryCount 10 -RetryIntervalSec 1 | Out-Null
+            & (Join-Path $work 'harness-gate.exe') guarded --root . --batch 50.9u --lane windows --evidence $record
+            if ($LASTEXITCODE -ne 0) { throw "harness-gate guarded exited $LASTEXITCODE" }
+          } finally {
+            Stop-Process -Id $server.Id -ErrorAction SilentlyContinue
+          }
+      - name: Upload the batch 50.9u record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: updater2-windows-record
+          path: docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-windows-*.txt
+          if-no-files-found: warn
+      - name: Upload the feed
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: updater2-windows-feed
+          path: ${{ runner.temp }}/updater2/feed
           if-no-files-found: warn

@@ -2,7 +2,9 @@
 
 Closure status: open
 
-Evidence record of [impl.md DH-S-50](../../../harness/impl.md#dh-s-50), a build stage of story `harness:DSH-M5`; it closes with `--built`. Skeleton opened by implementation-plan Stage 1.2: no step is built, no scenario has run, and nothing below is a record of a run. Format and outcome vocabulary: [README.md](README.md). Closure waits for DH-S-48 to close (D-M5-1).
+Run kind: rehearsal
+
+Evidence record of [impl.md DH-S-50](../../../harness/impl.md#dh-s-50), a build stage of story `harness:DSH-M5`; it closes with `--built`. Skeleton opened by implementation-plan Stage 1.2. No step is closed. The step 50.9 rows are rehearsals of batches 50.9 and 50.9u (implementation-plan Stage 3.8); a `pending` row has no runner record. Format and outcome vocabulary: [README.md](README.md). Closure waits for DH-S-48 to close (D-M5-1).
 
 ## Steps
 
@@ -22,22 +24,24 @@ Evidence record of [impl.md DH-S-50](../../../harness/impl.md#dh-s-50), a build 
 
 A `later` row is authored by this stage and runs at its DH-S-58 step; its result is recorded in [DH-S-58.md](DH-S-58.md).
 
-| Scenario | Step | Variant | Venue | Environment | Commit | Result | Artifacts | Versions | Account class |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| DH-E-STORE-3 | 50.9 | -- | guarded |  |  | pending |  |  |  |
-| DH-E-STORE-4 | 50.9 | -- | guarded |  |  | pending |  |  |  |
-| DH-E-VIEW-4 | 50.9 | -- | guarded |  |  | pending |  |  |  |
-| DH-E-ELECTRONUPDATER-2 | 50.9 | -- | guarded |  |  | pending |  |  |  |
-| DH-E-WEBAPP-3 | 50.9 | -- | guarded |  |  | pending |  |  |  |
-| DH-E-HOST-3 | 58.2 | -- | later |  |  | pending |  |  |  |
-| DH-E-UISET-2 | 58.2 | -- | later |  |  | pending |  |  |  |
-| DH-E-HUMAN-5 | 58.2 | -- | later |  |  | pending |  |  |  |
-| DH-E-ELECTRONUPDATER-1 | 58.2 | -- | later |  |  | pending |  |  |  |
-| DH-E-HOST-5 | 58.3 | -- | later |  |  | pending |  |  |  |
-| DH-E-UISIDE-4 | 58.3 | -- | later |  |  | pending |  |  |  |
-| DH-E-UICHAT-6 | 58.3 | -- | later |  |  | pending |  |  |  |
-| DH-E-HOST-10 | 58.18 | -- | later |  |  | pending |  |  |  |
-| DH-E-HOST-12 | 58.18 | -- | later |  |  | pending |  |  |  |
+| Scenario | Step | Variant | Venue | Environment | Commit | Result | Artifacts | Versions | Account class | Lane | Run kind | Record |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| DH-E-STORE-3 | 50.9 | Linux (WSL) | guarded | scratch homes, capturing proxy and second device | a3ddb64 | dropped (environment unavailable: upstream-sessions) | [preflight record](runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt#preflight) |  | none | wsl | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt |
+| DH-E-STORE-4 | 50.9 | Linux (WSL) | guarded | scratch homes, capturing proxy and second device | a3ddb64 | open (credential policy) | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt |  | none | wsl | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt |
+| DH-E-VIEW-4 | 50.9 | Linux (WSL) | guarded | scratch homes, capturing proxy and second device | a3ddb64 | dropped (environment unavailable: vendor-upload-endpoint) | [preflight record](runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt#preflight) |  | none | wsl | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt |
+| DH-E-ELECTRONUPDATER-2 | 50.9 | Linux (WSL) | guarded | scratch home and private test-key feed of N and N+1 | a3ddb64 | passed | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-wsl-a3ddb64.txt | N 0.5.0, N+1 0.5.1, linux/amd64 | no account | wsl | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-wsl-a3ddb64.txt |
+| DH-E-ELECTRONUPDATER-2 | 50.9 | Windows | guarded | scratch home and private test-key feed of N and N+1 | 68315be | passed | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-windows-68315be.txt | N 0.5.0, N+1 0.5.1, windows/amd64 | none (keyless) | windows | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-windows-68315be.txt |
+| DH-E-ELECTRONUPDATER-2 | 50.9 | macOS | guarded |  |  | not run (macos-return-stage) | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-wsl-a3ddb64.txt |  | none | macos | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9u-wsl-a3ddb64.txt |
+| DH-E-WEBAPP-3 | 50.9 | Linux (WSL) | guarded | scratch homes, capturing proxy and second device | a3ddb64 | dropped (environment unavailable: second-machine-browser) | [preflight record](runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt#preflight) |  | none | wsl | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt |
+| DH-E-HOST-3 | 58.2 | -- | later |  |  | pending |  |  |  |  |  |  |
+| DH-E-UISET-2 | 58.2 | -- | later |  |  | pending |  |  |  |  |  |  |
+| DH-E-HUMAN-5 | 58.2 | -- | later |  |  | pending |  |  |  |  |  |  |
+| DH-E-ELECTRONUPDATER-1 | 58.2 | -- | later |  |  | pending |  |  |  |  |  |  |
+| DH-E-HOST-5 | 58.3 | -- | later |  |  | pending |  |  |  |  |  |  |
+| DH-E-UISIDE-4 | 58.3 | -- | later |  |  | pending |  |  |  |  |  |  |
+| DH-E-UICHAT-6 | 58.3 | -- | later |  |  | pending |  |  |  |  |  |  |
+| DH-E-HOST-10 | 58.18 | -- | later |  |  | pending |  |  |  |  |  |  |
+| DH-E-HOST-12 | 58.18 | -- | later |  |  | pending |  |  |  |  |  |  |
 
 ## Manual checks register
 
@@ -1459,6 +1463,98 @@ A failure in code this stage does not touch, recorded and not investigated (open
   and `ok` 129.990 s. The red runs above are not accepted (P-101 (4)). The test is still not guarded, and the new X
   `1be07108` holds F (see "Iteration 32"). In command 2 on X it passed: no `--- FAIL` line, root `ok` 398.510 s
   (see "Iteration 33: the results on X").
+
+#### Batches 50.9 and 50.9u: rehearsals (implementation-plan Stage 3.8)
+
+DH-S-48 is open, so every run here is a rehearsal and closes nothing (D-M5-1).
+
+Batch 50.9u, on commit `a3ddb643643a01b2ed2c5b2c6d504e74ec41faf8` unless another is named:
+
+- **WSL: passed.** `runs/DH-S-50-guarded-50.9u-wsl-a3ddb64.txt`. N 0.5.0 and N+1 0.5.1 were built with
+  `-tags dsh_testupdatekey` and served from a loopback feed written by `harness-gate update-metadata`. Archives
+  (sha256): N `33f25630…`, N+1 `cb0a4492…`, tampered `4659e199…`.
+- **Windows, first run: failed, before any update.** `runs/DH-S-50-guarded-50.9u-windows-a3ddb64.txt`, from run 52712737599 of
+  `harness-testsign.yml`, job `updater2-windows` (record artifact 18226345655, feed artifact 18226140817). The job
+  signed N and N+1 (one subject, `CN=dsh M5 test signing`) and wrote the feed (archives: N `02da6fcd…`, N+1
+  `cdd64b86…`, tampered `25973fb1…`). Host A then printed no launch link: `listen unix …\run\web-6a89ac244bd9.sock:
+  bind: invalid argument`. That path is 127 characters and Windows allows 108 bytes. The job now sets a short `TEMP`.
+- **Windows, second run: failed, after the update.** `runs/DH-S-50-guarded-50.9u-windows-af91806.txt`,
+  from run 52804156569 on commit `af91806aa86d5404b3106d5a08074967258dc543` (record artifact 18263452495, feed artifact
+  18261959760). The tampered archive, the foreign-key feed and the read-only copy were refused, and the program was
+  replaced by N+1's bytes. Two faults of the test, not of the product, then failed it. Its Windows PowerShell inherited
+  the `PSModulePath` of the job's `pwsh` and could not load `Get-AuthenticodeSignature`, so the check that N and N+1 have
+  one publisher has no result; the checks after it (the running host asks for a restart, no files left) logged no
+  failure. Its cleanup ran `icacls` on a context that had ended. Both are repaired in `updater_swap_scenario_test.go`.
+- **Windows, third run: passed.** `runs/DH-S-50-guarded-50.9u-windows-4efca68.txt`, from run 52806421398 on
+  commit `4efca68d26f0f4e20bb5b618dd7627efece12483`, which holds the repairs (record artifact 18265135175, feed artifact
+  18264806749; archives: N `7090298a…`, N+1 `03278ec8…`, tampered `adbf4b4f…`). The three refusals held, the program was
+  replaced and carries N's publisher, the running host asked for a restart and no file of the update was left. On that
+  commit the publisher check ran only after the replacement.
+- **Windows, fourth run: passed.** `runs/DH-S-50-guarded-50.9u-windows-c51ba80.txt`, from run 52815140244 on
+  commit `c51ba809b2e47123adaef0a900280d3f35d71f82` (record artifact 18267593586, feed artifact 18267861593; archives:
+  N `66083f7d…`, N+1 `88daf9a8…`, tampered `fd24c7bd…`). The test now also checks, before the host starts, that both
+  unpacked programs carry a valid signature of one publisher; it stops there when they do not, so a passed run holds
+  that step though the record has no line for it. The rest held as in the third run.
+- **Windows, fifth run: passed; the row above.** `runs/DH-S-50-guarded-50.9u-windows-68315be.txt`, from run 52820932603 on
+  commit `68315be589014bb943fff64ad1dc6ae5f28f32e6` (record artifact 18270381541, feed artifact 18269183887; archives:
+  N `2db15a6e…`, N+1 `9d5c5bab…`, tampered `dece8898…`). The updater test is the fourth run's; the commit adds only the
+  VIEW-4 label repair, its test and its note.
+- Cells that differ from the records: the WSL and first Windows records print the account class `none`, which the
+  evidence lint refuses as a placeholder, so the WSL row reads `no account`, as the second Windows record does. The
+  runner now writes `none (keyless)`, as the Windows row does.
+
+Batch 50.9, WSL, same commit: `runs/DH-S-50-guarded-50.9-wsl-a3ddb64.txt`. It started no scenario. The capturing proxy
+and the feed were set. The upstream sessions (STORE-3), the vendor upload endpoint (VIEW-4) and the second machine
+(WEBAPP-3) were not provided, so those rows are dropped; STORE-4 waits for a vendor credential the policy withholds.
+
+Stand-in runs of the scenario tests on WSL (local proxy and model stub, `vendor.test`, a second Chromium in its own
+network namespace). They show what the tests and the product do; none is a result for a provided service, so the
+rows above stay `dropped`.
+
+After the P-273 repair (R273, `beef051b5`), on `4efca68d26f0f4e20bb5b618dd7627efece12483` with this stage's next test
+files over it (blobs `9275650e` WEBAPP-3, `c19ae8b2` STORE-3); VIEW-4 later, on `4dcaa11535972d24b048fe42598670d89dc275b4`
+with blob `1df2a2ca`. VIEW-4 and WEBAPP-3 ran the product of their commit unchanged; STORE-3 ran it with
+`upstreamimport.FirstLine` added, which only the test calls:
+
+- **DH-E-VIEW-4: passed** (163 s; log sha256 `3b39e76e2e89aded0f3132468f39ab4bd9ef0ee2912c3e376cb08a504db76328`), run by
+  `harness-gate guarded --batch 50.9` itself, which found every listing it asks for and passed its six gates. 0 records
+  left before consent, counted from before the host first started. Of 33 previewed records, 2 were captured before the
+  kill, and the session's log recorded 1 as delivered. After the restart exactly the 32 records above that watermark went
+  out, the log recorded delivery through each of them, and the upload ended `completed` with no second consent. Two
+  earlier runs of the test alone also passed. With blob `dd2a0de5` (on `f459f633`, log sha256
+  `8f3a2f4a053216dc1478bbf83c3a06daac4ccbc82325901c4ac0370395c12028`) it logged the first listing under a label the runner
+  does not accept. With blob `904f6f46` (on `4efca68d`, log sha256
+  `d5b5127b93dfaf9a1a9af84f7820ae2762f3af7ff55655c8e2bc86767e02f9dd`) the kill came before the first delivery was recorded
+  and the capture was read only from after the two turns. The test now rules out all three.
+- **DH-E-WEBAPP-3: passed** (53 s; log sha256 `43b95d664bc1caa46161135be4f8d67dc206024369acebfe457f50478f373ffa`). The second browser
+  loaded the host's sign-in page before anyone signed in. The owner's language was chosen in Settings before the second
+  sign-in, as P-273 (7) asks, and (1) to (4) held.
+- **DH-E-STORE-3: passed on fixture sessions** (3 s; log sha256 `f4508c82d0301963d7a0fe949480ef4504962f09a89d853ab380c1c1aaefcdf3`):
+  the two format-4 sessions of `upstreamimport/testdata/format4` and one `session.v4.jsonl` whose header says format 3,
+  which was refused. Upstream's exports were written by hand from the fixtures.
+
+Before the repair:
+
+- **DH-E-VIEW-4: failed at (3); cause P-273.** Earlier runs stalled at the upload dialog, with P-266 as the cause
+  (logs of that time: `c8.log`, sha256 `a1233d9d6366d881854b28ebce86ae7612019f0ba87707335c70814f82aefec1`, and `p3.log`, 4 stalls in 200,
+  sha256 `35acbdbdf986146b7447a06c389b28468d4d7d3d4614767f2f1ffe1de33badc9`). Now consent, preview and the kill
+  during the upload work, and 0 records left before consent. After the restart no upload resumes.
+  The session's log holds `session-upload/authorised` and, 467 ms later, `session-upload/ended` with
+  `needs-reconfirmation`. `secret.Store.MaskString` masks only values the store has released. After a restart it has
+  released none when `upload.ResumeAll` runs, so the recomputed digest differs. Nothing more was sent.
+- **DH-E-WEBAPP-3: failed at (1) and (4); cause P-273.** At (1) the second machine's page is in its browser's
+  language, not the owner's: `resolveLang` (`internal/host/web/env.go`) reads a cookie and `Accept-Language`, never a stored preference.
+  At (4), when the host stops normally, `#product-gone` leaves the open pages: unloading `ui.product` withdraws its
+  notice and the shell's stream redraws `#shell-notices` without it. The pages then say "reconnecting" but not "host
+  not reachable". (2) held. (3) held once the first page opened the session again: the draft is the host's record
+  (DH-ADR-UICHAT-4) and is not pushed to an open page.
+- Past those failures, with temporary copies of the tests (not committed) that log the failed check and go on: VIEW-4 (4),
+  the off switch, held. The rest of WEBAPP-3 (4) held: the reload prompt appears, neither page reloads by itself, both
+  load N+1 once reload is chosen, and the draft is kept.
+- **DH-E-STORE-4: passed against the model stub.** Default settings and the off switch sent no `session_log`; opted in,
+  each event went once, and the 35,431-byte tool result went as an elision record. The stub accepts every request, so
+  this says nothing about the vendor's acceptance.
+- DH-E-STORE-3 passed once on Windows on fixture sessions, on an earlier commit.
 
 ### P-16 review outcome (P-131 (4))
 

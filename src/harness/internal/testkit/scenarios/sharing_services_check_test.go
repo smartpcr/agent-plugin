@@ -139,6 +139,23 @@ func TestM5PreflightFailuresAreThePreflights(t *testing.T) {
 	}
 }
 
+// Each refusal of a second machine's address names the input that gave it, the
+// one the operator has to fix.
+func TestM5SecondMachineRefusalNamesItsInput(t *testing.T) {
+	for _, input := range []string{"DSH_SCENARIO_HOST2_BROWSER", "DSH_SECOND_BROWSER_URL"} {
+		for _, tc := range []struct{ name, addr, want string }{
+			{"malformed", "second-machine", "is not a ws:// or http://host:port address"},
+			{"unresolvable", "http://second..machine:9222", "resolving the second machine"},
+			{"this machine", "http://127.0.0.1:9222", "resolves to this machine"},
+		} {
+			err := onAnotherMachine(input, tc.addr)
+			if err == nil || !strings.HasPrefix(err.Error(), input) || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%s, %s address: %v, want an error naming %s and saying %q", input, tc.name, err, input, tc.want)
+			}
+		}
+	}
+}
+
 // The operator's cleanup command and the browser's evidence are part of the
 // scenario's outcome: after a body that passed, a failure of either leaves one
 // row, failed. The command runs after the browser closed, so its {keep} counts

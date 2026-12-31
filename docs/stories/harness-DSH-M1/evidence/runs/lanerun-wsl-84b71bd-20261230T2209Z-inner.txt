@@ -1,0 +1,5 @@
+lanerun: command bash /home/dsh/src/s38-84b71bd-wsl/tools/harness-gate/lanes/wsl.sh
+lanerun: hold 3h55m0s
+lanerun: swept 0 processes
+lanerun: exit 1
+sha256: 6a69dec995e9f14a7625073674978bbe6effef014ada4ba9b8d5be761e72b4c6

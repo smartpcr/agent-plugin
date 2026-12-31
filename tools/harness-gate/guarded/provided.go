@@ -79,7 +79,7 @@ func (b Batch) AccountClass(id string) string {
 		return "signed-in-route"
 	}
 	for _, svc := range b.Provided {
-		if slices.Contains(svc.IDs, id) {
+		if svc.Account != "" && slices.Contains(svc.IDs, id) {
 			return svc.Account
 		}
 	}

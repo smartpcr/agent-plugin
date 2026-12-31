@@ -215,34 +215,10 @@ func update1Env(root string) string { return "DSH_UPDATE_FEED_URL=" + root }
 
 // updater1Preflight fetches the feed's manifest and signature and verifies them
 // with the test key; the manifest must name want.
-// Each fetch, headers and body, is bounded by updater1PreflightTimeout: a
-// stalled feed fails the preflight instead of hanging the scenario.
 func updater1Preflight(root, want string) error {
-	base := strings.TrimSuffix(root, "/") + "/stable/"
-	client := &http.Client{Timeout: updater1PreflightTimeout}
-	fetch := func(name string) ([]byte, error) {
-		resp, err := client.Get(base + name)
-		if err != nil {
-			return nil, err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("%s: %s", name, resp.Status)
-		}
-		return io.ReadAll(io.LimitReader(resp.Body, updater1MaxManifest))
-	}
-	raw, err := fetch(updater1Manifest)
+	raw, err := updater1Signed(root)
 	if err != nil {
 		return err
-	}
-	sig, err := fetch(updater1ManifestSig)
-	if err != nil {
-		return err
-	}
-	key, _ := base64.StdEncoding.DecodeString(updater1TestKey)
-	s, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(sig)))
-	if err != nil || !ed25519.Verify(ed25519.PublicKey(key), raw, s) {
-		return fmt.Errorf("%s's signature does not verify under the test update key", updater1Manifest)
 	}
 	var m struct{ Version string }
 	if err := json.Unmarshal(raw, &m); err != nil {
@@ -252,6 +228,41 @@ func updater1Preflight(root, want string) error {
 		return fmt.Errorf("the feed offers %s, not %s", m.Version, want)
 	}
 	return nil
+}
+
+// updater1Signed is the stable manifest of the feed at root, its signature
+// verified with the test key.
+func updater1Signed(root string) ([]byte, error) {
+	raw, err := updater1Fetch(root, updater1Manifest, updater1MaxManifest)
+	if err != nil {
+		return nil, err
+	}
+	sig, err := updater1Fetch(root, updater1ManifestSig, updater1MaxManifest)
+	if err != nil {
+		return nil, err
+	}
+	key, _ := base64.StdEncoding.DecodeString(updater1TestKey)
+	s, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(sig)))
+	if err != nil || !ed25519.Verify(ed25519.PublicKey(key), raw, s) {
+		return nil, fmt.Errorf("%s's signature does not verify under the test update key", updater1Manifest)
+	}
+	return raw, nil
+}
+
+// updater1Fetch reads at most limit bytes of the stable channel's file name.
+// The whole fetch, headers and body, is bounded by updater1PreflightTimeout: a
+// stalled feed fails the preflight instead of hanging the scenario.
+func updater1Fetch(root, name string, limit int64) ([]byte, error) {
+	client := &http.Client{Timeout: updater1PreflightTimeout}
+	resp, err := client.Get(strings.TrimSuffix(root, "/") + "/stable/" + name)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%s: %s", name, resp.Status)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, limit))
 }
 
 // updater1Log is the number of requests logged so far.
