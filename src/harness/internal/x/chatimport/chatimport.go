@@ -9,8 +9,10 @@
 // one that cannot be mapped or stored is skipped with a reason and the next older
 // one takes its place.
 //
-// Each session is written by the store's export importer in one transaction,
-// after its images, so no half-written session is ever listed. It records where
+// Each session is written by the store's export importer in one transaction with
+// its membership of the workspace, after its images, so an import that is cut off
+// leaves no session half written, outside the workspace or without an image it
+// cites. The session records where
 // it came from as imported_from, "deepseek-chat/<conversation id>@<updated_at>":
 // a conversation the home holds under that key is left alone unless a copy is
 // asked for, and one the website changed since is imported again. The session's
@@ -22,6 +24,7 @@ package chatimport
 
 import (
 	"context"
+	"database/sql"
 	"io"
 	"io/fs"
 	"time"
@@ -167,13 +170,13 @@ type Importer interface {
 type Store interface {
 	Import(ctx context.Context, r io.Reader, o sqlite.ImportOptions) (store.Header, error)
 	ImportedFrom(ctx context.Context, prefix string) (map[string]string, error)
-	Delete(ctx context.Context, id string, o store.DeleteOptions) error
 }
 
-// Workspaces is what the importer needs of the workspace registry.
+// Workspaces is what the importer needs of the workspace registry, which must be
+// in the database of the Store.
 type Workspaces interface {
 	Get(ctx context.Context, id string) (workspace.Workspace, error)
-	Attach(ctx context.Context, id string, s session.ID) error
+	AttachTx(ctx context.Context, tx *sql.Tx, id string, s session.ID) error
 }
 
 // Deps are where the importer writes. Plan uses Store alone, and a nil Store is a

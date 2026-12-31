@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -12,7 +13,6 @@ import (
 	"io/fs"
 	"regexp"
 	"sync/atomic"
-	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -23,9 +23,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
-
-// undoTimeout bounds the removal of a session that could not be attached.
-const undoTimeout = 10 * time.Second
 
 type importer struct {
 	cfg  Config
@@ -68,8 +65,7 @@ func (im *importer) Run(ctx context.Context, src fs.FS, o Options, progress func
 			return nil
 		}
 		id, err := im.store(ctx, ar, r, c, ws, o.Copy)
-		if errors.Is(err, store.ErrExists) {
-			// Another process stored it since this import began.
+		if errors.Is(err, errAlreadyImported) {
 			res.AlreadyImported++
 			return nil
 		}
@@ -203,10 +199,9 @@ func (im *importer) load(ctx context.Context, ar *archive, r row) (*converted, e
 	if file.ID != r.id {
 		return nil, skip(name, malformed("the file is of the conversation %q", file.ID))
 	}
-	c, err := convert(r.key(), file, func(entry string) (string, string, bool, error) {
+	c, err := convert(r.key(), file, func(entry string) (blob.Ref, string, bool, error) {
 		img, ok, err := readImage(ctx, ar, entry)
-		sum := sha256.Sum256(img.Data)
-		return blob.Ref{Kind: blob.KindImage, Digest: hex.EncodeToString(sum[:])}.String(), img.MediaType, ok, err
+		return imageRef(img), img.MediaType, ok, err
 	}, event.Default())
 	if err != nil {
 		if _, coded := herr.ReasonOf(err); !coded {
@@ -232,45 +227,73 @@ func readImage(ctx context.Context, ar *archive, entry string) (img attachments.
 	return img, err == nil, ctx.Err()
 }
 
-// store writes c as a session of ws: its images, then its events in one
-// transaction, then its membership. A session that cannot join ws is removed
-// again and ends the import, since the next one could not join it either.
+// imageRef is the reference img is stored under.
+func imageRef(img attachments.AdmittedImage) blob.Ref {
+	sum := sha256.Sum256(img.Data)
+	return blob.Ref{Kind: blob.KindImage, Digest: hex.EncodeToString(sum[:]), Size: int64(len(img.Data))}
+}
+
+// errAlreadyImported is a conversation another process stored since this import
+// read which ones the home holds.
+var errAlreadyImported = errors.New("the conversation is already imported")
+
+// store writes c as a session of ws: its images, then its events and its
+// membership in one transaction. A session that cannot join ws is not stored and
+// ends the import, since the next one could not join it either.
 func (im *importer) store(ctx context.Context, ar *archive, r row, c *converted, ws workspace.Workspace, fresh bool) (session.ID, error) {
 	id := "ses_" + digest(r.key())
 	if fresh {
 		id = "ses_" + digest(r.key()+"\x00"+rand.Text())
 	}
 	err := im.storeImages(ctx, ar, c.images)
+	var joinErr error
 	if err == nil {
-		err = im.storeEvents(ctx, id, store.Header{ID: r.key(), CreatedAt: c.created, Cwd: ws.Path}, c.recs)
+		h := store.Header{ID: r.key(), CreatedAt: c.created, Cwd: ws.Path}
+		err = im.storeEvents(ctx, h, c.recs, sqlite.ImportOptions{NewID: id, Also: func(ctx context.Context, tx *sql.Tx) error {
+			joinErr = im.deps.Workspaces.AttachTx(ctx, tx, ws.ID, session.ID(id))
+			return joinErr
+		}})
+	}
+	if errors.Is(err, store.ErrExists) {
+		err = im.conflict(ctx, r.key(), id)
 	}
 	switch {
 	case err == nil:
-	case ctx.Err() != nil, errors.Is(err, store.ErrExists):
+		return session.ID(id), nil
+	case ctx.Err() != nil, errors.Is(err, errAlreadyImported):
 		return "", err
-	default:
-		return "", &skipError{c.title, herr.Newf(ReasonNotStored, "the session was not stored: %v", err)}
+	case joinErr != nil:
+		return "", fmt.Errorf("add conversation %s to the workspace: %w", r.id, err)
 	}
-	if err := im.deps.Workspaces.Attach(ctx, ws.ID, session.ID(id)); err != nil {
-		undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), undoTimeout)
-		defer cancel()
-		return "", errors.Join(fmt.Errorf("add conversation %s to the workspace: %w", r.id, err), im.deps.Store.Delete(undo, id, store.DeleteOptions{}))
+	return "", &skipError{c.title, herr.Newf(ReasonNotStored, "the session was not stored: %v", err)}
+}
+
+// conflict is why the home already has a session id: it is this conversation
+// only when it was imported under key. A session being deleted is not.
+func (im *importer) conflict(ctx context.Context, key, id string) error {
+	held, err := im.deps.Store.ImportedFrom(ctx, key)
+	switch {
+	case err != nil:
+		return err
+	case held[key] == id:
+		return errAlreadyImported
 	}
-	return session.ID(id), nil
+	return fmt.Errorf("its id %s belongs to a session of another origin or one being deleted", id)
 }
 
 // storeImages reads each image again rather than keeping it from the conversion:
-// a conversation may cite more of them than memory should hold.
-func (im *importer) storeImages(ctx context.Context, ar *archive, entries []string) error {
-	for _, entry := range entries {
-		img, ok, err := readImage(ctx, ar, entry)
-		if err == nil && !ok {
-			err = fmt.Errorf("the image %q changed during the import", entry)
-		}
-		if err == nil {
-			_, err = im.deps.Blobs.Put(ctx, blob.KindImage, bytes.NewReader(img.Data), 0)
-		}
+// a conversation may cite more of them than memory should hold. One that is no
+// longer the image the records cite is not stored.
+func (im *importer) storeImages(ctx context.Context, ar *archive, images []citedImage) error {
+	for _, c := range images {
+		img, ok, err := readImage(ctx, ar, c.entry)
 		if err != nil {
+			return err
+		}
+		if !ok || imageRef(img) != c.ref {
+			return fmt.Errorf("the image %q changed during the import", c.entry)
+		}
+		if _, err := im.deps.Blobs.Put(ctx, blob.KindImage, bytes.NewReader(img.Data), 0); err != nil {
 			return err
 		}
 	}
@@ -280,15 +303,15 @@ func (im *importer) storeImages(ctx context.Context, ar *archive, entries []stri
 var errImportEnded = errors.New("the store's import ended")
 
 // storeEvents hands the store an export file of h and recs. The id of h names the
-// source: the store records it as imported_from and stores the session as id.
-func (im *importer) storeEvents(ctx context.Context, id string, h store.Header, recs []event.Record) error {
+// source: the store records it as imported_from and stores the session as o.NewID.
+func (im *importer) storeEvents(ctx context.Context, h store.Header, recs []event.Record, o sqlite.ImportOptions) error {
 	pr, pw := io.Pipe()
 	written := make(chan struct{})
 	go func() {
 		defer close(written)
 		pw.CloseWithError(sqlite.WriteExport(pw, h, recs))
 	}()
-	_, err := im.deps.Store.Import(ctx, pr, sqlite.ImportOptions{NewID: id})
+	_, err := im.deps.Store.Import(ctx, pr, o)
 	pr.CloseWithError(errImportEnded)
 	<-written
 	return err

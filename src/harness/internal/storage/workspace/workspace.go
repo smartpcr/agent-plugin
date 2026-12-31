@@ -374,9 +374,13 @@ func (r *Registry) one(ctx context.Context, where, arg, what string) (Workspace,
 		return err
 	})
 	if errors.Is(err, sql.ErrNoRows) {
-		return Workspace{}, herr.Newf(ReasonNotFound, "%s is not registered", what)
+		return Workspace{}, notRegistered(what)
 	}
 	return w, kv.Classify(err)
+}
+
+func notRegistered(what string) error {
+	return herr.Newf(ReasonNotFound, "%s is not registered", what)
 }
 
 // List is every workspace in order.

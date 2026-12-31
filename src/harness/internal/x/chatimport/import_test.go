@@ -5,11 +5,16 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,7 +24,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
@@ -38,6 +45,7 @@ func must[T any](v T, err error) T {
 
 // place is a temp home with one workspace.
 type place struct {
+	home  home.Layout
 	store *sqlite.Store
 	blobs *blob.Store
 	reg   *workspace.Registry
@@ -50,7 +58,7 @@ func newPlace(t *testing.T) *place {
 	s := must(sqlite.OpenHome(t.Context(), l))
 	t.Cleanup(func() { s.Close(context.Background()) })
 	reg := must(workspace.Open(t.Context(), s))
-	return &place{store: s, blobs: must(blob.New(l)), reg: reg, ws: must(reg.Add(t.Context(), t.TempDir()))}
+	return &place{home: l, store: s, blobs: must(blob.New(l)), reg: reg, ws: must(reg.Add(t.Context(), t.TempDir()))}
 }
 
 func (p *place) importer(cfg Config) Importer {
@@ -117,9 +125,14 @@ func TestImportMatchesGolden(t *testing.T) {
 			golden.Assert(t, "chatimport", p.sessions(t))
 			// The image the golden cites is in the home.
 			img := must(os.ReadFile(filepath.Join(fixture, "chat_sessions", "conv-files_files", "f1_dot.png")))
-			ref := must(p.blobs.Put(t.Context(), blob.KindImage, bytes.NewReader(img), 0))
+			ref := imageRef(attachments.AdmittedImage{Data: img})
 			if !strings.Contains(p.sessions(t), ref.String()) {
 				t.Errorf("no session cites the image %s", ref)
+			}
+			stored := must(p.blobs.Open(t.Context(), ref))
+			defer stored.Close()
+			if got := must(io.ReadAll(stored)); !bytes.Equal(got, img) {
+				t.Errorf("the home holds %d other bytes as the image", len(got))
 			}
 		})
 	}
@@ -416,19 +429,11 @@ func (f faulty) Import(ctx context.Context, r io.Reader, o sqlite.ImportOptions)
 	return f.Store.Import(ctx, r, o)
 }
 
-func (f faulty) Attach(ctx context.Context, id string, s session.ID) error {
+func (f faulty) AttachTx(ctx context.Context, tx *sql.Tx, id string, s session.ID) error {
 	if f.attachErr != nil {
 		return f.attachErr
 	}
-	return f.Registry.Attach(ctx, id, s)
-}
-
-// faultyStore and faultyRegistry pick one half of faulty, whose halves share the
-// method names Delete and List.
-type faultyStore struct{ faulty }
-
-func (f faultyStore) Delete(ctx context.Context, id string, o store.DeleteOptions) error {
-	return f.Store.Delete(ctx, id, o)
+	return f.Registry.AttachTx(ctx, tx, id, s)
 }
 
 func TestStoreFailures(t *testing.T) {
@@ -436,7 +441,7 @@ func TestStoreFailures(t *testing.T) {
 	run := func(t *testing.T, f faulty) (*place, Result, error) {
 		p := newPlace(t)
 		f.Store, f.Registry = p.store, p.reg
-		res, err := New(Config{}, Deps{Store: faultyStore{f}, Blobs: p.blobs, Workspaces: f}).Run(t.Context(), src, p.options(), nil)
+		res, err := New(Config{}, Deps{Store: f, Blobs: p.blobs, Workspaces: f}).Run(t.Context(), src, p.options(), nil)
 		return p, res, err
 	}
 	t.Run("a refused session is skipped", func(t *testing.T) {
@@ -445,20 +450,178 @@ func TestStoreFailures(t *testing.T) {
 			t.Errorf("Run = %+v, %v", res, err)
 		}
 	})
-	t.Run("a session another import stored is already imported", func(t *testing.T) {
-		_, res, err := run(t, faulty{importErr: store.ErrExists})
-		if err != nil || res.AlreadyImported != 1 || len(res.Skipped) != 0 {
-			t.Errorf("Run = %+v, %v", res, err)
-		}
-	})
-	t.Run("a session that cannot join the workspace is removed", func(t *testing.T) {
+	t.Run("a session that cannot join the workspace is not stored", func(t *testing.T) {
 		boom := errors.New("no such workspace")
 		p, res, err := run(t, faulty{attachErr: boom})
-		if !errors.Is(err, boom) || len(res.Sessions) != 0 {
+		if !errors.Is(err, boom) || len(res.Sessions) != 0 || len(res.Skipped) != 0 {
 			t.Errorf("Run = %+v, %v", res, err)
 		}
 		if got := p.sessions(t); got != "" {
 			t.Errorf("left behind:\n%s", got)
 		}
 	})
+}
+
+const (
+	cutOffHome      = "DSH_TEST_CHATIMPORT_HOME"
+	cutOffWorkspace = "DSH_TEST_CHATIMPORT_WORKSPACE"
+	cutOffStatus    = 73
+)
+
+// cutOff is a registry whose process dies once a session joined its workspace.
+type cutOff struct{ *workspace.Registry }
+
+func (c cutOff) AttachTx(ctx context.Context, tx *sql.Tx, id string, s session.ID) error {
+	if err := c.Registry.AttachTx(ctx, tx, id, s); err != nil {
+		return err
+	}
+	os.Exit(cutOffStatus)
+	return nil
+}
+
+// TestCutOffChild is the process TestImportCutOffAtMembership starts.
+func TestCutOffChild(t *testing.T) {
+	root := os.Getenv(cutOffHome)
+	if root == "" {
+		t.Skip("run by TestImportCutOffAtMembership")
+	}
+	l := home.New(root)
+	s := must(sqlite.OpenHome(t.Context(), l))
+	d := Deps{Store: s, Blobs: must(blob.New(l)), Workspaces: cutOff{must(workspace.Open(t.Context(), s))}}
+	res, err := New(Config{}, d).Run(t.Context(), os.DirFS(fixture), Options{Workspace: os.Getenv(cutOffWorkspace)}, nil)
+	t.Fatalf("the import was not cut off: %+v, %v", res, err)
+}
+
+// An import whose process dies between a session's events and its membership
+// leaves no session, so the next import stores it instead of skipping it.
+//
+//dsh:test DH-T-XINSPECT-13
+func TestImportCutOffAtMembership(t *testing.T) {
+	p := newPlace(t)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCutOffChild$", "-test.count=1", "-test.v")
+	cmd.Env = append(os.Environ(), cutOffHome+"="+p.home.Root(), cutOffWorkspace+"="+p.ws.ID)
+	out, err := cmd.CombinedOutput()
+	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != cutOffStatus {
+		t.Fatalf("the child ended with %v:\n%s", err, out)
+	}
+	if got := p.sessions(t); got != "" {
+		t.Fatalf("the cut off import left:\n%s", got)
+	}
+	res, err := p.importer(Config{}).Run(t.Context(), os.DirFS(fixture), p.options(), nil)
+	if err != nil || len(res.Sessions) != 3 || res.AlreadyImported != 0 {
+		t.Fatalf("the next Run = %+v, %v", res, err)
+	}
+	if n := len(must(p.reg.Members(t.Context(), p.ws.ID))); n != 3 {
+		t.Errorf("the workspace has %d members", n)
+	}
+}
+
+// A session that only has the id of an imported conversation is not taken for it;
+// one another import stored meanwhile is.
+//
+//dsh:test DH-T-XINSPECT-13
+func TestSessionIDConflict(t *testing.T) {
+	src := exportOf("a", chat("a", question), "b", chat("b", question))
+	first := New(Config{}, Deps{}).(*importer)
+	_, rows, err := first.open(t.Context(), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taken := store.Header{ID: "ses_" + digest(rows[0].key()), CreatedAt: rows[0].updated}
+	conflict := func(t *testing.T, p *place) {
+		t.Helper()
+		o := p.options()
+		o.MaxSessions = 1
+		res, err := p.importer(Config{}).Run(t.Context(), src, o, nil)
+		if err != nil || res.AlreadyImported != 0 || len(res.Sessions) != 1 || len(res.Skipped) != 1 {
+			t.Fatalf("Run = %+v, %v", res, err)
+		}
+		if s := res.Skipped[0]; s.Conversation != "a" || s.Reason != ReasonNotStored || !strings.Contains(s.Message, taken.ID) {
+			t.Errorf("skipped %+v", s)
+		}
+	}
+	t.Run("a native session", func(t *testing.T) {
+		p := newPlace(t)
+		if err := p.store.Seed(t.Context(), taken, nil); err != nil {
+			t.Fatal(err)
+		}
+		conflict(t, p)
+	})
+	t.Run("a session of another origin", func(t *testing.T) {
+		p := newPlace(t)
+		var file bytes.Buffer
+		if err := sqlite.WriteExport(&file, store.Header{ID: rows[0].key() + "0", CreatedAt: taken.CreatedAt}, nil); err != nil {
+			t.Fatal(err)
+		}
+		must(p.store.Import(t.Context(), &file, sqlite.ImportOptions{NewID: taken.ID}))
+		conflict(t, p)
+	})
+	t.Run("the same conversation", func(t *testing.T) {
+		p := newPlace(t)
+		res, err := p.importer(Config{}).Run(t.Context(), src, p.options(), func(done, _ int) {
+			if done == 0 {
+				must(p.importer(Config{}).Run(t.Context(), src, p.options(), nil))
+			}
+		})
+		if err != nil || res.AlreadyImported != 2 || len(res.Sessions)+len(res.Skipped) != 0 {
+			t.Errorf("Run = %+v, %v", res, err)
+		}
+	})
+}
+
+// changing is an export whose file name holds other bytes from its second read on.
+type changing struct {
+	fstest.MapFS
+	name  string
+	then  []byte
+	opens int
+}
+
+func (c *changing) Open(name string) (fs.File, error) {
+	if name == c.name {
+		if c.opens++; c.opens == 2 {
+			c.MapFS[name] = &fstest.MapFile{Data: c.then}
+		}
+	}
+	return c.MapFS.Open(name)
+}
+
+func pixel(t *testing.T, c color.Color) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, 1, 1))
+	img.Set(0, 0, c)
+	var b bytes.Buffer
+	if err := png.Encode(&b, img); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// An image that is another one when it is stored than when its conversation was
+// converted costs the conversation: no session cites an image the home lacks.
+//
+//dsh:test DH-T-XINSPECT-13
+func TestImageChangedDuringImport(t *testing.T) {
+	const entry = "chat_sessions/a_files/dot.png"
+	was, then := pixel(t, color.NRGBA{R: 1, A: 255}), pixel(t, color.NRGBA{R: 2, A: 255})
+	if len(was) != len(then) {
+		t.Fatalf("the images are %d and %d bytes", len(was), len(then))
+	}
+	src := &changing{name: entry, then: then, MapFS: exportOf("b", chat("b", question), "a", chat("a", strings.Replace(question, `"fragments":[`,
+		`"fragments":[{"type":"FILE","files":[{"file_name":"dot.png","file_size":1,"is_image":true,"export_path":"`+entry+`"}]},`, 1)))}
+	src.MapFS[entry] = &fstest.MapFile{Data: was}
+	p := newPlace(t)
+	res, err := p.importer(Config{}).Run(t.Context(), src, p.options(), nil)
+	if err != nil || len(res.Sessions) != 1 || len(res.Skipped) != 1 {
+		t.Fatalf("Run = %+v, %v", res, err)
+	}
+	if s := res.Skipped[0]; s.Conversation != "a" || s.Reason != ReasonNotStored || !strings.Contains(s.Message, "changed during the import") {
+		t.Errorf("skipped %+v", s)
+	}
+	for _, b := range [][]byte{was, then} {
+		if f, err := p.blobs.Open(t.Context(), imageRef(attachments.AdmittedImage{Data: b})); err == nil {
+			f.Close()
+			t.Error("an image of the skipped conversation was stored")
+		}
+	}
 }

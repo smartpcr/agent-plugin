@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -382,5 +383,43 @@ func TestWriteExportAndImportedFrom(t *testing.T) {
 	cancel()
 	if _, err := s.ImportedFrom(ctx, "src_/"); err == nil {
 		t.Error("ImportedFrom ignored a cancelled context")
+	}
+}
+
+// The rows of ImportOptions.Also are stored with the session or, when it fails,
+// neither is.
+func TestImportAlso(t *testing.T) {
+	s := open(t, dbPath(t))
+	h, recs := exportFixture(t)
+	boom := errors.New("boom")
+	imp := func(after error) error {
+		var file bytes.Buffer
+		if err := sqlite.WriteExport(&file, h, recs); err != nil {
+			t.Fatal(err)
+		}
+		_, err := s.Import(bg, &file, sqlite.ImportOptions{Also: func(ctx context.Context, tx *sql.Tx) error {
+			res, err := tx.ExecContext(ctx, `UPDATE sessions SET preset = 'also' WHERE id = ?`, h.ID)
+			if err != nil {
+				return err
+			}
+			if n, err := res.RowsAffected(); err != nil || n != 1 {
+				t.Errorf("Also saw %d sessions, %v", n, err)
+			}
+			return after
+		}})
+		return err
+	}
+	if err := imp(boom); err != boom {
+		t.Fatalf("Import = %v; want the error of Also unchanged", err)
+	}
+	if held, _, err := s.Provenance(bg, h.ID); held || err != nil {
+		t.Fatalf("the failed import left the session: %v, %v", held, err)
+	}
+	if err := imp(nil); err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.List(bg, store.Query{})
+	if err != nil || len(page.Summaries) != 1 || page.Summaries[0].Header.Preset != "also" {
+		t.Errorf("List = %+v, %v", page, err)
 	}
 }

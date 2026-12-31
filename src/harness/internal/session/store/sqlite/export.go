@@ -66,6 +66,10 @@ type ImportOptions struct {
 	// session of this home that was itself imported under that id
 	// (imported_from), never a native one; otherwise the import is refused.
 	KeepCreator bool
+	// Also, when set, runs last in the import's transaction, for rows that must
+	// become visible together with the session. An error of it, returned
+	// unchanged, stores nothing.
+	Also func(ctx context.Context, tx *sql.Tx) error
 }
 
 type exportHeader struct {
@@ -267,6 +271,7 @@ func (s *Store) Import(ctx context.Context, r io.Reader, o ImportOptions) (store
 	if n := len(recs); n > 0 && recs[n-1].Time > 0 {
 		last = s.eventNanos(recs[n-1].Time)
 	}
+	var alsoErr error
 	err = s.write(ctx, func(tx *sql.Tx) error {
 		if err := absent(ctx, tx, h.ID); err != nil {
 			return err
@@ -298,10 +303,13 @@ func (s *Store) Import(ctx context.Context, r io.Reader, o ImportOptions) (store
 		if err := s.indexRecords(ctx, tx, uid, recs); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE sessions SET bytes = ? WHERE uid = ?`, size, uid)
-		return err
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET bytes = ? WHERE uid = ?`, size, uid); err != nil || o.Also == nil {
+			return err
+		}
+		alsoErr = o.Also(ctx, tx)
+		return alsoErr
 	})
-	if err != nil {
+	if err := passFn(alsoErr, err); err != nil {
 		return store.Header{}, err
 	}
 	return h, nil

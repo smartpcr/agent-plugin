@@ -8,10 +8,11 @@ import (
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
 )
 
 // noImage is an export that holds no image.
-func noImage(string) (string, string, bool, error) { return "", "", false, nil }
+func noImage(string) (blob.Ref, string, bool, error) { return blob.Ref{}, "", false, nil }
 
 func convertText(text string) (*converted, error) {
 	c, err := parseConversation([]byte(text))

@@ -98,42 +98,47 @@ func sessionUID(ctx context.Context, tx *sql.Tx, id session.ID) (uid int64, cwd 
 // the membership is never re-derived. Attaching again to the same workspace is
 // a no-op; a session attached elsewhere is workspace/attached-elsewhere.
 func (r *Registry) Attach(ctx context.Context, wsID string, id session.ID) error {
-	w, err := r.Get(ctx, wsID)
+	return kv.Classify(r.db.WriteTx(ctx, func(tx *sql.Tx) error { return r.AttachTx(ctx, tx, wsID, id) }))
+}
+
+// AttachTx is Attach in the caller's write transaction of the registry's
+// database, for a session that must not be visible before it is a member.
+func (r *Registry) AttachTx(ctx context.Context, tx *sql.Tx, wsID string, id session.ID) error {
+	w, err := scan(tx.QueryRowContext(ctx, `SELECT `+columns+` FROM workspaces WHERE id = ?`, wsID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return notRegistered("workspace " + wsID)
+	}
 	if err != nil {
 		return err
 	}
-	now := r.now().UnixNano()
-	err = r.db.WriteTx(ctx, func(tx *sql.Tx) error {
-		uid, cwd, err := sessionUID(ctx, tx, id)
-		if err != nil {
-			return err
-		}
-		if cwd == "" {
-			return herr.Newf(ReasonOutside, "session %s records no working directory", id)
-		}
-		real, err := Resolve(cwd)
-		if err != nil {
-			return herr.Wrap(ReasonOutside, err, "session "+string(id))
-		}
-		if real != w.Path {
-			return herr.Newf(ReasonOutside, "session %s works in %s, not in workspace %s (%s)", id, real, w.ID, w.Path)
-		}
-		var cur string
-		switch err := tx.QueryRowContext(ctx, `SELECT workspace FROM workspace_sessions WHERE session = ?`, uid).Scan(&cur); {
-		case err == nil && cur == w.ID:
-			return nil
-		case err == nil:
-			return herr.Newf(ReasonAttached, "session %s is attached to workspace %s", id, cur)
-		case !errors.Is(err, sql.ErrNoRows):
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_sessions (session, workspace, attached_at) VALUES (?, ?, ?)`, uid, w.ID, now); err != nil {
-			return err
-		}
-		_, err = kv.BumpRevision(ctx, tx, Namespace)
+	uid, cwd, err := sessionUID(ctx, tx, id)
+	if err != nil {
 		return err
-	})
-	return kv.Classify(err)
+	}
+	if cwd == "" {
+		return herr.Newf(ReasonOutside, "session %s records no working directory", id)
+	}
+	real, err := Resolve(cwd)
+	if err != nil {
+		return herr.Wrap(ReasonOutside, err, "session "+string(id))
+	}
+	if real != w.Path {
+		return herr.Newf(ReasonOutside, "session %s works in %s, not in workspace %s (%s)", id, real, w.ID, w.Path)
+	}
+	var cur string
+	switch err := tx.QueryRowContext(ctx, `SELECT workspace FROM workspace_sessions WHERE session = ?`, uid).Scan(&cur); {
+	case err == nil && cur == w.ID:
+		return nil
+	case err == nil:
+		return herr.Newf(ReasonAttached, "session %s is attached to workspace %s", id, cur)
+	case !errors.Is(err, sql.ErrNoRows):
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_sessions (session, workspace, attached_at) VALUES (?, ?, ?)`, uid, w.ID, r.now().UnixNano()); err != nil {
+		return err
+	}
+	_, err = kv.BumpRevision(ctx, tx, Namespace)
+	return err
 }
 
 // Detach ends session id's membership; a session in no workspace is a no-op.

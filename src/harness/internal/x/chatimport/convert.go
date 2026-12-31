@@ -14,6 +14,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/surface"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
 )
 
 // Every imported message names its source: this kind, this producer and, for one
@@ -53,22 +54,28 @@ var failedReply = map[string]string{
 
 // imageFunc is the reference and media type an image of the export is stored
 // under; ok is false for one that cannot be stored, which becomes a note.
-type imageFunc func(entry string) (ref, mediaType string, ok bool, err error)
+type imageFunc func(entry string) (ref blob.Ref, mediaType string, ok bool, err error)
+
+// citedImage is an entry of the export and the object the records cite it as.
+type citedImage struct {
+	entry string
+	ref   blob.Ref
+}
 
 // converted is one conversation as the records of a session.
 type converted struct {
 	title   string
 	created time.Time
 	recs    []event.Record
-	// images are the entries of the images the records cite, each once.
-	images []string
+	// images are the images the records cite, each once.
+	images []citedImage
 }
 
 type converter struct {
 	key   string
 	image imageFunc
 	out   converted
-	cited map[string]bool
+	cited map[string]vocab.Block
 	time  int64
 }
 
@@ -85,7 +92,7 @@ func convert(key string, c *conversation, image imageFunc, reg *event.Registry) 
 	if err != nil {
 		return nil, err
 	}
-	v := &converter{key: key, image: image, cited: map[string]bool{}}
+	v := &converter{key: key, image: image, cited: map[string]vocab.Block{}}
 	turn := 0
 	for _, r := range rounds {
 		if r.filtered() {
@@ -323,16 +330,18 @@ func (v *converter) blocks(m *message) (out []vocab.Block, template bool, err er
 // file is an image whose bytes the export holds, or a note naming the file.
 func (v *converter) file(f exportFile) (vocab.Block, error) {
 	if f.IsImage && f.Path != nil {
+		if b, ok := v.cited[*f.Path]; ok {
+			return b, nil
+		}
 		ref, mediaType, ok, err := v.image(*f.Path)
 		if err != nil {
 			return vocab.Block{}, err
 		}
 		if ok {
-			if !v.cited[*f.Path] {
-				v.cited[*f.Path] = true
-				v.out.images = append(v.out.images, *f.Path)
-			}
-			return vocab.ImageBlock(mediaType, ref), nil
+			b := vocab.ImageBlock(mediaType, ref.String())
+			v.cited[*f.Path] = b
+			v.out.images = append(v.out.images, citedImage{*f.Path, ref})
+			return b, nil
 		}
 	}
 	name := title.Normalize(path.Base(strings.ReplaceAll(f.Name, `\`, "/")), 0)
