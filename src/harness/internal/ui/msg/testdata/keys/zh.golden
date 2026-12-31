@@ -1,4 +1,4 @@
-# zh: 48 namespaces, 1147 keys
+# zh: 49 namespaces, 1167 keys
 
 [attention] 3
 attention.approval
@@ -103,7 +103,7 @@ docks.tasks
 docks.tasks.none
 docks.title
 
-[feature-guide] 26
+[feature-guide] 28
 feature-guide.autoreview
 feature-guide.autoreview.description
 feature-guide.browser
@@ -116,6 +116,8 @@ feature-guide.forge
 feature-guide.forge.description
 feature-guide.hooks
 feature-guide.hooks.description
+feature-guide.inspect
+feature-guide.inspect.description
 feature-guide.ralph
 feature-guide.ralph.description
 feature-guide.reasoning-translation
@@ -252,6 +254,26 @@ grant.ended
 grant.none
 grant.revoke
 grant.strip
+
+[inspect] 18
+inspect.http
+inspect.http.clear
+inspect.http.dropped
+inspect.http.none
+inspect.http.pending
+inspect.http.request
+inspect.http.response
+inspect.http.truncated
+inspect.profile
+inspect.profile.kind
+inspect.profile.seconds
+inspect.profile.take
+inspect.title
+inspect.tree
+inspect.tree.effects
+inspect.tree.injects
+inspect.tree.provides
+inspect.tree.truncated
 
 [interaction] 14
 interaction.agent

@@ -131,6 +131,9 @@ var codes = map[herr.Reason]int{
 	"inspect/unknown-target":   Invalid,
 	"inspect/invalid-input":    Invalid,
 	"inspect/unavailable":      Unavailable,
+	"inspect/local-only":       Denied,
+	"inspect/busy":             Busy,
+	"inspect/too-large":        Limit,
 
 	"egress/ca-unreadable":             Config,
 	"egress/not-permitted":             Denied,
@@ -496,6 +499,11 @@ var codes = map[herr.Reason]int{
 	"recall/invalid-ref":    Invalid,
 	"recall/not-found":      Invalid,
 	"recall/not-in-session": Denied,
+
+	"timeline/denied":    Denied,
+	"timeline/invalid":   Invalid,
+	"timeline/limit":     Limit,
+	"timeline/not-found": Invalid,
 
 	"dirbrowse/denied":        Denied,
 	"dirbrowse/exists":        Busy,

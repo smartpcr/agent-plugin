@@ -190,6 +190,9 @@ x.forge.gitlab              X     cli.Config                -                   
 x.forge.registry            X     forge.Config              forge                                                               -     all
 x.forge.ui                  X     forgeui.Config            -                                                                   -     all
 x.hooks                     X     hooks.Config              x.hooks                                                             -     all
+x.inspect.http              X     inspect.HTTPConfig        -                                                                   -     all
+x.inspect.profile           X     profile.Config            -                                                                   -     all
+x.inspect.tree              X     inspect.TreeConfig        -                                                                   -     all
 x.oar                       X     oar.Config                -                                                                   -     all
 x.ralph                     X     ralph.Config              -                                                                   -     all
 x.recall.tools              X     recall.Config             -                                                                   -     all

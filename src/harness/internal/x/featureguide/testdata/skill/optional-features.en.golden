@@ -18,6 +18,7 @@ Optional features in this installation:
 - x.feature-guide (on): Optional feature guide. Lets the model tell you which optional feature fits what you ask for and where to switch it on.
 - x.forge (off): Pull request status. Shows the state, checks and review of the pull or merge requests a session works on, read through your own gh or glab, with the controls of its Git worktree. It changes nothing on the code host.
 - x.hooks (off): Hook files. Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops.
+- x.inspect (off): Inspector. Shows you the running components, the outbound requests with their credentials masked and, once turned on, runtime profiles.
 - x.ralph (off): Fresh-agent loop. Lets the model work on one objective in rounds, each with a new child agent; only your own request starts a run, and a run can use hours of model time.
 - x.reasoning-translation (off): Reasoning translation. Translates the model's reasoning into your language, on request, beside the original.
 - x.session-recall (off): Session recall. Lets the model search and read your earlier sessions of the same workspace, so it can pick up past decisions; it never sees another workspace or an archived session.

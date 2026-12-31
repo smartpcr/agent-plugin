@@ -140,3 +140,34 @@ func TestMaskIsOnePassInNoOrder(t *testing.T) {
 		}
 	}
 }
+
+// CutAt finds the value that a text's end goes through, however little of the value
+// the text holds, in each form, and with the values that overlap it.
+//
+//dsh:test DH-T-HUMAN-12
+func TestCutAtFindsTheValueTheEndGoesThrough(t *testing.T) {
+	long := strings.Repeat("ab", 50_000) + "c"
+	for name, c := range map[string]struct {
+		values []string
+		text   string
+		want   int
+	}{
+		"none":              {[]string{"key"}, "a key b", 7},
+		"empty":             {[]string{"key"}, "", 0},
+		"start":             {[]string{"key-1"}, "a ke", 2},
+		"whole at the end":  {[]string{"key"}, "a key", 2},
+		"longest start":     {[]string{"aabaaab"}, "x aabaaa", 2},
+		"start again":       {[]string{"aabaaab"}, "aabaab", 3},
+		"longer than text":  {[]string{long}, "xx" + long[:70_000], 2},
+		"first of two":      {[]string{"cde", "bcdef"}, "abcd", 1},
+		"overlapped before": {[]string{"cdef", "abcd", "xab"}, "xabcd", 0},
+		"quoted":            {[]string{"a\"b<c"}, `x a\"b\u00`, 2},
+	} {
+		if got := releasing(t, c.values...).Snapshot().CutAt(c.text); got != c.want {
+			t.Errorf("%s: %d, want %d", name, got, c.want)
+		}
+	}
+	if got := (Snapshot{}).CutAt("text"); got != 4 {
+		t.Errorf("without a value: %d, want 4", got)
+	}
+}

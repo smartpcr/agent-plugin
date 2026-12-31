@@ -1,0 +1,59 @@
+[
+  {
+    "id": 3,
+    "purpose": "model-request",
+    "method": "GET",
+    "url": "https://files.example.com/download?name=a%20b&token=***",
+    "status": 200,
+    "start": "0001-01-01T00:00:00Z",
+    "firstByte": 0,
+    "total": 0,
+    "requestHeader": {
+      "Cookie": [
+        "***"
+      ]
+    },
+    "requestBytes": 0,
+    "responseBytes": 0
+  },
+  {
+    "id": 2,
+    "purpose": "model-request",
+    "method": "POST",
+    "url": "https://api.example.com/v1/messages?beta=true",
+    "status": 200,
+    "start": "0001-01-01T00:00:00Z",
+    "firstByte": 0,
+    "total": 0,
+    "requestHeader": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "X-Api-Key": [
+        "***"
+      ]
+    },
+    "requestBytes": 0,
+    "responseBytes": 0
+  },
+  {
+    "id": 1,
+    "purpose": "model-request",
+    "method": "GET",
+    "url": "https://api.example.com/v1/models?api_key=***&limit=20",
+    "status": 200,
+    "start": "0001-01-01T00:00:00Z",
+    "firstByte": 0,
+    "total": 0,
+    "requestHeader": {
+      "Accept": [
+        "application/json"
+      ],
+      "Authorization": [
+        "***"
+      ]
+    },
+    "requestBytes": 0,
+    "responseBytes": 0
+  }
+]
