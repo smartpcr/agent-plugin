@@ -37,6 +37,20 @@ type rig struct {
 	tr       *fakemodel.Transport
 	cfg      timeline.Config
 	timeline *cordis.Fiber
+	listing  func() // runs before the registry lists the live agents, when set
+}
+
+// registry is the rig's agent registry as the components find it.
+type registry struct {
+	agent.Registry
+	r *rig
+}
+
+func (g registry) List() []agent.Agent {
+	if g.r.listing != nil {
+		g.r.listing()
+	}
+	return g.Registry.List()
 }
 
 func newRig(t *testing.T, turns ...fakemodel.Turn) *rig {
@@ -72,7 +86,7 @@ func newRigOf(t *testing.T, cfg timeline.Config, turns ...fakemodel.Turn) *rig {
 	fakemodel.Register(t, models, "r/timeline", r.tr)
 	opts.Models, opts.Sessions = models, r.sess
 	must(reg.SetFactory(root, must(driver.NewFactory(opts))))
-	must(agent.Agents.Provide(root, reg))
+	must(agent.Agents.Provide(root, registry{reg, r}))
 	must(session.Key.Provide(root, r.sess))
 	must(views.Key.Provide(root, folds))
 	must(0, must(root.Use(todo.Component, todo.Config{AllowParallelInProgress: new(bool)})).Wait())
@@ -145,6 +159,32 @@ func TestTodoWriteIsRefusedUntilTheTreeUnloads(t *testing.T) {
 	}
 	if log := r.ask(lead, 4); !strings.Contains(log, todo.WriteType.Name()+" ") {
 		t.Errorf("todo_write is still refused after the unload:\n%s", log)
+	}
+}
+
+// An agent created while the tree is loading is both announced and listed: the
+// unload still gives it its todo list back.
+//
+//dsh:test DH-T-XINSPECT-8
+func TestAnAgentCreatedDuringTheLoadGetsItsTodoListBack(t *testing.T) {
+	r := newRig(t)
+	r.timeline.Dispose()
+	var lead agent.Agent
+	r.listing = func() {
+		if lead == nil {
+			lead = r.agent("lead", 0, agent.Ref{})
+		}
+	}
+	r.mount()
+	if lead == nil {
+		t.Fatal("the load did not list the live agents")
+	}
+	if names := r.offered(lead); slices.Contains(names, todo.ToolName) {
+		t.Errorf("while the task tree is on the agent is offered %q; want no todo list", names)
+	}
+	r.timeline.Dispose()
+	if names := r.offered(lead); !slices.Contains(names, todo.ToolName) {
+		t.Errorf("after the unload the agent is offered %q; want the todo list back", names)
 	}
 }
 

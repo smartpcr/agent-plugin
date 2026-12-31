@@ -295,6 +295,11 @@ func replaceTodo(ctx *cordis.Context, tr tools.Service, agents func() agent.Regi
 		}
 		mu.Lock()
 		defer mu.Unlock()
+		// An agent created while the live ones are walked comes here twice.
+		if _, ok := held[a.Ref()]; ok {
+			h.Dispose()
+			return nil
+		}
 		held[a.Ref()] = h
 		return nil
 	}
