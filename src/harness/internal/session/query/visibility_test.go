@@ -515,3 +515,68 @@ func TestListByProjectFollowsTheSetOrderAcrossReopen(t *testing.T) {
 		t.Fatalf("after reopen listed %s, want [a3 a1 a0]", got)
 	}
 }
+
+// WithCreators counts an unattached session to its nearest attached creator's
+// workspace, at most MaxCreators away; past that, or below a creator that is
+// gone, it is nobody's but an AllProjects caller's. Without the option it is
+// ungrouped, as every listing shows it.
+//
+//dsh:test DH-T-VIEW-14
+func TestCreatorsDecideWhoSeesASubagent(t *testing.T) {
+	home := t.TempDir()
+	st := must(sqlite.Open(bg, filepath.Join(home, "dsh.db")))
+	t.Cleanup(func() { _ = st.Close(bg) })
+	ws := must(workspace.Open(bg, st))
+	proj := must(ws.Add(bg, home))
+	seed := func(id, creator string) {
+		t.Helper()
+		if err := st.Seed(bg, store.Header{ID: id, Cwd: home, Creator: creator}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed("top", "")
+	if err := ws.Attach(bg, proj.ID, "top"); err != nil {
+		t.Fatal(err)
+	}
+	for i := range query.MaxCreators + 1 {
+		creator := "top"
+		if i > 0 {
+			creator = fmt.Sprintf("k%d", i)
+		}
+		seed(fmt.Sprintf("k%d", i+1), creator)
+	}
+	seed("orphan", "never-was")
+	seed("loose", "")
+	seed("loose-kid", "loose")
+	last, past := session.ID(fmt.Sprintf("k%d", query.MaxCreators)), session.ID(fmt.Sprintf("k%d", query.MaxCreators+1))
+
+	in, out := query.Caller{Projects: []string{proj.ID}}, query.Caller{Ungrouped: true}
+	counted := query.New(st, query.WithWorkspaces(ws), query.WithCreators())
+	for _, c := range []struct {
+		name   string
+		q      *query.Service
+		caller query.Caller
+		sees   string
+	}{
+		{"its workspace", counted, in, "[top k1 " + string(last) + "]"},
+		{"ungrouped", counted, out, "[loose loose-kid]"},
+		{"every project", counted, query.Viewer(), fmt.Sprintf("[top k1 %s %s orphan loose loose-kid]", last, past)},
+		{"without the option", query.New(st, query.WithWorkspaces(ws)), out, fmt.Sprintf("[k1 %s %s orphan loose loose-kid]", last, past)},
+	} {
+		var got []session.ID
+		for _, id := range []session.ID{"top", "k1", last, past, "orphan", "loose", "loose-kid"} {
+			switch _, err := c.q.As(c.caller).WorkspaceOf(bg, id); {
+			case err == nil:
+				got = append(got, id)
+			case !errors.Is(err, store.ErrNotFound):
+				t.Fatal(err)
+			}
+		}
+		if fmt.Sprint(got) != c.sees {
+			t.Errorf("%s sees %v, want %s", c.name, got, c.sees)
+		}
+	}
+	if got := must(counted.As(in).WorkspaceOf(bg, last)); got != proj.ID {
+		t.Errorf("workspace of %s = %q, want its creator's %q", last, got, proj.ID)
+	}
+}

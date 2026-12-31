@@ -95,6 +95,8 @@ var optional = []struct {
 	{"x.reasoning-translation", []string{"translate.service", "translate.model", "translate.view"}},
 	// DH-D-XMISC-6 (C234): the feature guide, a skill and no tool.
 	{"x.feature-guide", []string{"x.feature-guide"}},
+	// DH-D-XINSPECT-6 (C226): the history tools.
+	{"x.session-recall", []string{"x.recall.tools"}},
 }
 
 func TestOptionalBundlesAreDefaultOff(t *testing.T) {

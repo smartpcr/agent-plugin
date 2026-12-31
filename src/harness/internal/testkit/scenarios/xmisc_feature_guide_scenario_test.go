@@ -80,7 +80,7 @@ func TestModelPointsToAnOptionalFeature(t *testing.T) {
 		origin := c.signIn(t, host.link)
 		first := c.newSessionOn(t, origin, s.Workspace, claudeCodeRoute.ID, model)
 		xmiscCleanup(t, s, first)
-		evs := xmisc4Turn(t, s, c, first)
+		evs := xmisc4Turn(t, s, c, first, xmisc4Ask)
 		xmisc4Guided(t, "(1)", evs, "(off)")
 		if ans := strings.ToLower(xmisc4Said(evs)); !strings.Contains(ans, "translat") || !(strings.Contains(ans, scenario.Xmisc4Enable) || strings.Contains(ans, "plugins page")) {
 			t.Errorf("(1) the answer names neither reasoning translation nor where to switch it on: %s", ans)
@@ -122,7 +122,7 @@ func TestModelPointsToAnOptionalFeature(t *testing.T) {
 		// (3) A new session finds the feature on and does not offer it again.
 		second := c.newSessionOn(t, origin, s.Workspace, claudeCodeRoute.ID, model)
 		xmiscCleanup(t, s, second)
-		evs = xmisc4Turn(t, s, c, second)
+		evs = xmisc4Turn(t, s, c, second, xmisc4Ask)
 		xmisc4Guided(t, "(3)", evs, "(on)")
 		if ans := xmisc4Said(evs); len(scenario.Xmisc4Offers(ans)) > 0 {
 			t.Errorf("(3) the answer offers the command for a feature that is on: %s", ans)
@@ -208,15 +208,15 @@ func xmisc4Unchanged(t *testing.T, step, web, webText, headless, headlessText st
 	}
 }
 
-// xmisc4Turn asks xmisc4Ask in session sid's page and returns the log once the
+// xmisc4Turn sends ask in session sid's page and returns the log once the
 // turn has ended.
-func xmisc4Turn(t *testing.T, s *scenario.S, c *chromium, sid string) []protocol.Event {
+func xmisc4Turn(t *testing.T, s *scenario.S, c *chromium, sid, ask string) []protocol.Event {
 	t.Helper()
 	from := int64(-1)
 	for _, ev := range storedHistory(t, s, s.Home, sid) {
 		from = max(from, ev.Seq)
 	}
-	c.prompt(t, xmisc4Ask)
+	c.prompt(t, ask)
 	var evs []protocol.Event
 	waitUntil(t, 10*time.Minute, "the turn's end", func() bool {
 		evs = storedHistory(t, s, s.Home, sid)
