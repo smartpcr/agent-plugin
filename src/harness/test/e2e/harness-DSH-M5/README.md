@@ -1377,6 +1377,16 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_inspector_timeline_recall_and_chat_import_workspace_session_recall$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is quoted in
   the body of #1071 under *Filtered e2e command (P-195)*.
+- `inspector_timeline_recall_and_chat_import_weighted_task_tree_and_timed_reports` (prefix `ttr`) proves Stage 9.3
+  (`x/timeline`, C225, M5-TC-39). Scenario 1 exports a tree from one session of a temp home, imports it into another and
+  reads both back from the reopened store. Scenario 2 mounts `x.timeline.reports` on a fake clock; its scripted model
+  reads the store over a second connection at the moment it is called. Scenario 3 kills a real `dsh` whose report
+  request is unanswered, and holds the restarted host's turn open while it watches for a second report. Scenario 4
+  drives the pure scheduler with the shipped bundle's configuration, then with its switch on. It needs no service, key
+  or network:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_inspector_timeline_recall_and_chat_import_weighted_task_tree_and_timed_reports$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is quoted in
+  the body of #1074 under *Filtered e2e command (P-195)*.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
