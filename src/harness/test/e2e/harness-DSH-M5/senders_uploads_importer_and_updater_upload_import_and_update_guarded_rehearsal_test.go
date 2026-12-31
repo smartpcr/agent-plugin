@@ -217,9 +217,17 @@ func (s *uigState) listings() {
 	fmt.Printf("  before: %s\n  after: %s\n", before[0], after[0])
 }
 
+// rehearsed is DH-S-50.md as this stage merged it: Stage 11.1 replaces its rows and
+// its run kind with the counted run's.
+func (s *uigState) rehearsed() string {
+	b, err := plpShow(uigMerge, uigStage+"DH-S-50.md")
+	s.must(err)
+	return string(b)
+}
+
 // dropped: a stand-in's run gives the scenario no result; the committed row says so.
 func (s *uigState) dropped(id, result string) {
-	rows := uigTable(string(s.read(filepath.Join(pcgRoot, uigStage+"DH-S-50.md"))), "Scenario", id)
+	rows := uigTable(s.rehearsed(), "Scenario", id)
 	s.need(len(rows) == 1, "%d rows of %s, want one", len(rows), id)
 	for _, r := range rows {
 		s.need(r["Result"] == result && r["Run kind"] == "rehearsal" && strings.Contains(r["line"], "#preflight"), "the row is %s", r["line"])
@@ -548,7 +556,7 @@ func uigWindows(rec, n, next string) error {
 
 func (s *uigState) updaterRows(want *godog.Table) error {
 	return s.tb.run(func() {
-		rows := uigTable(string(s.read(filepath.Join(pcgRoot, uigStage+"DH-S-50.md"))), "Scenario", "DH-E-ELECTRONUPDATER-2")
+		rows := uigTable(s.rehearsed(), "Scenario", "DH-E-ELECTRONUPDATER-2")
 		for _, w := range want.Rows[1:] {
 			lane, result, kind := w.Cells[0].Value, w.Cells[1].Value, w.Cells[2].Value
 			n := 0
@@ -653,7 +661,7 @@ func (s *uigState) committedRecord(sha string) {
 	s.must(err)
 	s.last = &pcgRun{0, strings.ReplaceAll(string(b), "\r\n", "\n")}
 	s.need(plpSealed([]byte(s.last.out)) && strings.Contains(s.last.out, "\nRun kind: rehearsal\n"), "the runner record is not a sealed rehearsal")
-	s.records = map[string]string{"committed": string(s.read(filepath.Join(pcgRoot, uigStage+"DH-S-50.md")))}
+	s.records = map[string]string{"committed": s.rehearsed()}
 }
 
 func (s *uigState) policyRow(result string) {
