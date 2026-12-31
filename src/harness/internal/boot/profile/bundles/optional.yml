@@ -723,3 +723,8 @@
   reason: >-
     Timed reports, each a model call on the session's route; off by a switch of
     their own inside the optional bundle x.timeline.
+- name: x.timeline.ui
+  owner: X7
+  reason: >-
+    The owner's progress strip, session-panel section and routes of the task
+    tree; it needs the tree, so the optional bundle x.timeline inserts it.

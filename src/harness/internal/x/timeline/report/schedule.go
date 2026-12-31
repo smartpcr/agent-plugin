@@ -21,8 +21,9 @@ import (
 
 // Config is x.timeline.reports' config (x-inspector-timeline.md sec. 6.2).
 type Config struct {
-	// Reports is the switch; off, no model call is made.
-	Reports bool `json:"reports"`
+	// Reports is the switch, on the settings page as a card that names the cost;
+	// off, no model call is made. A change restarts the reporter.
+	Reports bool `json:"reports" dsh:"live"`
 	// Interval is the time between two reports of level 0; 0 is 15 minutes.
 	Interval time.Duration `json:"interval,omitempty"`
 	// RollupFactors give the levels above 0: level k sums up that many
@@ -122,7 +123,9 @@ type Row struct {
 // State is the report fold's state.
 type State struct {
 	// Since is when the session's first turn started; 0 before it.
-	Since   int64       `json:"since,omitempty"`
+	Since int64 `json:"since,omitempty"`
+	// Open is an open turn: time only counts as work while one is.
+	Open    bool        `json:"open,omitempty"`
 	Levels  []Level     `json:"levels,omitempty"`
 	Pending []event.Seq `json:"pending,omitempty"`
 	Reports []Row       `json:"reports,omitempty"`
@@ -145,8 +148,8 @@ func (s *State) set(k int, f func(*Level)) {
 // Fold is the report fold. A fork starts its own report history.
 func Fold() views.Definition[State] {
 	return views.Definition[State]{
-		Key: FoldKey, Version: 1, Stored: true,
-		Types: []string{event.TurnStartType.Name(), timeline.ReportRequestType.Name(), timeline.ReportAttemptType.Name(),
+		Key: FoldKey, Version: 2, Stored: true,
+		Types: []string{event.TurnStartType.Name(), event.TurnEndType.Name(), timeline.ReportRequestType.Name(), timeline.ReportAttemptType.Name(),
 			timeline.ReportType.Name(), event.EndSeed.Name()},
 		Init:  func(session.Header) State { return State{} },
 		Apply: apply,
@@ -156,10 +159,12 @@ func Fold() views.Definition[State] {
 func apply(s State, ev event.Event) (State, bool) {
 	switch ev.Type() {
 	case event.TurnStartType.Name():
-		if s.Since != 0 {
-			return s, false
+		s.Open = true
+		if s.Since == 0 {
+			s.Since = ev.Time()
 		}
-		s.Since = ev.Time()
+	case event.TurnEndType.Name():
+		s.Open = false
 	case timeline.ReportRequestType.Name():
 		p, err := timeline.ReportRequestType.As(ev)
 		if err != nil {
@@ -201,9 +206,10 @@ type Window struct {
 
 // Due is the report to ask for at now, the lowest level first. It is pure: cfg
 // (with its defaults), the folded state and the time decide, and nothing is due
-// while Reports is off. However long the gap, one report covers it.
+// while Reports is off or no turn is open. However long the gap, one report
+// covers it.
 func Due(cfg Config, st State, now time.Time) (Window, bool) {
-	if !cfg.Reports || st.Since == 0 {
+	if !cfg.Reports || !st.Open || st.Since == 0 {
 		return Window{}, false
 	}
 	for k := range len(cfg.RollupFactors) + 1 {

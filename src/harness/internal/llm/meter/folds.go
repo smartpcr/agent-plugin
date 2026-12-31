@@ -32,6 +32,10 @@ type Usage struct {
 	// for the session's delegated tasks (subagent/settled, DH-D-SUBAGENT-8);
 	// it is not an attempt of the session's.
 	Delegated vocab.Usage `json:"delegated"`
+	// Reports is the part of Billed that timed reports billed
+	// (timeline/report-attempt, DH-ADR-XINSPECT-5). They are calls beside the
+	// conversation: no attempt of its, and never Last.
+	Reports vocab.Usage `json:"reports"`
 }
 
 // Prompt is the tokens of a usage's request: uncached input, cache reads and
@@ -42,11 +46,11 @@ func Prompt(u vocab.Usage) int { return u.Input + u.CacheRead + u.CacheWrite }
 func Total(u vocab.Usage) int { return Prompt(u) + u.Output }
 
 // UsageView is the tokenUsage fold over the settlement events: the model's
-// and the delegated runs'.
+// the delegated runs' and the timed reports'.
 func UsageView() views.Definition[Usage] {
 	return views.Definition[Usage]{
-		Key: UsageKey, Version: 4, Stored: true,
-		Types: []string{event.AssistantMessage.Name(), event.AssistantAttempt.Name(), views.SubagentSettled},
+		Key: UsageKey, Version: 5, Stored: true,
+		Types: []string{event.AssistantMessage.Name(), event.AssistantAttempt.Name(), views.SubagentSettled, views.ReportAttempt},
 		Init:  func(session.Header) Usage { return Usage{} },
 		Apply: func(s Usage, ev event.Event) (Usage, bool) {
 			var u *vocab.Usage
@@ -70,6 +74,14 @@ func UsageView() views.Definition[Usage] {
 				}
 				s.Billed = add(s.Billed, *d)
 				s.Delegated = add(s.Delegated, *d)
+				return s, true
+			case views.ReportAttempt:
+				d := views.ReportUsage(ev)
+				if d == nil {
+					return s, false
+				}
+				s.Billed = add(s.Billed, *d)
+				s.Reports = add(s.Reports, *d)
 				return s, true
 			default:
 				return s, false

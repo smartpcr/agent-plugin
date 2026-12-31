@@ -31,10 +31,13 @@ const (
 	CodeLimit    herr.Reason = "timeline/limit"
 )
 
-// fileFormat names the export file; maxFileBytes bounds the read of one.
+// fileFormat names the export file. maxTreeBytes bounds an accepted tree, below
+// the largest event a session takes; maxFileBytes bounds the read of a file, so
+// every accepted tree can be exported and imported.
 const (
 	fileFormat   = "dsh-timeline/1"
-	maxFileBytes = 4 << 20
+	maxTreeBytes = session.DefaultMaxEventBytes - 64<<10
+	maxFileBytes = session.DefaultMaxEventBytes
 )
 
 // NoticeSource is the inbox source of a person's edit told to the agent.
@@ -322,10 +325,24 @@ func (s *Service) fits(st State, t Tree) error {
 	if len(t.Tasks) > s.cfg.MaxTasks {
 		return herr.Newf(CodeLimit, "timeline: the tree has %d tasks, above %d", len(t.Tasks), s.cfg.MaxTasks)
 	}
+	if n, err := size(t); err != nil || n > maxTreeBytes {
+		return errors.Join(err, herr.Newf(CodeLimit, "timeline: the tree is %d bytes, above %d", n, maxTreeBytes))
+	}
 	if st.tree(t.ID) < 0 && len(st.Trees) >= s.cfg.MaxTrees {
 		return herr.Newf(CodeLimit, "timeline: the session holds %d trees, the most allowed", len(st.Trees))
 	}
 	return nil
+}
+
+// size is t's size in a log or a file, each task counted with the longest
+// priority a person may still give it.
+func size(t Tree) (int, error) {
+	t.Tasks = slices.Clone(t.Tasks)
+	for i := range t.Tasks {
+		t.Tasks[i].Priority = High
+	}
+	b, err := json.Marshal(t)
+	return len(b), err
 }
 
 func put(ctx context.Context, sess session.Session, p TreePayload) error {
@@ -398,7 +415,7 @@ func (s *Service) Export(ctx context.Context, rs session.ReadSession, id TreeID,
 		return herr.Newf(CodeNotFound, "timeline: the session has no tree %q", id)
 	}
 	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
 	return enc.Encode(file{Format: fileFormat, Tree: t.Tree})
 }
 

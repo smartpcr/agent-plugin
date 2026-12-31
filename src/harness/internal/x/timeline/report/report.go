@@ -57,8 +57,6 @@ type worker struct {
 	ctx  context.Context
 	stop context.CancelFunc
 	wake chan struct{}
-	// active is an open turn: time only counts as work while one is.
-	active bool
 }
 
 // New is a reporter over reg, tree and rt. Close it.
@@ -91,7 +89,7 @@ func (r *Reporter) Attach(ctx *cordis.Context, ss session.Service) error {
 	if !r.cfg.Reports {
 		return nil
 	}
-	if _, err := session.Created.On(ctx, func(_ *cordis.Context, a session.CreatedArgs) error { r.follow(a.Session, false); return nil }); err != nil {
+	if _, err := session.Created.On(ctx, func(_ *cordis.Context, a session.CreatedArgs) error { r.follow(a.Session); return nil }); err != nil {
 		return err
 	}
 	if _, err := session.Closed.On(ctx, func(_ *cordis.Context, a session.ClosedArgs) error {
@@ -107,39 +105,39 @@ func (r *Reporter) Attach(ctx *cordis.Context, ss session.Service) error {
 	}
 	if _, err := session.Committed.On(ctx, func(_ *cordis.Context, a session.CommittedArgs) error {
 		if t := a.Event.Type(); t == event.TurnStartType.Name() || t == event.TurnEndType.Name() {
-			r.turn(a.Session.ID(), t == event.TurnStartType.Name())
+			r.wake(a.Session.ID())
 		}
 		return nil
 	}); err != nil {
 		return err
 	}
 	for _, s := range ss.Live() {
-		r.follow(s, true)
+		r.follow(s)
 	}
 	return nil
 }
 
-func (r *Reporter) turn(id session.ID, active bool) {
+// wake has the worker of session id look at the session again.
+func (r *Reporter) wake(id session.ID) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	w := r.workers[id]
 	if w == nil {
 		return
 	}
-	w.active = active
 	select {
 	case w.wake <- struct{}{}:
 	default:
 	}
 }
 
-func (r *Reporter) follow(s session.Session, active bool) {
+func (r *Reporter) follow(s session.Session) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if s.Header().DelegationDepth > 0 || r.workers[s.ID()] != nil || r.ctx.Err() != nil {
 		return
 	}
-	w := &worker{sess: s, wake: make(chan struct{}, 1), active: active}
+	w := &worker{sess: s, wake: make(chan struct{}, 1)}
 	w.ctx, w.stop = context.WithCancel(r.ctx)
 	r.workers[s.ID()] = w
 	r.wg.Go(func() { r.run(w) })
@@ -165,15 +163,13 @@ func (r *Reporter) run(w *worker) {
 	}
 	for {
 		wait := time.Duration(-1)
-		r.mu.Lock()
-		active := w.active
-		r.mu.Unlock()
-		for active && w.ctx.Err() == nil {
+		for w.ctx.Err() == nil {
+			// Read again before each report: the turn may have ended during the last.
 			st, err := r.State(w.ctx, w.sess)
 			now := time.Now()
-			win, due := Due(r.cfg, st, now)
+			_, due := Due(r.cfg, st, now)
 			if err == nil && due {
-				err = r.report(w, win)
+				err = r.report(w)
 			}
 			if err != nil {
 				log.Warn("a report was not requested", "err", err)
@@ -181,7 +177,9 @@ func (r *Reporter) run(w *worker) {
 				break
 			}
 			if !due {
-				wait = next(r.cfg, st, now)
+				if st.Open {
+					wait = next(r.cfg, st, now)
+				}
 				break
 			}
 		}
@@ -198,15 +196,24 @@ func (r *Reporter) run(w *worker) {
 	}
 }
 
-// report logs the request of win, sends what the log holds and settles it. An
+// report logs the request that is due once a call may run, sends what the log
+// holds and settles it; nothing when the turn ended during the wait. An
 // error means no request was logged; every logged request is settled here
 // unless the session is closed, and then by the next holder.
-func (r *Reporter) report(w *worker, win Window) error {
+func (r *Reporter) report(w *worker) error {
 	select {
 	case r.sem <- struct{}{}:
 		defer func() { <-r.sem }()
 	case <-w.ctx.Done():
 		return w.ctx.Err()
+	}
+	st, err := r.State(w.ctx, w.sess)
+	if err != nil {
+		return err
+	}
+	win, due := Due(r.cfg, st, time.Now())
+	if !due {
+		return nil
 	}
 	rq, err := r.compose(w.ctx, w.sess, win)
 	if err != nil {
@@ -343,10 +350,28 @@ func (r *Reporter) compose(ctx context.Context, s session.Session, win Window) (
 	if err != nil {
 		return timeline.ReportRequest{}, err
 	}
+	c, err := r.controls(ctx, route)
+	if err != nil {
+		return timeline.ReportRequest{}, err
+	}
 	stamp := func(ms int64) string { return time.UnixMilli(ms).UTC().Format(time.RFC3339) }
 	return timeline.ReportRequest{Level: win.Level, Start: win.Start, End: win.End, From: win.From, Route: route,
-		Effort: r.cfg.ReasoningEffort, MaxOutputTokens: r.cfg.ReportMaxTokens, System: system, Sources: win.Sources,
+		Effort: c.Effort, MaxOutputTokens: c.MaxOutputTokens, System: system, Sources: win.Sources,
 		Prompt: fmt.Sprintf("Period: %s to %s\n\n%s", stamp(win.Start), stamp(win.End), material)}, nil
+}
+
+// controls are the configured controls, without the output cap on a route that
+// takes none (a signed-in client): the request logs what is sent, and
+// MaxResponseBytes still bounds what is kept. Any other refusal is the call's to
+// report.
+func (r *Reporter) controls(ctx context.Context, route vocab.RouteID) (vocab.Controls, error) {
+	c := vocab.Controls{Effort: r.cfg.ReasoningEffort, MaxOutputTokens: r.cfg.ReportMaxTokens}
+	_, err := r.rt.Prepare(ctx, route, "", c)
+	var f *vocab.Failure
+	if errors.As(err, &f) && f.Code == vocab.CodeUnsupportedOption {
+		c.MaxOutputTokens = 0
+	}
+	return c, ctx.Err()
 }
 
 func saved(ctx context.Context, s session.Session, seqs []event.Seq) (string, error) {

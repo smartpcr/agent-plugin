@@ -1266,7 +1266,7 @@ No fields.
 
 | Field | Kind | Required | Live | Secret |
 |---|---|---|---|---|
-| `reports` | boolean | yes |  |  |
+| `reports` | boolean | yes | yes |  |
 | `interval` | string |  |  |  |
 | `rollupFactors` | array or null |  |  |  |
 | `maxConcurrent` | integer |  |  |  |

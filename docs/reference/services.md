@@ -330,6 +330,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `x.terminal.tools` | `termtools.Config` |  |  | all |
 | `x.timeline.reports` | `report.Config` |  |  | all |
 | `x.timeline.tree` | `timeline.Config` | `timeline` |  | all |
+| `x.timeline.ui` |  |  |  | all |
 | `x.voice-input` | `voiceinput.Config` |  |  | all |
 | `x.webhook` | `webhook.Config` | `x.webhook`, `x.webhook.ingress` |  | all |
 | `x.webhook.github` | `github.Config` |  |  | all |

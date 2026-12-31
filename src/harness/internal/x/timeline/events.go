@@ -82,15 +82,16 @@ type PriorityPayload struct {
 // End are the window it covers, in Unix milliseconds; From is the first event
 // after the last report of its level.
 type ReportRequest struct {
-	Level           int           `json:"level"`
-	Start           int64         `json:"start"`
-	End             int64         `json:"end"`
-	From            event.Seq     `json:"from"`
-	Route           vocab.RouteID `json:"route"`
-	Effort          string        `json:"effort,omitempty"`
-	MaxOutputTokens int           `json:"max_output_tokens"`
-	System          string        `json:"system"`
-	Prompt          string        `json:"prompt"`
+	Level  int           `json:"level"`
+	Start  int64         `json:"start"`
+	End    int64         `json:"end"`
+	From   event.Seq     `json:"from"`
+	Route  vocab.RouteID `json:"route"`
+	Effort string        `json:"effort,omitempty"`
+	// MaxOutputTokens is 0 on a route that takes no output cap.
+	MaxOutputTokens int    `json:"max_output_tokens"`
+	System          string `json:"system"`
+	Prompt          string `json:"prompt"`
 	// Sources are the timeline/report events a higher level summarises.
 	Sources []event.Seq `json:"sources,omitempty"`
 }
@@ -192,8 +193,8 @@ var (
 	}})
 	ReportRequestType = func() *event.Type[ReportRequest] {
 		t := define(event.Spec[ReportRequest]{Name: "timeline/report-request", Version: 1, Validate: func(p ReportRequest) error {
-			if p.Route == "" || p.System == "" || p.Prompt == "" || p.MaxOutputTokens <= 0 {
-				return errors.New("route, system, prompt and max_output_tokens are required")
+			if p.Route == "" || p.System == "" || p.Prompt == "" || p.MaxOutputTokens < 0 {
+				return errors.New("route, system and prompt are required, and max_output_tokens is not negative")
 			}
 			return validWindow(p.Level, p.Start, p.End)
 		}})

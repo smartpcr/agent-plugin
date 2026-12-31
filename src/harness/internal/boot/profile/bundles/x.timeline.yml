@@ -4,7 +4,8 @@
 # gives the model the timeline tools in place of todo_write, and keeps the tree in
 # the session's log. The timed reports (DH-D-XINSPECT-5) have their own switch:
 # each is a model call on the session's route, so `reports` stays false until a
-# layer sets it on x.timeline:reports.
+# layer sets it on x.timeline:reports. `ui` is the owner's strip and session-panel
+# section over both.
 - insert:
     - id: x.timeline
       group: true
@@ -19,3 +20,5 @@
           name: x.timeline.reports
           config:
             reports: false
+        - id: ui
+          name: x.timeline.ui

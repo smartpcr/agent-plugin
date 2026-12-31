@@ -103,6 +103,18 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		}
 	}
 	if s.cfg.replaceTodo() {
+		// Restrict hides the tool; the guard also refuses a call admitted before it.
+		if _, err := tr.Guard(ctx, Name, func(_ context.Context, c tools.Call) *tools.Denial {
+			if c.Name() != todo.ToolName {
+				return nil
+			}
+			if n, err := depth(c.Agent()); err == nil && n > 0 {
+				return nil
+			}
+			return &tools.Denial{Code: tools.CodeDenied, Reason: "the task tree replaces the todo list: use " + TreeTool}
+		}); err != nil {
+			return err
+		}
 		if err := replaceTodo(ctx, tr, agents, depth); err != nil {
 			return err
 		}

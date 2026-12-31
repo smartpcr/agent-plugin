@@ -3,6 +3,7 @@ package timeline_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"math"
 	"reflect"
 	"strings"
@@ -214,7 +215,7 @@ func TestRefusalsAppendNothing(t *testing.T) {
 			return err
 		}, timeline.CodeInvalid},
 		"a file too large": {func() error {
-			_, err := p.tl.Import(bg, h, strings.NewReader(strings.Repeat(" ", 5<<20)), timeline.ImportOptions{})
+			_, err := p.tl.Import(bg, h, strings.NewReader(strings.Repeat(" ", 9<<20)), timeline.ImportOptions{})
 			return err
 		}, timeline.CodeLimit},
 	} {
@@ -308,6 +309,48 @@ func TestAForkKeepsTreesAndDropsPendingRequests(t *testing.T) {
 	}
 	if n := len(p.view(t, h).Discussions); n != 2 {
 		t.Errorf("the source holds %d discussions, want 2", n)
+	}
+}
+
+// The largest tree a session takes, of text that JSON must escape, exports to a
+// file another session imports; a larger one is refused when it is written.
+//
+//dsh:test DH-T-XINSPECT-8
+func TestTheLargestTreeRoundTrips(t *testing.T) {
+	p := boot(t, temphome.New(t).DB(), timeline.Config{})
+	defer p.stop()
+	s1, s2 := p.create(), p.create()
+	defer s1.Close(bg)
+	defer s2.Close(bg)
+	long := strings.Repeat("\"", 8<<10)
+	big := func(n int) timeline.Tree {
+		tr := timeline.Tree{ID: "big", Title: "Big"}
+		for i := range n {
+			tr.Tasks = append(tr.Tasks, timeline.Task{ID: fmt.Sprint("t", i), Title: long, Note: long, Weight: 1, Status: timeline.Pending})
+		}
+		return tr
+	}
+	n := 100
+	for ; ; n += 20 {
+		if _, err := p.tl.Write(bg, s1, "", big(n+20)); err != nil {
+			if reason(err) != timeline.CodeLimit {
+				t.Fatalf("%d tasks: %v, want %s", n+20, err, timeline.CodeLimit)
+			}
+			break
+		}
+	}
+	var file bytes.Buffer
+	if err := p.tl.Export(bg, s1, "", &file); err != nil {
+		t.Fatal(err)
+	}
+	if file.Len() < 5<<20 {
+		t.Fatalf("the largest tree has %d tasks in %d bytes; want a file above 5 MiB", n, file.Len())
+	}
+	if _, err := p.tl.Import(bg, s2, &file, timeline.ImportOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.view(t, s2).Trees[0].Tree; !reflect.DeepEqual(got, p.view(t, s1).Trees[0].Tree) {
+		t.Error("the imported tree differs")
 	}
 }
 
