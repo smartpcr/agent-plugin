@@ -150,12 +150,15 @@ func nested(levels int, inner string) string {
 
 // A server chooses how deep the text it answers is nested, and masking runs before
 // the answer is returned: its time must not double with each level. It did where
-// nothing in the text was masked, so that each level was read again.
+// nothing in the text was masked, so that each level was read again. The levels are
+// added one at a time, so a time that doubles fails at the first level over the limit
+// and not after the hours the deepest one would take.
 func TestDeeplyNestedTextIsMaskedInTime(t *testing.T) {
+	const limit = 5 * time.Second
 	for _, inner := range []string{"page=2", "token=deep-1"} {
-		value := nested(40, inner)
-		done := make(chan inspect.Exchange, 1)
-		go func() {
+		for levels := 1; levels <= 40; levels++ {
+			value := nested(levels, inner)
+			start := time.Now()
 			rec := inspect.NewRecorder(inspect.Options{Bodies: true})
 			req := httptest.NewRequest(http.MethodPost, "http://a/?u="+url.QueryEscape(value), strings.NewReader(value))
 			observed := rec.Observe("k", req)
@@ -163,18 +166,16 @@ func TestDeeplyNestedTextIsMaskedInTime(t *testing.T) {
 			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"X-Note": {value}, "Location": {"/?u=" + url.QueryEscape(value)}}, Body: io.NopCloser(strings.NewReader(value))}
 			observed(resp, nil)
 			_, _ = io.Copy(io.Discard, resp.Body)
-			done <- rec.Recent(1)[0]
-		}()
-		select {
-		case e := <-done:
+			e := rec.Recent(1)[0]
+			if took := time.Since(start); took > limit {
+				t.Fatalf("masking %d bytes, %d levels around %s, takes %s, more than %s", len(value), levels, inner, took, limit)
+			}
 			if e.RequestBody == "" || e.ResponseBody == "" {
-				t.Fatalf("no body is stored: %+v", e)
+				t.Fatalf("no body is stored at %d levels: %+v", levels, e)
 			}
 			if stored := encoded(t, e); strings.Contains(stored, "deep-1") {
-				t.Errorf("the innermost credential is stored:\n%s", stored)
+				t.Errorf("the innermost credential is stored at %d levels:\n%s", levels, stored)
 			}
-		case <-time.After(5 * time.Second):
-			t.Fatalf("masking %d bytes around %s takes more than 5s", len(value), inner)
 		}
 	}
 }
