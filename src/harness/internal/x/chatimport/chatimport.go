@@ -157,7 +157,8 @@ type Result struct {
 type Importer interface {
 	Limits() Limits
 	// Plan is the dry run: it reads and converts everything Run would and
-	// writes nothing.
+	// writes nothing. While neither the export nor the home changes, Run takes
+	// the conversations it names.
 	Plan(ctx context.Context, src fs.FS, o Options) (Plan, error)
 	// Run stores the newest conversations of src. It calls progress, when set,
 	// with the conversations handled and the number it expects to handle. With
@@ -170,6 +171,7 @@ type Importer interface {
 type Store interface {
 	Import(ctx context.Context, r io.Reader, o sqlite.ImportOptions) (store.Header, error)
 	ImportedFrom(ctx context.Context, prefix string) (map[string]string, error)
+	Provenance(ctx context.Context, id string) (held bool, from string, err error)
 }
 
 // Workspaces is what the importer needs of the workspace registry, which must be

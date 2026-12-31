@@ -516,8 +516,8 @@ func TestImportCutOffAtMembership(t *testing.T) {
 	}
 }
 
-// A session that only has the id of an imported conversation is not taken for it;
-// one another import stored meanwhile is.
+// A session that only has the id of an imported conversation is not taken for it,
+// by the plan as by the import; one another import stored meanwhile is.
 //
 //dsh:test DH-T-XINSPECT-13
 func TestSessionIDConflict(t *testing.T) {
@@ -527,14 +527,26 @@ func TestSessionIDConflict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	taken := store.Header{ID: "ses_" + digest(rows[0].key()), CreatedAt: rows[0].updated}
+	taken := store.Header{ID: sessionID(rows[0].key()), CreatedAt: rows[0].updated}
 	conflict := func(t *testing.T, p *place) {
 		t.Helper()
 		o := p.options()
 		o.MaxSessions = 1
+		plan, err := p.importer(Config{}).Plan(t.Context(), src, o)
+		if err != nil || len(plan.Conversations) != 1 || plan.Conversations[0].Conversation != "b" || plan.Conversations[0].Status != StatusImport {
+			t.Fatalf("Plan = %+v, %v", plan, err)
+		}
 		res, err := p.importer(Config{}).Run(t.Context(), src, o, nil)
-		if err != nil || res.AlreadyImported != 0 || len(res.Sessions) != 1 || len(res.Skipped) != 1 {
+		if err != nil || res.AlreadyImported != 0 || !slices.Equal(res.Sessions, []session.ID{session.ID(sessionID(rows[1].key()))}) || len(res.Skipped) != 1 {
 			t.Fatalf("Run = %+v, %v", res, err)
+		}
+		if !slices.Equal(plan.Skipped, res.Skipped) || plan.OmittedByLimit != res.OmittedByLimit {
+			t.Errorf("Plan left out %+v and %d, Run %+v and %d", plan.Skipped, plan.OmittedByLimit, res.Skipped, res.OmittedByLimit)
+		}
+		// A copy has an id of its own, so nothing is in its way.
+		o.Copy = true
+		if plan := must(p.importer(Config{}).Plan(t.Context(), src, o)); len(plan.Conversations) != 1 || plan.Conversations[0].Conversation != "a" {
+			t.Errorf("Plan of a copy = %+v", plan)
 		}
 		if s := res.Skipped[0]; s.Conversation != "a" || s.Reason != ReasonNotStored || !strings.Contains(s.Message, taken.ID) {
 			t.Errorf("skipped %+v", s)
@@ -567,6 +579,47 @@ func TestSessionIDConflict(t *testing.T) {
 			t.Errorf("Run = %+v, %v", res, err)
 		}
 	})
+	// The home changes after the check and before the import's transaction.
+	for name, tc := range map[string]struct {
+		from           string
+		imported, skip int
+	}{
+		"the same conversation at the last moment": {rows[0].key(), 1, 0},
+		"another session at the last moment":       {rows[0].key() + "0", 0, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPlace(t)
+			o := p.options()
+			o.MaxSessions = 1
+			s := &overtaken{Store: p.store, first: store.Header{ID: tc.from, CreatedAt: taken.CreatedAt}}
+			res, err := New(Config{}, Deps{Store: s, Blobs: p.blobs, Workspaces: p.reg}).Run(t.Context(), src, o, nil)
+			if err != nil || res.AlreadyImported != tc.imported || len(res.Skipped) != tc.skip || len(res.Sessions) != tc.skip {
+				t.Errorf("Run = %+v, %v", res, err)
+			}
+		})
+	}
+}
+
+// overtaken is a store in which another import stores a session of the header
+// first under the id of the first session to be imported.
+type overtaken struct {
+	*sqlite.Store
+	first store.Header
+	done  bool
+}
+
+func (s *overtaken) Import(ctx context.Context, r io.Reader, o sqlite.ImportOptions) (store.Header, error) {
+	if !s.done {
+		s.done = true
+		var file bytes.Buffer
+		if err := sqlite.WriteExport(&file, s.first, nil); err != nil {
+			return store.Header{}, err
+		}
+		if _, err := s.Store.Import(ctx, &file, sqlite.ImportOptions{NewID: o.NewID}); err != nil {
+			return store.Header{}, err
+		}
+	}
+	return s.Store.Import(ctx, r, o)
 }
 
 // changing is an export whose file name holds other bytes from its second read on.

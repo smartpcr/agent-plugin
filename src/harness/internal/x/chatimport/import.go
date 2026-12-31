@@ -78,6 +78,34 @@ func (im *importer) Run(ctx context.Context, src fs.FS, o Options, progress func
 	return res, err
 }
 
+// sessionID is the id of the session that stores the conversation of key.
+func sessionID(key string) string { return "ses_" + digest(key) }
+
+// vacant is c when the home has no session of its id, and nil when another
+// process stored the conversation meanwhile. An id that something else holds
+// skips the conversation here, before it is taken, so that a plan sees it too.
+func (im *importer) vacant(ctx context.Context, r row, c *converted) (*converted, error) {
+	if im.deps.Store == nil {
+		return c, nil
+	}
+	id := sessionID(r.key())
+	taken, _, err := im.deps.Store.Provenance(ctx, id)
+	if err != nil || !taken {
+		return c, err
+	}
+	if err = im.conflict(ctx, r.key(), id); errors.Is(err, errAlreadyImported) {
+		return nil, nil
+	}
+	if ctx.Err() != nil {
+		return nil, err
+	}
+	return nil, notStored(c, err)
+}
+
+func notStored(c *converted, err error) error {
+	return &skipError{c.title, herr.Newf(ReasonNotStored, "the session was not stored: %v", err)}
+}
+
 // remainder is what an import left out.
 type remainder struct {
 	skipped []Skip
@@ -124,6 +152,9 @@ func (im *importer) each(ctx context.Context, src fs.FS, o Options, take func(*a
 		var c *converted
 		if err == nil && held[r.key()] == "" {
 			c, err = im.load(ctx, ar, r)
+			if err == nil && !o.Copy {
+				c, err = im.vacant(ctx, r, c)
+			}
 		}
 		if err == nil {
 			err = take(ar, r, c)
@@ -241,9 +272,9 @@ var errAlreadyImported = errors.New("the conversation is already imported")
 // membership in one transaction. A session that cannot join ws is not stored and
 // ends the import, since the next one could not join it either.
 func (im *importer) store(ctx context.Context, ar *archive, r row, c *converted, ws workspace.Workspace, fresh bool) (session.ID, error) {
-	id := "ses_" + digest(r.key())
+	id := sessionID(r.key())
 	if fresh {
-		id = "ses_" + digest(r.key()+"\x00"+rand.Text())
+		id = sessionID(r.key() + "\x00" + rand.Text())
 	}
 	err := im.storeImages(ctx, ar, c.images)
 	var joinErr error
@@ -265,7 +296,7 @@ func (im *importer) store(ctx context.Context, ar *archive, r row, c *converted,
 	case joinErr != nil:
 		return "", fmt.Errorf("add conversation %s to the workspace: %w", r.id, err)
 	}
-	return "", &skipError{c.title, herr.Newf(ReasonNotStored, "the session was not stored: %v", err)}
+	return "", notStored(c, err)
 }
 
 // conflict is why the home already has a session id: it is this conversation
