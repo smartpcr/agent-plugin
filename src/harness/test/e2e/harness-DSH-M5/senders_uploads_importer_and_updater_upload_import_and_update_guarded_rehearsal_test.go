@@ -279,7 +279,7 @@ func (s *uigState) endpoint() {
 
 func (s *uigState) uploads() {
 	if s.provided {
-		s.runs(s.id)
+		s.runsNative(s.id)
 		return
 	}
 	s.onLinux(s.id, "upload", uigSecret)
@@ -466,10 +466,25 @@ func (s *uigState) onLinux(id, mode string, more ...string) {
 	fmt.Printf("  %s on Linux: exit %d after %.0fs\n", id, code, time.Since(began).Seconds())
 }
 
+// uigLinuxHost refuses to run a scenario "on Linux" natively on another system.
+func uigLinuxHost(goos string) error {
+	if goos != "linux" {
+		return fmt.Errorf("fail (preflight: service:linux-wsl): a provided service is used from this host itself, which is %s; run the suite on Linux", goos)
+	}
+	return nil
+}
+
+// runsNative runs a Linux scenario against the provided service. linux.sh cannot: it
+// sets the stand-in's address and has no network but its own.
+func (s *uigState) runsNative(id string) {
+	s.must(uigLinuxHost(runtime.GOOS))
+	s.runs(id)
+}
+
 func (s *uigState) secondDevice() {
 	s.standIn("DH-E-WEBAPP-3", "DSH_SECOND_BROWSER_URL", "a Chromium in a network namespace of its own, at 10.77.0.2")
 	if s.provided {
-		s.runs(s.id)
+		s.runsNative(s.id)
 		return
 	}
 	s.onLinux(s.id, "reload")
@@ -957,6 +972,17 @@ func TestE2E_senders_uploads_importer_and_updater_upload_import_and_update_guard
 }
 
 // ---- The judges refuse false evidence ------------------------------------------
+
+func TestUigAProvidedServiceIsNotUsedFromAnotherSystemAsLinux(t *testing.T) {
+	if err := uigLinuxHost("linux"); err != nil {
+		t.Errorf("linux: %v", err)
+	}
+	for _, goos := range []string{"windows", "darwin"} {
+		if err := uigLinuxHost(goos); err == nil || !strings.Contains(err.Error(), "fail (preflight: service:linux-wsl)") {
+			t.Errorf("%s: %v, want a failed preflight", goos, err)
+		}
+	}
+}
 
 func TestUigAnUploadThatDidNotResumeIsRefused(t *testing.T) {
 	out := func(previewed, before, after, mark int) string {
