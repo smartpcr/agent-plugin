@@ -1,0 +1,11 @@
+- insert:
+    - id: deepseek
+      name: llm.deepseek
+      config: {baseURL: "https://model.test", key: "secret://dshtest/hosted-model"}
+- id: egress
+  name: util.egress
+  merge: {extraCACerts: ['{ca}']}
+- id: host.conversation
+  merge: {route: deepseek-official, models: [deepseek-chat]}
+- id: sharing
+  merge: {kinds: {model-request: {enabled: true, endpoint: "https://model.test"}}}

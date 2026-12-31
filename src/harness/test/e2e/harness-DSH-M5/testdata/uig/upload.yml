@@ -1,0 +1,8 @@
+- insert:
+    - id: host.otlplog
+      name: host.otlplog
+    - id: session.upload
+      name: session.upload
+      config: {maxBatchRecords: 1}
+- id: sharing
+  merge: {kinds: {session-upload: {endpoint: "{endpoint}"}}}
