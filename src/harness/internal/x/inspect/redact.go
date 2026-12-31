@@ -24,10 +24,22 @@ var (
 	counts = regexp.MustCompile(`^\{(?:\s*"\w*tokens\w*"\s*:\s*\d+\s*,?)*\s*\}$`)
 )
 
+// maxDepth is how deep text looks into strings and parameters within each other. It
+// reads a string both as JSON and for addresses, so each level can double the work,
+// and a server chooses how many there are.
+const maxDepth = 4
+
 // text masks a header value, a body or an error in whichever of the forms it has:
 // JSON (whole, cut off, one per line or in an event stream), a form, XML, and
-// addresses and name=value pairs within prose.
+// addresses and name=value pairs within prose. Below maxDepth a text that could hold
+// any of these is masked whole.
 func (m masker) text(s string) string {
+	if m.depth > maxDepth {
+		if strings.ContainsAny(s, `"<=`) || strings.Contains(s, "://") {
+			return Masked
+		}
+		return m.values(s)
+	}
 	if json.Valid([]byte(s)) {
 		return m.values(m.fields(s))
 	}
@@ -104,6 +116,7 @@ func (m masker) fields(s string) string {
 // something in it is masked.
 func (m masker) literal(raw string) string {
 	s := unescape(raw)
+	m.depth++
 	masked := m.text(s)
 	switch {
 	case masked == s:
@@ -225,6 +238,7 @@ func (m masker) query(s string) string {
 // credential reports whether the decoded value of a parameter holds one itself.
 func (m masker) credential(v string) bool {
 	if strings.ContainsAny(v, `"<`) || strings.Contains(v, "://") {
+		m.depth++
 		return m.text(v) != v
 	}
 	return m.values(v) != v || m.pairs(v) != v

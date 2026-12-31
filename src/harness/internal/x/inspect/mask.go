@@ -29,7 +29,10 @@ func sensitive(name string) bool {
 
 // masker writes Masked over credentials: by name, and by value for every value the
 // secret store has released.
-type masker struct{ released secret.Snapshot }
+type masker struct {
+	released secret.Snapshot
+	depth    int // of the text at hand: how many strings and parameters it is within
+}
 
 func (m masker) values(s string) string {
 	return strings.ReplaceAll(m.released.MaskString(s), secret.Redacted, Masked)

@@ -159,7 +159,8 @@ func (r *Recorder) add(e *Exchange) {
 	r.evict()
 }
 
-// update changes the exchange id in place, unless it has left the ring.
+// update changes the exchange id in place, unless it has left the ring. Every other
+// request waits for change, so what it stores is masked before.
 func (r *Recorder) update(id uint64, change func(*Exchange)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -187,7 +188,7 @@ func (r *Recorder) evict() {
 // (Service.Attach), it makes each of its clients a capturing one. The exchange is
 // listed as soon as the request is sent.
 func (r *Recorder) Observe(kind string, req *http.Request) func(*http.Response, error) {
-	m := masker{r.o.Released()}
+	m := masker{released: r.o.Released()}
 	start := time.Now()
 	e := &Exchange{Purpose: kind, Method: req.Method, URL: m.url(req.URL), Start: start, RequestHeader: m.header(req.Header)}
 	r.add(e)
@@ -208,34 +209,40 @@ func (r *Recorder) Observe(kind string, req *http.Request) func(*http.Response, 
 			}
 		}
 	}
-	request := func(e *Exchange, m masker) {
-		if sent != nil {
-			var cut bool
-			e.RequestBytes, e.RequestBody, cut = sent.read(m)
-			e.Truncated = e.Truncated || cut
+	request := func(m masker) func(*Exchange) {
+		if sent == nil {
+			return func(*Exchange) {}
+		}
+		n, body, cut := sent.read(m)
+		return func(e *Exchange) {
+			e.RequestBytes, e.RequestBody, e.Truncated = n, body, e.Truncated || cut
 		}
 	}
 	return func(resp *http.Response, err error) {
-		took, m := time.Since(start), masker{r.o.Released()}
+		took, m := time.Since(start), masker{released: r.o.Released()}
 		if err != nil {
-			text := m.text(err.Error())
-			r.update(id, func(e *Exchange) { request(e, m); e.Total, e.Err = took, text })
+			text, setRequest := m.text(err.Error()), request(m)
+			r.update(id, func(e *Exchange) { setRequest(e); e.Total, e.Err = took, text })
 			return
 		}
-		header := m.header(resp.Header)
+		header, setRequest := m.header(resp.Header), request(m)
 		r.update(id, func(e *Exchange) {
-			request(e, m)
+			setRequest(e)
 			e.Status, e.FirstByte, e.ResponseHeader = resp.StatusCode, took, header
 		})
 		got := r.tap()
 		resp.Body = got.over(resp.Body, func(err error) {
-			took, m := time.Since(start), masker{r.o.Released()}
+			took, m := time.Since(start), masker{released: r.o.Released()}
 			n, body, cut := got.read(m)
+			setRequest, text := request(m), ""
+			if err != nil {
+				text = m.text(err.Error())
+			}
 			r.update(id, func(e *Exchange) {
-				request(e, m)
+				setRequest(e)
 				e.Total, e.ResponseBytes, e.ResponseBody, e.Truncated = took, n, body, e.Truncated || cut
 				if err != nil {
-					e.Err = m.text(err.Error())
+					e.Err = text
 				}
 			})
 		})

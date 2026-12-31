@@ -86,7 +86,7 @@ var TreeComponent = cordis.Define(TreeName, func(ctx *cordis.Context, cfg TreeCo
 		//lint:ignore rootcall the page is the whole host's tree, which starts at the root; Snapshot only reads fiber state there and injects, listens to and registers nothing
 		tree, truncated := Snapshot(ctx.Root(), cfg.MaxTreeNodes)
 		store, _ := secret.Key.Lookup(ctx)
-		maskErrors(&tree, masker{released(store)})
+		maskErrors(&tree, masker{released: released(store)})
 		p := treePage{Tree: tree, Truncated: truncated}
 		p.join(ctx)
 		if hasRoute(routes, settingsPath) {

@@ -1,9 +1,14 @@
 package inspect_test
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/inspect"
@@ -129,6 +134,71 @@ func TestReleasedValueIsMaskedWhole(t *testing.T) {
 		send(t, capturing(t, rec, srv.URL), http.MethodPost, srv.URL, c.body, nil)
 		if e := rec.Recent(1)[0]; e.RequestBody != c.want || e.ResponseBody != c.want {
 			t.Errorf("%q with %q released is stored as %q and %q, want %q", c.body, c.released, e.RequestBody, e.ResponseBody, c.want)
+		}
+	}
+}
+
+// nested is a quoted address within the query of a quoted address, levels deep, with
+// inner in the innermost query.
+func nested(levels int, inner string) string {
+	q := `x"http://a/?` + inner + `"`
+	for range levels - 1 {
+		q = `x"http://a/?u=` + strings.NewReplacer("%", "%25", `"`, "%22").Replace(q) + `"`
+	}
+	return q
+}
+
+// A server chooses how deep the text it answers is nested, and masking runs before
+// the answer is returned: its time must not double with each level. It did where
+// nothing in the text was masked, so that each level was read again.
+func TestDeeplyNestedTextIsMaskedInTime(t *testing.T) {
+	for _, inner := range []string{"page=2", "token=deep-1"} {
+		value := nested(40, inner)
+		done := make(chan inspect.Exchange, 1)
+		go func() {
+			rec := inspect.NewRecorder(inspect.Options{Bodies: true})
+			req := httptest.NewRequest(http.MethodPost, "http://a/?u="+url.QueryEscape(value), strings.NewReader(value))
+			observed := rec.Observe("k", req)
+			_, _ = io.Copy(io.Discard, req.Body)
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"X-Note": {value}, "Location": {"/?u=" + url.QueryEscape(value)}}, Body: io.NopCloser(strings.NewReader(value))}
+			observed(resp, nil)
+			_, _ = io.Copy(io.Discard, resp.Body)
+			done <- rec.Recent(1)[0]
+		}()
+		select {
+		case e := <-done:
+			if e.RequestBody == "" || e.ResponseBody == "" {
+				t.Fatalf("no body is stored: %+v", e)
+			}
+			if stored := encoded(t, e); strings.Contains(stored, "deep-1") {
+				t.Errorf("the innermost credential is stored:\n%s", stored)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("masking %d bytes around %s takes more than 5s", len(value), inner)
+		}
+	}
+}
+
+// At the depth where masking stops looking, a text that could hold a credential is
+// masked whole, and a plain one stays.
+func TestTextBelowTheDepthLimitIsMaskedWhole(t *testing.T) {
+	quoted := func(levels int, s string) string {
+		for range levels {
+			b, err := json.Marshal(map[string]string{"a": s})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s = string(b)
+		}
+		return s
+	}
+	for _, c := range []struct{ body, want string }{
+		{quoted(4, "n=1 token=t"), quoted(4, "n=1 token=***")},
+		{quoted(5, "n=1 token=t"), quoted(5, "***")},
+		{quoted(5, "plain, text"), quoted(5, "plain, text")},
+	} {
+		if e := exchangeOf(t, c.body, c.body, nil, nil); e.RequestBody != c.want || e.ResponseBody != c.want {
+			t.Errorf("%s is stored as\n%s and\n%s, want\n%s", c.body, e.RequestBody, e.ResponseBody, c.want)
 		}
 	}
 }
