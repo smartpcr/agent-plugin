@@ -40,6 +40,17 @@ func (p *prepared) Stream(ctx context.Context, req session.Request, sink Attempt
 	}
 }
 
+type dispatchKey struct{}
+
+// BeforeDispatch has check run in every attempt made with the returned context
+// once nothing is left to wait for: the call is prepared, StreamAround has
+// decided and the route's slot is held. An error settles the attempt as aborted
+// and the provider is not called. A caller whose reason to call may lapse during
+// those waits asks here; a check made before Complete or Stream comes too early.
+func BeforeDispatch(ctx context.Context, check func() error) context.Context {
+	return context.WithValue(ctx, dispatchKey{}, check)
+}
+
 // outcome is how the attempt ended before normalisation.
 type outcome struct {
 	finish vocab.Finish
@@ -98,6 +109,13 @@ func (p *prepared) run(ctx context.Context, req session.Request, yield func(voca
 			release = func() { <-p.slots }
 		case <-ctx.Done():
 			return outcome{finish: vocab.Finish{Reason: vocab.FinishAborted, Failure: abortedBy(ctx)}, yield: true}, asm
+		}
+	}
+
+	if check, ok := ctx.Value(dispatchKey{}).(func() error); ok {
+		if err := check(); err != nil {
+			release()
+			return outcome{finish: vocab.Finish{Reason: vocab.FinishAborted, Failure: failure(vocab.CodeAborted, "the attempt was not sent: %v", err)}, yield: true}, asm
 		}
 	}
 

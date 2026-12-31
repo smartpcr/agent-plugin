@@ -50,6 +50,7 @@ import (
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/observe"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/policy"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks"
+	_ "github.com/smartpcr/agent-plugin/src/harness/internal/x/timeline"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/x/translate"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree"
 

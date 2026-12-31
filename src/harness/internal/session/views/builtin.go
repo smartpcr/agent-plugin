@@ -363,7 +363,19 @@ const SubagentSettled = "subagent/settled"
 // DelegatedUsage is the usage a subagent/settled event carries; nil for any
 // other event, or a settlement with none.
 func DelegatedUsage(ev event.Event) *vocab.Usage {
-	if ev.Type() != SubagentSettled {
+	return settledUsage(ev, SubagentSettled)
+}
+
+// ReportAttempt is the type of a timed report's one settlement, defined by
+// x/timeline: it carries the usage the provider reported for the report's call.
+const ReportAttempt = "timeline/report-attempt"
+
+// ReportUsage is the usage a timeline/report-attempt event carries; nil for any
+// other event, or a settlement with none.
+func ReportUsage(ev event.Event) *vocab.Usage { return settledUsage(ev, ReportAttempt) }
+
+func settledUsage(ev event.Event, typ string) *vocab.Usage {
+	if ev.Type() != typ {
 		return nil
 	}
 	var p struct {
