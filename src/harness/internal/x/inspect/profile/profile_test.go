@@ -8,7 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -68,46 +70,39 @@ func TestProfileIsRefused(t *testing.T) {
 }
 
 // One profile is taken at a time; one whose context ends frees the slot at once, and
-// none runs past the bound, whatever is asked.
+// none runs past the bound, whatever is asked. The captures wait on virtual time.
 func TestOneProfileAtATimeWithinTheBound(t *testing.T) {
-	p := &profile.Profiler{Local: local, MaxSeconds: 1}
-	ctx, cancel := context.WithCancelCause(t.Context())
-	ended := make(chan error, 1)
-	long := &profile.Profiler{Local: local}
-	go func() {
-		for {
-			// The probe below may hold the slot when this one asks.
-			if _, err := long.Capture(ctx, "block", 60); herr.Kind(err) != profile.ReasonBusy {
-				ended <- err
-				return
+	synctest.Test(t, func(t *testing.T) {
+		p := &profile.Profiler{Local: local}
+		gone := errors.New("the client left")
+		ctx, cancel := context.WithCancelCause(t.Context())
+		t.Cleanup(func() { cancel(nil) })
+		ended := make(chan error, 1)
+		go func() {
+			_, err := p.Capture(ctx, "block", 60)
+			ended <- err
+		}()
+		synctest.Wait() // the capture holds the slot and waits for its minute
+		if _, err := p.Capture(t.Context(), "goroutine", 0); herr.Kind(err) != profile.ReasonBusy {
+			t.Errorf("a second capture = %v, want %s", err, profile.ReasonBusy)
+		}
+		cancel(gone)
+		if err := <-ended; !errors.Is(err, gone) {
+			t.Errorf("the ended capture = %v, want its context's cause", err)
+		}
+		if _, err := p.Capture(t.Context(), "goroutine", 0); err != nil {
+			t.Errorf("after the ended capture: %v", err)
+		}
+		for maxSeconds, want := range map[int]time.Duration{0: profile.MaxSeconds * time.Second, 1: time.Second} {
+			begun := time.Now()
+			if _, err := (&profile.Profiler{Local: local, MaxSeconds: maxSeconds}).Capture(t.Context(), "mutex", 3600); err != nil {
+				t.Fatal(err)
+			}
+			if took := time.Since(begun); took != want {
+				t.Errorf("an hour asked with maxSeconds %d took %s, want %s", maxSeconds, took, want)
 			}
 		}
-	}()
-	for {
-		_, err := long.Capture(t.Context(), "goroutine", 0)
-		if herr.Kind(err) == profile.ReasonBusy {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(time.Millisecond)
-	}
-	gone := errors.New("the client left")
-	cancel(gone)
-	if err := <-ended; !errors.Is(err, gone) {
-		t.Errorf("the ended capture = %v, want its context's cause", err)
-	}
-	if _, err := long.Capture(t.Context(), "goroutine", 0); err != nil {
-		t.Errorf("after the ended capture: %v", err)
-	}
-	begun := time.Now()
-	if _, err := p.Capture(t.Context(), "mutex", 3600); err != nil {
-		t.Fatal(err)
-	}
-	if took := time.Since(begun); took < time.Second || took > 30*time.Second {
-		t.Errorf("a capture bounded to 1 s took %s", took)
-	}
+	})
 }
 
 type peer struct{ p access.Principal }
@@ -206,6 +201,15 @@ func TestProfilesAreOffWithoutTheirOwnSwitch(t *testing.T) {
 		_ = resp.Body.Close()
 		if want := map[bool]int{false: http.StatusNotFound, true: http.StatusOK}[on]; resp.StatusCode != want {
 			t.Errorf("enabled %v: a heap profile = %d, want %d", on, resp.StatusCode, want)
+		}
+		for _, seconds := range []int{-1, profile.MaxSeconds + 1} {
+			f, err := root.Use(profile.Component, profile.Config{Enabled: on, MaxSeconds: seconds})
+			if err == nil {
+				err = f.Wait()
+			}
+			if err == nil || !strings.Contains(err.Error(), "maxSeconds") {
+				t.Errorf("maxSeconds %d = %v, want it refused", seconds, err)
+			}
 		}
 	}
 }

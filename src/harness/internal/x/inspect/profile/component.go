@@ -65,7 +65,10 @@ func Route(p *Profiler) web.Route {
 	return web.Route{Name: "debug.profile", Method: http.MethodGet, Pattern: inspect.ProfilePath, Kind: web.Download, Access: access.Owner(),
 		Form: new(query), Limits: web.Limits{HandlerTimeout: time.Duration(p.max())*time.Second + 30*time.Second},
 		Handle: inspect.Owner(func(rq *web.Request) web.Response {
-			q := rq.Form().(*query)
+			q, ok := rq.Form().(*query)
+			if !ok {
+				return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest}
+			}
 			b, err := p.Capture(rq.Context(), q.Kind, q.Seconds)
 			if err != nil {
 				return problem(rq.Context(), err)

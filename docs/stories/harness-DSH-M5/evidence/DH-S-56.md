@@ -34,7 +34,7 @@ A `later` row is authored by this stage and runs at its DH-S-58 step; its result
 
 | Step | Check | Seen | Operator | Commit | Label |
 | --- | --- | --- | --- | --- | --- |
-| 56.1 | Every credential is masked in the HTTP capture | `testdata/masked_capture.golden` read after `-update`: the `Authorization`, `Cookie` and `X-Api-Key` headers and the `api_key` and `token` query parameters each hold `***`, and no `cred-` string remains. Test data on loopback only; the capture of a real session has not been looked at, and is read in DH-E-XINSPECT-1 at 58.15. | Engineer agent, Stage 9.1 |  | golden review |
+| 56.1 | Every credential is masked in the HTTP capture | `testdata/masked_capture.golden` read after `-update`: the `Authorization`, `Cookie` and `X-Api-Key` headers and the `api_key` and `token` query parameters each hold `***`, and no `cred-` string remains. Test data on loopback only. A built host's own keyed request is checked by `TestInspectListsAKeyedLoopbackModelRequest`, and in a real browser by DH-E-XINSPECT-1 at 58.15, both against a server of the test (P-283); no request to a vendor's endpoint has been looked at. | Engineer agent, Stage 9.1 |  | golden review |
 
 ## Owner defaults (M2-C-4)
 
