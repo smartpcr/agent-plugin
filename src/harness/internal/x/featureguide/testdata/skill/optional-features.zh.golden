@@ -20,6 +20,7 @@ Optional features in this installation:
 - x.hooks (off): 钩子文件. 在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。
 - x.ralph (off): 新代理循环. 让模型围绕一个目标分轮工作，每轮都使用一个新的子代理；只有你本人的请求才能启动运行，一次运行可能耗用数小时的模型时间。
 - x.reasoning-translation (off): 推理翻译. 按需把模型的推理过程翻译成你的语言，与原文并列显示。
+- x.session-recall (off): 会话回顾. 让模型搜索并读取你在同一工作区中的早先会话，以便沿用过去的决定；它看不到其他工作区或已归档的会话。
 - x.termtools (off): 智能体终端. 让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。
 - x.webhook (off): GitHub Webhook. 按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。
 - x.worktree (off): Git 工作树. 让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。

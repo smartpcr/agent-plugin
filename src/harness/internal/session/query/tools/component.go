@@ -102,14 +102,16 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if err != nil {
 		return err
 	}
-	t := &tree{ctx: ctx}
-	_, err = reg.RegisterSet(ctx, Declare(t.sessions, t.workspaces, t.policy(cfg), time.Now))
+	t := NewTree(ctx)
+	_, err = reg.RegisterSet(ctx, Declare(t.sessions, t.workspaces, t.Policy(cfg), time.Now))
 	return err
 }, cordis.WithInject(htools.Key.Name()))
 
-// tree reads the services of the component's tree on each call; the workspace
-// registry is opened once per database.
-type tree struct {
+// Tree reads the session store and the workspace registry of a component's tree
+// on each call; the registry is opened once per database. A component whose
+// tools read sessions as the calling agent takes its query and its visibility
+// from here.
+type Tree struct {
 	ctx *cordis.Context
 
 	mu  sync.Mutex
@@ -117,21 +119,34 @@ type tree struct {
 	reg *workspace.Registry
 }
 
-func (t *tree) sessions(ctx context.Context, c query.Caller, o query.ListOptions) (query.Page, error) {
+// NewTree is a Tree over ctx's services.
+func NewTree(ctx *cordis.Context) *Tree { return &Tree{ctx: ctx} }
+
+// Query is the session query reading as c. It fails with ErrNoStore without a
+// session store, and with ErrNoWorkspaces without workspace metadata.
+func (t *Tree) Query(ctx context.Context, c query.Caller) (*query.Service, error) {
 	st, ok := session.StoreKey.Lookup(t.ctx)
 	if !ok || st == nil {
-		return query.Page{}, ErrNoStore
+		return nil, ErrNoStore
 	}
 	reg, err := t.registry(ctx)
 	if err != nil {
-		return query.Page{}, err
+		return nil, err
 	}
-	return Over(query.New(st, query.WithWorkspaces(reg)))(ctx, c, o)
+	return query.New(st, query.WithWorkspaces(reg), query.WithCaller(c)), nil
 }
 
-// policy is Scoped over the tree's workspace registry and session store,
+func (t *Tree) sessions(ctx context.Context, c query.Caller, o query.ListOptions) (query.Page, error) {
+	q, err := t.Query(ctx, c)
+	if err != nil {
+		return query.Page{}, err
+	}
+	return Over(q)(ctx, c, o)
+}
+
+// Policy is Scoped over the tree's workspace registry and session store,
 // looked up on each call.
-func (t *tree) policy(cfg Config) Policy {
+func (t *Tree) Policy(cfg Config) Policy {
 	scoped := func(ctx context.Context, run htools.Run) (Policy, error) {
 		var scope ScopeOf
 		switch reg, err := t.registry(ctx); {
@@ -162,7 +177,7 @@ func (t *tree) policy(cfg Config) Policy {
 	}
 }
 
-func (t *tree) workspaces(ctx context.Context) ([]workspace.Workspace, error) {
+func (t *Tree) workspaces(ctx context.Context) ([]workspace.Workspace, error) {
 	reg, err := t.registry(ctx)
 	if err != nil {
 		return nil, err
@@ -173,7 +188,7 @@ func (t *tree) workspaces(ctx context.Context) ([]workspace.Workspace, error) {
 // registry is the workspace registry of the database holding the sessions:
 // the session store's own when it is one, else storage.db's; ErrNoWorkspaces
 // when neither is mounted.
-func (t *tree) registry(ctx context.Context) (*workspace.Registry, error) {
+func (t *Tree) registry(ctx context.Context) (*workspace.Registry, error) {
 	var db kv.DB
 	if st, ok := session.StoreKey.Lookup(t.ctx); ok && st != nil {
 		db, _ = st.(kv.DB)

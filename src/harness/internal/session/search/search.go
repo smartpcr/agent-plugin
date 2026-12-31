@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -94,19 +95,53 @@ type Query struct {
 	// session. A search of exactly one session returns its events; any other
 	// search groups by session and returns each session's strongest event.
 	Sessions []string
+	// Group makes a search of one session return its strongest event alone, as
+	// a search of several does.
+	Group bool
+	// Filter narrows the matches before the candidate cut.
+	Filter Filter
 	// Visible, when set, says whether the reader may see a session; hits of a
 	// session it may not see are dropped before ranking and grouping, so a
 	// page never holds them and they never shift the cursor.
 	// internal/session/query sets it from the caller's visibility.
 	Visible func(session string) (bool, error)
+	// Admit, when set, is asked about each event of a visible session; an event
+	// it refuses is dropped before ranking, as a hidden session's is.
+	// internal/session/query sets it from Filter.Surfaces.
+	Admit func(session string, seq store.Seq) (bool, error)
 	// Limit is the page size, DefaultLimit when 0, at most MaxLimit.
 	Limit int
 	// Cursor is the Next of the previous page, "" for the first.
 	Cursor string
 }
 
+// Filter narrows a search; its clauses are ANDed and a zero clause filters
+// nothing. Every bound is inclusive.
+type Filter struct {
+	// Except is a session whose events never match.
+	Except string
+	// CreatedFrom and CreatedTo bound the session's creation.
+	CreatedFrom, CreatedTo time.Time
+	// Parents keeps the sessions whose parent is one of these ids, and Roots
+	// those without a parent; with both, either. A session's parent is the
+	// session that created it, else the one it was forked from.
+	Parents []string
+	Roots   bool
+	// SeqFrom and SeqTo bound the event's seq.
+	SeqFrom store.Seq
+	SeqTo   *store.Seq
+	// TimeFrom and TimeTo bound the event's commit time.
+	TimeFrom, TimeTo time.Time
+	// Types are the event types that match.
+	Types []string
+	// Surfaces are the surface classes that match (views.ClassCurrent and its
+	// siblings). The index does not hold them: a store applies the clause
+	// through Query.Admit.
+	Surfaces []string
+}
+
 // Grouped reports whether q returns one hit per session.
-func (q Query) Grouped() bool { return len(q.Sessions) != 1 }
+func (q Query) Grouped() bool { return q.Group || len(q.Sessions) != 1 }
 
 // Searcher is a store with a full-text index.
 type Searcher interface {

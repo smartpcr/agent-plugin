@@ -116,7 +116,7 @@ Packages are under `src/harness/internal/x`. Each row is one component, mounted 
 | `x/inspect/profile` | `x.inspect.profile`, no service; injects A18's listener facts | `devtools`, with its own `disabled: true` | Profiling is the one sensitive part, so it has a second switch |
 | `x/stats` | `x.stats`; registers the `stepStats` row projection with `projection.Key` | `devtools` | Per-step figures and the Statistics page |
 | `x/timeline` | `x.timeline.tree` (`timeline.Key`, `Service`); `x.timeline.reports`; injects `projection.Key`, `tools.Key`, the agent registry, the LLM runtime | `timeline` | Task trees, progress, reports, discussions |
-| `x/recall` | `x.recall.tools`, no service; injects `query.Key`, `tools.Key` | `session-recall` | The five model-facing history tools |
+| `x/recall` | `x.recall.tools`, no service; injects `tools.Key`, `prompt.Key`, and reads sessions through the `session.tools` policy (`session/query/tools.Tree`) | `session-recall` | The five model-facing history tools |
 | `x/chatimport` | `x.chatimport` (`chatimport.Key`, `Importer`); injects the session service (A01), `attachments.Key`, `workspace.Key`, `title.Key` | `chat-import` | The chat export importer |
 
 ```go
@@ -266,7 +266,7 @@ Visibility for the five history tools is A06's agent constructor with the config
 ### DH-ADR-XINSPECT-6 The history tools are a thin, default-off consumer of `Query`; there is no second index
 - **Decision.** `x.recall.tools` registers the five tools and one prompt section, and adds nothing else: no index, no authorisation code, no sanitiser. `session-search` is merged into A06's search ([DH-D-VIEW-6](session-views.md#dh-d-view-6)); what remains of it is the bundle switch.
 - **Why.** A06 states that these tools use `Query` and its bounds ([session-views.md §6.2](session-views.md)). Everything upstream's packages add beyond the tool surface (a private index, `cwd` string matching, a failure sanitiser, exclusive scheduling because cursors went stale) repairs a query service that trusted every caller.
-- **Tradeoff.** The tools are only as good as A06's ranking. A cursor is one more argument the model can get wrong; an invalid one is a plain argument error. Mounting them costs five schemas and one section on every request, which is why they stay off by default.
+- **Tradeoff.** The tools are only as good as A06's ranking. A cursor is one more argument the model can get wrong; an invalid one is a plain argument error. Their scope is exactly that of `session.tools`: a session no workspace holds, such as a headless run, sees the other ungrouped sessions whatever their directory, and a subagent, whose own session no workspace holds, reads its creator's workspace but not its own log. A parent is the creator or the fork source, and a fork the caller may not see is left out of the descendants. Mounting them costs five schemas and one section on every request, which is why they stay off by default.
 - **Serves.** [DH-O-5](../design.md#dh-o-5), [DH-O-6](../design.md#dh-o-6). **Verified by.** DH-T-XINSPECT-11, DH-E-XINSPECT-3.
 
 <a id="dh-adr-xinspect-7"></a>

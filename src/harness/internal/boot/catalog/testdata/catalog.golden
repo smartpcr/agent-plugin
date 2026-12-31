@@ -192,6 +192,7 @@ x.forge.ui                  X     forgeui.Config            -                   
 x.hooks                     X     hooks.Config              x.hooks                                                             -     all
 x.oar                       X     oar.Config                -                                                                   -     all
 x.ralph                     X     ralph.Config              -                                                                   -     all
+x.recall.tools              X     recall.Config             -                                                                   -     all
 x.session-share             X     sessionshare.Config       x.session-share                                                     -     all
 x.speech                    X     core.Config               x.speech                                                            -     all
 x.speech.command            X     command.Config            -                                                                   -     all

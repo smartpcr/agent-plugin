@@ -37,6 +37,10 @@ const (
 	listPage = 100
 	// MaxLineage bounds the fork chain a lineage or trace walks.
 	MaxLineage = 32
+	// ReadWindowMax clamps Event's neighbours on each side, and
+	// LineageMaxNodes the forks Descendants returns.
+	ReadWindowMax   = 50
+	LineageMaxNodes = 500
 	// DefaultFollowInterval is how often a follower polls the store.
 	DefaultFollowInterval = 100 * time.Millisecond
 )
