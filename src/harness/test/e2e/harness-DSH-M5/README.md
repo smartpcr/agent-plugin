@@ -1368,6 +1368,15 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_senders_uploads_importer_and_updater_upload_import_and_update_guarded_rehearsal$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is quoted in
   the body of #1061 under *Filtered e2e command (P-195)*.
+- `inspector_timeline_recall_and_chat_import_workspace_session_recall` (prefix `wsr`) proves Stage 9.4 (`x/recall`, C226,
+  M5-TC-38). Each scenario records its sessions in the `dsh.db` of a temp home, mounts `x.recall.tools` with its default
+  configuration beside a real tool pipeline, and has a new session call `session_search` through it. Scenario 1 closes
+  and reopens the store first and reads it without recall, so B is known to hold the phrase; a session of B then finds
+  B's sessions with the same search. Scenario 2 also reads the second page and a page of exactly 100 matches. It needs
+  no service, key or network, and takes about 4 seconds after the build:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_inspector_timeline_recall_and_chat_import_workspace_session_recall$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is quoted in
+  the body of #1071 under *Filtered e2e command (P-195)*.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
