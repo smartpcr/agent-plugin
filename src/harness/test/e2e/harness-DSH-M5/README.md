@@ -1328,6 +1328,20 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   rather than skip. `TestUln*` hold the negative cases. It takes about 12 minutes, about 7 of them `vet`:
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_rehearsal_finding_repair_recovery_upload_resume_language_and_host_notice_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
   Its output is not committed (P-195 (3)): it is quoted in the body of #1052 under *Filtered e2e command (P-195)*.
+- `senders_uploads_importer_and_updater_upload_import_and_update_guarded_rehearsal` (prefix `uig`) proves Stage 3.8. It
+  runs `DH-E-STORE-3` on this machine and `DH-E-VIEW-4`, `DH-E-ELECTRONUPDATER-2` and `DH-E-WEBAPP-3` on Linux, through
+  `testdata/uig/linux.sh` in a namespace of its own (from Windows, in WSL), and judges what each one logs. N and N+1 are
+  built from this checkout with the committed test key. Where a service's variable (`DSH_UPSTREAM_SESSIONS_DIR`,
+  `DSH_VENDOR_UPLOAD_URL`, `DSH_SECOND_BROWSER_URL`) is unset, a stand-in plays the service: a session made here, the
+  recording proxy of `testdata/uig/rig`, and a Chromium at another network address. The output names each stand-in, and
+  such a run gives the scenario no result: the suite checks that the committed row still reads `dropped`. The Windows
+  half of `DH-E-ELECTRONUPDATER-2` is judged from its sealed record of the hosted run; it is not run again. The updater
+  lanes go through `GuardedBatchState` from a program laid over `harness-gate`. The rows on the two lane records need a
+  signed-in `gh` and a full-history clone. STORE-3 needs port 3080 free. All fail elsewhere rather than skip.
+  `TestUig*` hold the judges' negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_senders_uploads_importer_and_updater_upload_import_and_update_guarded_rehearsal$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is quoted in
+  the body of #1061 under *Filtered e2e command (P-195)*.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
