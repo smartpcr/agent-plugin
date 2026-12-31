@@ -17,7 +17,12 @@ type Node struct {
 	FiberID int    `json:"fiberId"`
 	Name    string `json:"name"`
 	// Entry is the id of the composed entry that loaded the fiber or encloses it.
-	Entry    string   `json:"entry,omitempty"`
+	Entry string `json:"entry,omitempty"`
+	// Layer is the layer that supplied Entry, and Plugin the process of the installed
+	// plugin Entry is; Snapshot leaves both, and Href, to the page.
+	Layer    string   `json:"layer,omitempty"`
+	Plugin   *Process `json:"plugin,omitempty"`
+	Href     string   `json:"-"`
 	State    string   `json:"state"`
 	Err      string   `json:"err,omitempty"`
 	Injects  []string `json:"injects,omitempty"`

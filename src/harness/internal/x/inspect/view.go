@@ -15,6 +15,9 @@ type indexPage struct{ HTTP, Profile bool }
 type treePage struct {
 	Tree      Node `json:"tree"`
 	Truncated bool `json:"truncated"`
+	// Plugins are the plugin processes, installed and attached.
+	Plugins []Process `json:"plugins,omitempty"`
+	OOB     bool      `json:"-"` // written to a stream, in place of the section on the page
 }
 
 type httpPage struct {
@@ -36,8 +39,9 @@ func lines(h map[string][]string) []headerLine {
 	return out
 }
 
-// The tree and the exchange list redraw themselves, so a component that leaves the
-// tree leaves the page without a reload.
+// The tree is sent again when the composition changes (live). It also asks every 5
+// seconds, as the exchange list does: for a change of state that changes no entry,
+// and for a host without a stream.
 var views = template.Must(ui.Template("x/inspect").Funcs(template.FuncMap{
 	"lines": lines,
 	"join":  func(s []string) string { return strings.Join(s, ", ") },
@@ -52,13 +56,18 @@ var views = template.Must(ui.Template("x/inspect").Funcs(template.FuncMap{
 		`<label for="debug-seconds">{{t "inspect.profile.seconds"}}</label> <input type="number" id="debug-seconds" name="seconds" min="1" max="60" value="5"> ` +
 		`<button type="submit" class="k-button" id="debug-profile-take">{{t "inspect.profile.take"}}</button></form>{{end}}</section>{{end}}` +
 
-		`{{define "x/inspect/node"}}<li data-fiber="{{.FiberID}}" data-entry="{{.Entry}}" data-state="{{.State}}"><code>{{.Name}}</code>{{with .Entry}} <span>{{.}}</span>{{end}} <span>{{.State}}</span>` +
+		`{{define "x/inspect/node"}}<li data-fiber="{{.FiberID}}" data-entry="{{.Entry}}" data-state="{{.State}}"><code>{{.Name}}</code>{{if .Href}} <a href="{{.Href}}">{{.Entry}}</a>{{else if .Entry}} <span>{{.Entry}}</span>{{end}}{{with .Layer}} <span data-layer="{{.}}">{{.}}</span>{{end}} <span>{{.State}}</span>` +
+		`{{with .Plugin}} <span data-process="{{.Name}}">{{.Version}} {{.State}}</span>{{end}}` +
 		`{{with .Err}} <span role="alert">{{.}}</span>{{end}}{{if or .Injects .Provides .Effects}}<dl>` +
 		`{{with .Injects}}<dt>{{t "inspect.tree.injects"}}</dt><dd>{{join .}}</dd>{{end}}{{with .Provides}}<dt>{{t "inspect.tree.provides"}}</dt><dd>{{join .}}</dd>{{end}}` +
 		`{{with .Effects}}<dt>{{t "inspect.tree.effects"}}</dt><dd>{{join .}}</dd>{{end}}</dl>{{end}}` +
 		`{{with .Children}}<ul>{{range .}}{{template "x/inspect/node" .}}{{end}}</ul>{{end}}</li>{{end}}` +
-		`{{define "x/inspect/tree"}}<section class="debug" id="debug-tree" aria-labelledby="debug-tree-title" hx-get="` + TreePath + `" hx-trigger="every 5s" hx-select="#debug-tree" hx-swap="outerHTML">` +
-		`<h1 id="debug-tree-title">{{t "inspect.tree"}}</h1>{{if .Truncated}}<p role="status">{{t "inspect.tree.truncated"}}</p>{{end}}<ul>{{template "x/inspect/node" .Tree}}</ul></section>{{end}}` +
+		`{{define "x/inspect/tree"}}{{if .OOB}}{{template "x/inspect/tree-section" .}}{{else}}<div>{{template "x/inspect/tree-section" .}}` +
+		`<span id="debug-tree-watch" hidden hx-get="` + TreePath + `?watch=1" hx-trigger="load" hx-swap="none"></span></div>{{end}}{{end}}` +
+		`{{define "x/inspect/tree-section"}}<section class="debug" id="debug-tree"{{if .OOB}} hx-swap-oob="true"{{end}} aria-labelledby="debug-tree-title" hx-get="` + TreePath + `" hx-trigger="every 5s" hx-select="#debug-tree" hx-swap="outerHTML">` +
+		`<h1 id="debug-tree-title">{{t "inspect.tree"}}</h1>{{if .Truncated}}<p role="status">{{t "inspect.tree.truncated"}}</p>{{end}}<ul>{{template "x/inspect/node" .Tree}}</ul>` +
+		`{{if .Plugins}}<h2>{{t "inventory.plugins"}}</h2><ul id="debug-plugins">{{range .Plugins}}<li data-plugin="{{.Name}}"{{with .Session}} data-session="{{.}}"{{end}}>{{.Name}} {{.Version}} {{.State}}` +
+		`{{with .Session}} ({{t "inventory.plugins.attached"}} {{.}}){{end}}</li>{{end}}</ul>{{end}}</section>{{end}}` +
 
 		`{{define "x/inspect/http"}}<section class="debug" id="debug-http" aria-labelledby="debug-http-title" hx-get="` + HTTPPath + `" hx-trigger="every 5s" hx-select="#debug-http" hx-swap="outerHTML">` +
 		`<h1 id="debug-http-title">{{t "inspect.http"}}</h1>{{if .Dropped}}<p role="status">{{t "inspect.http.dropped" .Dropped}}</p>{{end}}` +

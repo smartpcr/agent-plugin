@@ -13,6 +13,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	hostinspect "github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
@@ -86,7 +87,12 @@ var TreeComponent = cordis.Define(TreeName, func(ctx *cordis.Context, cfg TreeCo
 		tree, truncated := Snapshot(ctx.Root(), cfg.MaxTreeNodes)
 		store, _ := secret.Key.Lookup(ctx)
 		maskErrors(&tree, masker{released(store)})
-		return treePage{Tree: tree, Truncated: truncated}
+		p := treePage{Tree: tree, Truncated: truncated}
+		p.join(ctx)
+		if hasRoute(routes, settingsPath) {
+			link(&p.Tree)
+		}
+		return p
 	}
 	if _, err := ctx.Inject([]string{hostinspect.Key.Name()}, func(ctx *cordis.Context) error {
 		reg, err := hostinspect.Key.Get(ctx)
@@ -100,20 +106,19 @@ var TreeComponent = cordis.Define(TreeName, func(ctx *cordis.Context, cfg TreeCo
 	}); err != nil {
 		return err
 	}
+	if _, err := ctx.Inject([]string{stream.Key.Name()}, func(ctx *cordis.Context) error { return live(ctx, snapshot) }); err != nil {
+		return err
+	}
 	_, err = routes.Handle(ctx,
 		page("debug.index", IndexPath, nil, func(rq *web.Request) web.Response {
-			v := indexPage{}
-			for _, r := range routes.List() {
-				switch r.Pattern {
-				case HTTPPath:
-					v.HTTP = true
-				case ProfilePath:
-					v.Profile = true
-				}
-			}
+			v := indexPage{HTTP: hasRoute(routes, HTTPPath), Profile: hasRoute(routes, ProfilePath)}
 			return web.PageView(indexView, v, title(rq, msg.InspectTitle))
 		}),
 		page("debug.tree", TreePath, nil, func(rq *web.Request) web.Response {
+			_ = rq.Tab().Watch(TreeTopic, TreeKey) // a page's first request has no tab: its #debug-tree-watch does
+			if u := rq.URL(); u.Query().Get("watch") != "" {
+				return web.NoContent()
+			}
 			v := snapshot()
 			if wantsJSON(rq) {
 				return answer(v)

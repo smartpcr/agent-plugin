@@ -107,10 +107,11 @@ func (m *xiModel) counts() (asked, keyed int) {
 	return m.asked, m.keyed
 }
 
-// layer is the keyed route xi-local to m, and the leave to send it requests.
-func (m *xiModel) layer() string {
-	return fmt.Sprintf("- insert:\n    - id: xi.local\n      name: llm.openai-chat\n      config: {route: xi-local, baseURL: %[1]q, key: \"secret://dshtest/inspect-model\", models: [m-1]}\n"+
-		"- id: sharing\n  name: host.sharing\n  merge: {kinds: {model-request: {enabled: true, endpoint: %[1]q}}}\n", m.URL+"/v1")
+// layer is the two routes of the sessions, Claude Code's with the model claude and
+// xi-local to m; TestInspectListsAKeyedLoopbackModelRequest (internal/cli) has a
+// built host create a session on each.
+func (m *xiModel) layer(claude string) string {
+	return model.TwoRouteLayer(claude, "xi-local", "m-1", m.URL+"/v1", "secret://dshtest/inspect-model")
 }
 
 // xiAddress is an address of this machine other than loopback, IPv4 before IPv6.
@@ -286,9 +287,8 @@ func TestInspectorShowsARealSessionInTheBrowser(t *testing.T) {
 			t.Fatal(err)
 		}
 		env := []string{"DSH_HOME=" + s.Home, xiKeyEnv + "=" + server.key}
-		layers := append(xiLayers(t), writeLayer(t, server.layer()+
-			"- id: preset.standard\n  merge:\n    children:\n      fs.tools: {config: {applyPatch: true}}\n- insert:\n    - {id: claude, name: llm.claude-code}\n"+
-			"- id: host.conversation\n  merge:\n    route: "+claudeCodeRoute.ID+"\n    models: ["+claude+"]\n"))
+		layers := append(xiLayers(t), writeLayer(t, server.layer(claude)+
+			"- id: preset.standard\n  merge:\n    children:\n      fs.tools: {config: {applyPatch: true}}\n"))
 		user := profile.UserLayerPath(s.Home)
 		if err := os.MkdirAll(filepath.Dir(user), 0o700); err != nil {
 			t.Fatal(err)
@@ -326,6 +326,7 @@ func TestInspectorShowsARealSessionInTheBrowser(t *testing.T) {
 		r.turn(c.newSessionOn(t, r.origin, short, "xi-local", "m-1"), "(3)", "Say noted.")
 		b = c.active(t)
 		xiCaptured(t, b, r.origin, server)
+
 		// (4)
 		got := xiGet(t, b, "/debug/profile?kind=cpu&seconds=5", "*/*")
 		if got.Status != http.StatusOK || len(got.Body) == 0 {

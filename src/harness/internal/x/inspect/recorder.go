@@ -49,6 +49,15 @@ func (e *Exchange) size() int {
 	return n
 }
 
+// clone is e with headers of its own.
+func (e *Exchange) clone() Exchange {
+	c := *e
+	c.RequestHeader, c.ResponseHeader = cloneHeader(e.RequestHeader), cloneHeader(e.ResponseHeader)
+	return c
+}
+
+func cloneHeader(h map[string][]string) map[string][]string { return http.Header(h).Clone() }
+
 // Options bound a Recorder; a zero bound takes its default.
 type Options struct {
 	MaxExchanges  int // 2000
@@ -88,7 +97,8 @@ func NewRecorder(o Options) *Recorder {
 	return &Recorder{o: o}
 }
 
-// Recent is the last limit exchanges, newest first; a limit below 1 is all.
+// Recent is the last limit exchanges, newest first; a limit below 1 is all. They are
+// copies: a change to one reaches neither the ring nor another copy.
 func (r *Recorder) Recent(limit int) []Exchange {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -97,17 +107,18 @@ func (r *Recorder) Recent(limit int) []Exchange {
 	}
 	out := make([]Exchange, 0, limit)
 	for _, e := range slices.Backward(r.ring[len(r.ring)-limit:]) {
-		out = append(out, *e)
+		out = append(out, e.clone())
 	}
 	return out
 }
 
-// Get is the exchange id; ok is false for one dropped, cleared or never recorded.
+// Get is a copy of the exchange id; ok is false for one dropped, cleared or never
+// recorded.
 func (r *Recorder) Get(id uint64) (Exchange, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if i, ok := r.find(id); ok {
-		return *r.ring[i], true
+		return r.ring[i].clone(), true
 	}
 	return Exchange{}, false
 }
@@ -148,8 +159,7 @@ func (r *Recorder) add(e *Exchange) {
 	r.evict()
 }
 
-// update changes the exchange id in place, unless it has left the ring. Maps are
-// replaced, never written, so a copy Recent returned stays as it was.
+// update changes the exchange id in place, unless it has left the ring.
 func (r *Recorder) update(id uint64, change func(*Exchange)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

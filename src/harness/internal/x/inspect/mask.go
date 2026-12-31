@@ -3,7 +3,6 @@ package inspect
 import (
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -23,16 +22,8 @@ var (
 
 func sensitive(name string) bool {
 	n := strings.ToLower(name)
-	return slices.Contains(sensitiveNames, n) || slices.ContainsFunc(sensitiveWords, func(w string) bool { return strings.Contains(n, w) })
+	return sensitiveSegment(n) || slices.ContainsFunc(sensitiveWords, func(w string) bool { return strings.Contains(n, w) })
 }
-
-// pair is one name=value of a query, a form or a header's parameters; jsonField is
-// one string field of a JSON text, whose value may be cut off by the end.
-var (
-	pair      = regexp.MustCompile(`([^\s?&;,="'<>]+)=("[^"]*"?|[^\s&;,"'<>]*)`)
-	jsonField = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"(\s*:\s*)"((?:[^"\\]|\\.)*)("?)`)
-	userinfo  = regexp.MustCompile(`(://)[^/?#@\s]*@`)
-)
 
 // masker writes Masked over credentials: by name, and by value for every value the
 // secret store has released.
@@ -51,31 +42,7 @@ func (m masker) holds(s string) bool {
 	return err == nil && q != s && len(m.released.Occurrences(q)) > 0
 }
 
-// text masks a header value, a body or an error.
-func (m masker) text(s string) string {
-	s = userinfo.ReplaceAllString(s, "${1}"+Masked+"@")
-	s = jsonField.ReplaceAllStringFunc(s, func(f string) string {
-		p := jsonField.FindStringSubmatch(f)
-		if !sensitive(p[1]) {
-			return f
-		}
-		return `"` + p[1] + `"` + p[2] + `"` + Masked + p[4]
-	})
-	s = pair.ReplaceAllStringFunc(s, func(kv string) string {
-		name, value, _ := strings.Cut(kv, "=")
-		decoded, err := url.QueryUnescape(name)
-		if err != nil {
-			decoded = name
-		}
-		if value == "" || !sensitive(decoded) && !m.holds(value) {
-			return kv
-		}
-		return name + "=" + Masked
-	})
-	return m.values(s)
-}
-
-// url masks the address of a request: its user, its parameters by name, and each
+// url masks an address, absolute or not: its user, its parameters by name, and each
 // released value, percent-encoded or not. Masked stands in it as it is, unescaped.
 func (m masker) url(u *url.URL) string {
 	if u == nil {
@@ -85,40 +52,55 @@ func (m masker) url(u *url.URL) string {
 	if m.holds(path) || m.values(u.Path) != u.Path {
 		path = m.values(u.Path)
 	}
+	path = m.pairs(path)
 	var b strings.Builder
 	if u.Scheme != "" {
-		b.WriteString(u.Scheme + "://")
+		b.WriteString(u.Scheme + ":")
+	}
+	b.WriteString(m.values(m.pairs(u.Opaque)))
+	if u.Host != "" || u.User != nil {
+		b.WriteString("//")
 	}
 	if u.User != nil {
 		b.WriteString(Masked + "@")
 	}
 	b.WriteString(m.values(u.Host) + path)
-	for i, kv := range strings.Split(u.RawQuery, "&") {
-		if i == 0 && kv == "" {
-			break
-		}
-		b.WriteString(map[bool]string{true: "?", false: "&"}[i == 0])
-		name, value, found := strings.Cut(kv, "=")
-		decoded, err := url.QueryUnescape(name)
-		switch {
-		case !found && m.holds(kv):
-			b.WriteString(Masked)
-		case found && value != "" && (err != nil || sensitive(decoded) || m.holds(value)):
-			b.WriteString(m.values(name) + "=" + Masked)
-		default:
-			b.WriteString(m.values(kv))
-		}
+	if u.RawQuery != "" {
+		b.WriteString("?" + m.query(u.RawQuery))
+	}
+	if u.Fragment != "" {
+		b.WriteString("#" + m.query(u.EscapedFragment()))
 	}
 	return b.String()
+}
+
+// addressHeaders hold one address, which may be relative.
+var addressHeaders = []string{"Location", "Content-Location", "Referer"}
+
+// address masks an address as it is written; one that does not parse, by its parts.
+func (m masker) address(v string) string {
+	if u, err := url.Parse(v); err == nil {
+		return m.url(u)
+	}
+	v = userinfo.ReplaceAllString(v, "${1}"+Masked+"@")
+	before, query, found := strings.Cut(v, "?")
+	before = m.values(m.pairs(before))
+	if !found {
+		return before
+	}
+	return before + "?" + m.query(query)
 }
 
 func (m masker) header(h http.Header) map[string][]string {
 	out := make(map[string][]string, len(h))
 	for name, values := range h {
 		for _, v := range values {
-			if sensitive(name) {
+			switch {
+			case sensitive(name):
 				v = Masked
-			} else {
+			case slices.Contains(addressHeaders, http.CanonicalHeaderKey(name)):
+				v = m.address(v)
+			default:
 				v = m.text(v)
 			}
 			out[name] = append(out[name], v)

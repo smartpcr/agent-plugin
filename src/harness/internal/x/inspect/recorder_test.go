@@ -116,6 +116,40 @@ func TestRingIsBoundedAndCleared(t *testing.T) {
 	}
 }
 
+// What Recent and Get return is the caller's own: no change to it reaches the ring,
+// its byte count, or another copy.
+func TestReturnedExchangesAreIndependent(t *testing.T) {
+	srv := echo(t, "answer")
+	rec := inspect.NewRecorder(inspect.Options{MaxTotalBytes: 3000})
+	c := capturing(t, rec, srv.URL)
+	header := http.Header{"X-Note": {"one", "two"}}
+	send(t, c, http.MethodGet, srv.URL, "", header)
+	id := rec.Recent(1)[0].ID
+	get := func() inspect.Exchange {
+		e, ok := rec.Get(id)
+		if !ok {
+			t.Fatal("the exchange is gone")
+		}
+		return e
+	}
+	want := encoded(t, get())
+	for name, read := range map[string]func() inspect.Exchange{"Recent": func() inspect.Exchange { return rec.Recent(1)[0] }, "Get": get} {
+		e := read()
+		e.RequestHeader["X-Note"][0] = "changed"
+		e.RequestHeader["X-Large"] = []string{strings.Repeat("a", 10_000)}
+		e.ResponseHeader["Location"][0] = "changed"
+		delete(e.ResponseHeader, "Set-Cookie")
+		if a, b := encoded(t, get()), encoded(t, rec.Recent(1)[0]); a != want || b != want {
+			t.Errorf("after a change to what %s returned the ring holds:\n%s\n%s\nwant:\n%s", name, a, b, want)
+		}
+	}
+	// Were the added header counted, the next exchange would push this one out.
+	send(t, c, http.MethodGet, srv.URL, "", header)
+	if n := len(rec.Recent(0)); n != 2 || rec.Dropped() != 0 {
+		t.Errorf("%d exchanges, %d dropped; want 2, 0", n, rec.Dropped())
+	}
+}
+
 func TestRecorderIsSafeUnderConcurrentRequests(t *testing.T) {
 	srv := echo(t, "answer")
 	rec := inspect.NewRecorder(inspect.Options{MaxExchanges: 8, Bodies: true})

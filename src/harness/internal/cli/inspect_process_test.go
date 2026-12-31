@@ -31,8 +31,8 @@ const refInspect = "secret://dshtest/inspect-model"
 var inspectRow = regexp.MustCompile(`<tr data-exchange="(\d+)" data-status="(\d+)"><td>(\d\d:\d\d:\d\d\.\d{3}Z)</td>.*?<a href="[^"]*">([^<]*)</a>`)
 
 // Scenario "The built host lists its own keyed model request masked" (P-283 (6)):
-// the built dsh web with x.inspect on has one turn on a keyed route to a server of
-// this test, which is the witness that the key left the host unchanged, while
+// the built dsh web with x.inspect on and the two routes of DH-E-XINSPECT-1 creates
+// a session on each and has one turn on the keyed one, to a server of this test, which is the witness that the key left the host unchanged, while
 // neither the owner's page nor the request's detail holds it. No failure prints the
 // key (uploadRun's redact) or the server's copy of it.
 func TestInspectListsAKeyedLoopbackModelRequest(t *testing.T) {
@@ -68,22 +68,7 @@ func TestInspectListsAKeyedLoopbackModelRequest(t *testing.T) {
   disabled: false
 - id: logging
   merge: {destination: file, level: debug, path: %[1]s}
-- id: sharing
-  name: host.sharing
-  merge:
-    kinds:
-      model-request: {enabled: true, endpoint: "%[2]s"}
-- insert:
-    - id: route-local
-      name: llm.openai-chat
-      config: {route: local, baseURL: "%[2]s", key: "%[3]s", models: [m-1]}
-    - id: catalogue
-      name: llm.catalogue
-      config:
-        default: local
-        entries:
-          - {id: local, route: local, model: m-1, wire: openai-chat, displayName: Local, contextWindow: 100000}
-`, log, provider.URL+"/v1", refInspect))
+%[2]s`, log, model.TwoRouteLayer("sonnet", "local", "m-1", provider.URL+"/v1", refInspect)))
 	r.start(dshbin.Path(t))
 
 	dir := filepath.Join(r.home, "workspace")
@@ -94,10 +79,18 @@ func TestInspectListsAKeyedLoopbackModelRequest(t *testing.T) {
 		ID string `json:"id"`
 	}
 	r.send(http.MethodPost, "/workspaces", url.Values{"path": {dir}}, &ws)
+	// Both selections of the browser scenario are admitted. The signed-in client's
+	// session has no turn, so nothing here starts that client.
 	var created struct {
 		Session string `json:"session"`
 	}
-	r.send(http.MethodPost, "/sessions", url.Values{"workspace": {ws.ID}, "route": {"local"}, "model": {"m-1"}, "requestId": {"inspect"}}, &created)
+	for _, m := range [][2]string{{"claude-code", "sonnet"}, {"local", "m-1"}} {
+		created.Session = ""
+		r.send(http.MethodPost, "/sessions", url.Values{"workspace": {ws.ID}, "route": {m[0]}, "model": {m[1]}, "requestId": {"inspect-" + m[0]}}, &created)
+		if created.Session == "" {
+			r.fatalf("no session on the route %s", m[0])
+		}
+	}
 	r.send(http.MethodPost, "/sessions/"+url.PathEscape(created.Session)+"/prompt", url.Values{"text": {"Say noted."}, "requestId": {"turn-1"}}, nil)
 
 	// The rows of this server whose answer has come; the host may ask others.
