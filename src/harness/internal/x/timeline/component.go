@@ -234,39 +234,31 @@ func summary(v View) string {
 }
 
 // remind tells a root agent of its unfinished tree after ReminderSteps steps
-// without a tree write.
+// without a tree write. The reminder is queued as the last of those steps starts
+// and read after it; a write in that step takes it back (Service.put).
 func (s *Service) remind(ctx *cordis.Context, ss session.Service) error {
-	var mu sync.Mutex
-	steps := map[session.ID]int{}
-	set := func(id session.ID, f func(int) int) int {
-		mu.Lock()
-		defer mu.Unlock()
-		steps[id] = f(steps[id])
-		return steps[id]
-	}
-	zero := func(int) int { return 0 }
-	if _, err := session.Committed.On(ctx, func(_ *cordis.Context, a session.CommittedArgs) error {
-		if a.Event.Type() == TreeType.Name() {
-			set(a.Session.ID(), zero)
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
 	if _, err := agent.Disposed.On(ctx, func(_ *cordis.Context, n agent.DisposedNotice) error {
-		mu.Lock()
-		defer mu.Unlock()
-		delete(steps, n.Ref.Session)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.reminders, n.Ref.Session)
 		return nil
 	}); err != nil {
 		return err
 	}
 	_, err := agent.StepDecided.On(ctx, func(_ *cordis.Context, n agent.StepNotice) error {
-		id := n.Agent.Session
-		if !n.Entered || set(id, func(i int) int { return i + 1 }) < s.cfg.ReminderSteps {
+		if !n.Entered {
 			return nil
 		}
-		set(id, zero)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		id := n.Agent.Session
+		r := s.reminders[id]
+		r.steps++
+		if r.steps < s.cfg.ReminderSteps {
+			s.reminders[id] = r
+			return nil
+		}
+		s.reminders[id] = reminder{}
 		sess, ok := ss.Get(id)
 		if !ok || sess.Header().DelegationDepth > 0 {
 			return nil
@@ -280,8 +272,9 @@ func (s *Service) remind(ctx *cordis.Context, ss session.Service) error {
 		if !ok || t.Finished() || in == nil {
 			return nil
 		}
-		_, err = in.SendWith(context.Background(), agent.ListNextStep, agent.InboxMessage{Source: NoticeSource,
+		sent, err := in.SendWith(context.Background(), agent.ListNextStep, agent.InboxMessage{Source: NoticeSource,
 			Text: fmt.Sprintf("The task tree %q was not updated for %d steps. Bring it up to date with %s.", t.Title, s.cfg.ReminderSteps, TasksTool)})
+		s.reminders[id] = reminder{queued: sent.MessageID}
 		return err
 	})
 	return err

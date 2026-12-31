@@ -50,8 +50,17 @@ type Service struct {
 	fold   views.Handle[State]
 	cfg    Config
 	agents func() agent.Registry
-	// mu holds one read of the fold and the write decided on it together.
-	mu sync.Mutex
+	// mu holds one read of the fold and the write decided on it together, and
+	// guards reminders.
+	mu        sync.Mutex
+	reminders map[session.ID]reminder
+}
+
+// reminder is a session's steps since its last tree write or reminder, and the
+// inbox id of that reminder, "" for none.
+type reminder struct {
+	steps  int
+	queued string
 }
 
 // New is the service over reg. agents, which may be nil, finds the agent an edit
@@ -65,7 +74,7 @@ func New(reg *views.Registry, cfg Config, agents func() agent.Registry) (*Servic
 	if err != nil {
 		return nil, err
 	}
-	return &Service{reg: reg, fold: h, cfg: cfg, agents: agents}, nil
+	return &Service{reg: reg, fold: h, cfg: cfg, agents: agents, reminders: map[session.ID]reminder{}}, nil
 }
 
 // TreeView is one tree as shown: its share done, whole and by task.
@@ -310,7 +319,7 @@ func (s *Service) write(ctx context.Context, sess session.Session, callID string
 	if err != nil {
 		return View{}, err
 	}
-	if err := put(ctx, sess, TreePayload{Tree: t, Origin: OriginModel, CallID: callID}); err != nil {
+	if err := s.put(ctx, sess, TreePayload{Tree: t, Origin: OriginModel, CallID: callID}); err != nil {
 		return View{}, err
 	}
 	v, _, err := s.View(ctx, sess)
@@ -345,7 +354,10 @@ func size(t Tree) (int, error) {
 	return len(b), err
 }
 
-func put(ctx context.Context, sess session.Session, p TreePayload) error {
+// put commits a tree, starts the reminder's count again and takes back a
+// reminder the model has not read. The caller holds s.mu. It does this here, not
+// in a session.Committed listener: those run later than the next step may start.
+func (s *Service) put(ctx context.Context, sess session.Session, p TreePayload) error {
 	d, err := TreeType.Draft(p)
 	if err != nil {
 		return err
@@ -353,8 +365,17 @@ func put(ctx context.Context, sess session.Session, p TreePayload) error {
 	if _, err := sess.Append(ctx, d); err != nil {
 		return err
 	}
-	_, err = sess.Flush(ctx)
-	return err
+	if _, err := sess.Flush(ctx); err != nil {
+		return err
+	}
+	queued := s.reminders[sess.ID()].queued
+	delete(s.reminders, sess.ID())
+	if in := s.inbox(sess.ID()); in != nil && queued != "" {
+		if err := in.Withdraw(ctx, queued); !errors.Is(err, agent.ErrNotQueued) {
+			return err
+		}
+	}
+	return nil
 }
 
 // Pull gives the model the annotations it has not seen and records that it has.
@@ -470,5 +491,5 @@ func (s *Service) Import(ctx context.Context, sess session.Session, r io.Reader,
 	if err := s.fits(st, f.Tree); err != nil {
 		return "", err
 	}
-	return f.Tree.ID, put(ctx, sess, TreePayload{Tree: f.Tree, Origin: origin})
+	return f.Tree.ID, s.put(ctx, sess, TreePayload{Tree: f.Tree, Origin: origin})
 }

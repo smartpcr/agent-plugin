@@ -2,6 +2,7 @@ package timeline_test
 
 import (
 	"context"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent/driver"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -33,10 +35,16 @@ type rig struct {
 	tools    tools.Service
 	sess     session.Service
 	tr       *fakemodel.Transport
+	cfg      timeline.Config
 	timeline *cordis.Fiber
 }
 
 func newRig(t *testing.T, turns ...fakemodel.Turn) *rig {
+	t.Helper()
+	return newRigOf(t, timeline.Config{}, turns...)
+}
+
+func newRigOf(t *testing.T, cfg timeline.Config, turns ...fakemodel.Turn) *rig {
 	t.Helper()
 	root := cordis.New()
 	root.Loggers().ClearExporters()
@@ -59,7 +67,7 @@ func newRig(t *testing.T, turns ...fakemodel.Turn) *rig {
 	})).Wait())
 	folds := views.New()
 	models, reg := llm.New(llm.WithInterception(root)), agent.NewRegistry(root)
-	r := &rig{t: t, root: root, reg: reg, tools: opts.Tools, tr: fakemodel.NewTransport(t, turns...),
+	r := &rig{t: t, cfg: cfg, root: root, reg: reg, tools: opts.Tools, tr: fakemodel.NewTransport(t, turns...),
 		sess: session.NewService(root, memstore.New(), session.Config{Folder: folds})}
 	fakemodel.Register(t, models, "r/timeline", r.tr)
 	opts.Models, opts.Sessions = models, r.sess
@@ -74,7 +82,7 @@ func newRig(t *testing.T, turns ...fakemodel.Turn) *rig {
 
 func (r *rig) mount() {
 	r.t.Helper()
-	r.timeline = must(r.root.Use(timeline.Component, timeline.Config{}))
+	r.timeline = must(r.root.Use(timeline.Component, r.cfg))
 	must(0, r.timeline.Wait())
 }
 
@@ -182,6 +190,214 @@ func TestASubagentPlansWithItsTodoList(t *testing.T) {
 	}
 	if log := r.ask(child, 2); !strings.Contains(log, todo.WriteType.Name()+" ") {
 		t.Errorf("a subagent's todo_write is refused:\n%s", log)
+	}
+}
+
+// turn runs one whole turn of a and returns the notices the timeline has queued
+// for a so far, in order.
+func (r *rig) turn(a agent.Agent) []string {
+	r.t.Helper()
+	ctx, cancel := context.WithTimeout(r.t.Context(), 20*time.Second)
+	defer cancel()
+	must(agent.Send(ctx, a, agent.ListNextTurn, agent.InboxMessage{Source: agent.SourceUser, Text: "go"}))
+	must(0, agent.WaitIdle(ctx, a))
+	return r.notices(a)
+}
+
+// live is a's session as its writers hold it.
+func (r *rig) live(a agent.Agent) session.Session {
+	r.t.Helper()
+	s, ok := r.sess.Get(a.Ref().Session)
+	if !ok {
+		r.t.Fatalf("session %q is not live", a.Ref().Session)
+	}
+	return s
+}
+
+func (r *rig) notices(a agent.Agent) (texts []string) {
+	r.t.Helper()
+	for _, ev := range must(a.Session().Read(r.t.Context(), 0, 0)) {
+		if ev.Type() != agent.SplicedType.Name() {
+			continue
+		}
+		for _, m := range must(agent.SplicedType.As(ev)).Inserted {
+			if m.Source == timeline.NoticeSource {
+				texts = append(texts, m.Text)
+			}
+		}
+	}
+	return texts
+}
+
+// reminded are the steps, counted from 1 over a's session, whose input holds a
+// reminder.
+func (r *rig) reminded(a agent.Agent) (steps []int) {
+	r.t.Helper()
+	n := 0
+	for _, ev := range must(a.Session().Read(r.t.Context(), 0, 0)) {
+		switch ev.Type() {
+		case event.StepStartType.Name():
+			n++
+		case event.UserMessage.Name():
+			if strings.Contains(ev.Raw(), "was not updated for") {
+				steps = append(steps, n)
+			}
+		}
+	}
+	return steps
+}
+
+// step is a turn of the model that calls one tool, so the turn goes on.
+func step(tool, args string) fakemodel.Turn {
+	return fakemodel.Calls(fakemodel.Tool("call_1", tool, args))
+}
+
+func writeTree(status timeline.Status) fakemodel.Turn {
+	return step(timeline.TreeTool, `{"id":"plan","title":"The plan","tasks":[{"id":"ui","title":"UI","status":"`+string(status)+`"}]}`)
+}
+
+const reminder = `The task tree "The plan" was not updated for 3 steps.`
+
+// ReminderSteps steps without a tree write queue one reminder, which the model
+// reads in the next request, and the count starts again after it.
+//
+//dsh:test DH-T-XINSPECT-9
+func TestStepsWithoutATreeWriteGiveOneReminder(t *testing.T) {
+	read := step(timeline.ReadTool, "{}")
+	r := newRigOf(t, timeline.Config{ReminderSteps: 3}, writeTree(timeline.Active), read, read, read, read, fakemodel.Reply("ok"))
+	lead := r.agent("lead", 0, agent.Ref{})
+	if got := r.turn(lead); len(got) != 1 || !strings.HasPrefix(got[0], reminder) {
+		t.Fatalf("five steps after the write queued %q; want one reminder", got)
+	}
+	// Step 1 writes the tree; 2, 3 and 4 are the three steps without a write.
+	if got := r.reminded(lead); !slices.Equal(got, []int{5}) {
+		t.Errorf("the model reads the reminder in steps %v; want step 5 alone", got)
+	}
+}
+
+// The reminder is queued as the last step without a write starts. When that step
+// writes the tree after all, the model is not told that it did not.
+//
+//dsh:test DH-T-XINSPECT-9
+func TestAWriteInTheLastStepTakesTheReminderBack(t *testing.T) {
+	read := step(timeline.ReadTool, "{}")
+	for _, status := range []timeline.Status{timeline.Active, timeline.Done} {
+		t.Run(string(status), func(t *testing.T) {
+			r := newRigOf(t, timeline.Config{ReminderSteps: 3}, writeTree(timeline.Active), read, read, writeTree(status), fakemodel.Reply("ok"))
+			lead := r.agent("lead", 0, agent.Ref{})
+			r.turn(lead)
+			if got := r.reminded(lead); len(got) != 0 {
+				t.Errorf("the model reads a reminder in steps %v; want none after the write", got)
+			}
+		})
+	}
+}
+
+// Every tree write starts the count again, whichever tool made it.
+//
+//dsh:test DH-T-XINSPECT-9
+func TestATreeWriteResetsTheReminderCount(t *testing.T) {
+	read := step(timeline.ReadTool, "{}")
+	for name, write := range map[string]fakemodel.Turn{
+		timeline.TreeTool:  writeTree(timeline.Active),
+		timeline.TasksTool: step(timeline.TasksTool, `{"tasks":[{"id":"ui","status":"blocked"}]}`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRigOf(t, timeline.Config{ReminderSteps: 3}, writeTree(timeline.Active), read, write, read, fakemodel.Reply("ok"))
+			if got := r.turn(r.agent("lead", 0, agent.Ref{})); len(got) != 0 {
+				t.Errorf("two steps after the last write queued %q; want no reminder", got)
+			}
+		})
+	}
+}
+
+// A finished tree needs no update, so its agent is not reminded.
+//
+//dsh:test DH-T-XINSPECT-9
+func TestAFinishedTreeGivesNoReminder(t *testing.T) {
+	read := step(timeline.ReadTool, "{}")
+	r := newRigOf(t, timeline.Config{ReminderSteps: 3}, writeTree(timeline.Done), read, read, read, fakemodel.Reply("ok"))
+	if got := r.turn(r.agent("lead", 0, agent.Ref{})); len(got) != 0 {
+		t.Errorf("a finished tree queued %q; want no reminder", got)
+	}
+}
+
+// A subagent has no tree tools, so it is not reminded even when its session
+// holds an unfinished tree.
+//
+//dsh:test DH-T-XINSPECT-9
+func TestASubagentGetsNoReminder(t *testing.T) {
+	other := step(todo.ToolName, todos)
+	r := newRigOf(t, timeline.Config{ReminderSteps: 3}, other, other, other, fakemodel.Reply("ok"))
+	child := r.agent("child", 1, r.agent("lead", 0, agent.Ref{}).Ref())
+	must(must(timeline.Key.Get(r.root)).Write(t.Context(), r.live(child), "c1", plan()))
+	if got := r.turn(child); len(got) != 0 {
+		t.Errorf("a subagent's steps queued %q; want no reminder", got)
+	}
+}
+
+// A person's priority change is told to the agent once when it goes into or out
+// of top, and not at all otherwise.
+//
+//dsh:test DH-T-XINSPECT-9
+func TestOnlyAPriorityChangeIntoOrOutOfTopIsTold(t *testing.T) {
+	r := newRig(t)
+	lead := r.agent("lead", 0, agent.Ref{})
+	tl := must(timeline.Key.Get(r.root))
+	must(tl.Write(t.Context(), r.live(lead), "c1", plan()))
+	const into, out = "The person gave top priority to ", "The person took the top priority from "
+	from := timeline.Normal
+	for _, c := range []struct {
+		to   timeline.Priority
+		want string
+	}{
+		{timeline.High, ""}, {timeline.Normal, ""}, {timeline.Top, into}, {timeline.Top, ""},
+		{timeline.High, out}, {timeline.Top, into}, {timeline.Normal, out},
+	} {
+		before := len(r.notices(lead))
+		must(0, tl.Edit(t.Context(), r.live(lead), access.OwnerPrincipal(), timeline.Edit{Kind: timeline.EditPriority, Task: "ui", Priority: c.to}))
+		got := r.notices(lead)[before:]
+		if c.want == "" && len(got) != 0 || c.want != "" && (len(got) != 1 || !strings.HasPrefix(got[0], c.want+`task "ui"`)) {
+			t.Errorf("priority %q to %q queued %q; want %q", from, c.to, got, c.want)
+		}
+		v, _, err := tl.View(t.Context(), lead.Session())
+		if err != nil {
+			t.Fatal(err)
+		}
+		tree, _ := v.Tree("")
+		if i := slices.IndexFunc(tree.Tasks, func(k timeline.Task) bool { return k.ID == "ui" }); tree.Tasks[i].Priority != c.to {
+			t.Errorf("priority %q to %q left %q", from, c.to, tree.Tasks[i].Priority)
+		}
+		from = c.to
+	}
+}
+
+// After the unload no goroutine of the component remains and the steps of a live
+// agent, whose tree is still unfinished, queue no more reminders.
+//
+//dsh:test DH-T-XINSPECT-9
+func TestTheUnloadEndsTheReminder(t *testing.T) {
+	read, other := step(timeline.ReadTool, "{}"), step(todo.ToolName, todos)
+	r := newRigOf(t, timeline.Config{ReminderSteps: 3}, fakemodel.Reply("ok"),
+		writeTree(timeline.Active), read, read, read, fakemodel.Reply("ok"),
+		other, other, other, fakemodel.Reply("ok"))
+	r.timeline.Dispose()
+	lead := r.agent("lead", 0, agent.Ref{})
+	r.turn(lead)
+	idle := runtime.NumGoroutine()
+	r.mount()
+	if got := r.turn(lead); len(got) != 1 {
+		t.Fatalf("while loaded the steps queued %q; want one reminder", got)
+	}
+	r.timeline.Dispose()
+	for end := time.Now().Add(5 * time.Second); runtime.NumGoroutine() > idle; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			buf := make([]byte, 1<<16)
+			t.Fatalf("%d goroutines remain after the unload, want at most %d:\n%s", runtime.NumGoroutine(), idle, buf[:runtime.Stack(buf, true)])
+		}
+	}
+	if got := r.turn(lead); len(got) != 1 {
+		t.Errorf("after the unload the notices are %q; want no new one", got)
 	}
 }
 
