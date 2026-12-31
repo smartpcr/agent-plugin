@@ -198,9 +198,7 @@ func human5Submit(t *testing.T, drive *chromium, origin, sid string, attach bool
 	t.Helper()
 	drive.openSession(t, origin, sid)
 	b := drive.active(t)
-	if err := b.Click("#feedback-open"); err != nil {
-		t.Fatalf("opening the feedback form: %v", err)
-	}
+	drive.awaitTrue(t, 30*time.Second, "opening the feedback form", scenario.OpenFeedbackForm())
 	if err := b.SendKeys("#feedback-text", "DH-E-HUMAN-5 test feedback"); err != nil {
 		t.Fatalf("writing the feedback: %v", err)
 	}
