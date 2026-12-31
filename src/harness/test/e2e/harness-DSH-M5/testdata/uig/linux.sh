@@ -41,6 +41,8 @@ chmod +x "$d/chrome"
 echo "uig: $(cat "$d/version")"
 
 if [ "$mode" = upload ]; then
+  # With loopback alone, Chromium says navigator.onLine is false and the page waits for a network.
+  ip link add up0 type dummy && ip addr add 10.78.0.1/24 dev up0 && ip link set up0 up || fail chromium "no network interface"
   sed "s#{ca}#$d/ca.pem#" "$built/route.yml" >"$d/layer.yml"
   export DSH_BIN=$built/dsh-0.5.1 DSH_BROWSER=$d/chrome DSH_VENDOR_UPLOAD_URL=https://vendor.test/v1/logs \
     DSH_TLS_PROXY_URL=http://127.0.0.1:8473 DSH_EXTRA_CA_CERTS=$d/ca.pem DSH_SCENARIO_M5_PROXY_LOG=$d/capture.log \
