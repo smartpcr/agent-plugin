@@ -37,6 +37,9 @@ const (
 	listPage = 100
 	// MaxLineage bounds the fork chain a lineage or trace walks.
 	MaxLineage = 32
+	// MaxCreators bounds the walk from a subagent's session to the session that
+	// created it, the one a workspace holds (WithCreators).
+	MaxCreators = 16
 	// ReadWindowMax clamps Event's neighbours on each side, and
 	// LineageMaxNodes the forks Descendants returns.
 	ReadWindowMax   = 50
@@ -89,6 +92,7 @@ type Service struct {
 	ws         *workspace.Registry
 	marks      workspace.Marks
 	caller     Caller
+	creators   bool
 	interval   time.Duration
 	maxListed  int
 	maxCatchUp int
@@ -112,6 +116,13 @@ func WithMarks(m workspace.Marks) Option { return func(s *Service) { s.marks = m
 
 // WithCaller reads as c; the default is Viewer.
 func WithCaller(c Caller) Option { return func(s *Service) { s.caller = c } }
+
+// WithCreators counts a session no workspace holds, as a subagent's is, to the
+// workspace of the nearest session that created it: only a caller that may see
+// that one sees it, and one below a hidden creator is hidden with it. When the
+// creators cannot be followed to an end (one is gone, or MaxCreators passes)
+// only an AllProjects caller sees it, since nothing says whose it is.
+func WithCreators() Option { return func(s *Service) { s.creators = true } }
 
 // WithFollowInterval sets the follower's poll interval.
 func WithFollowInterval(d time.Duration) Option {
@@ -173,7 +184,8 @@ type Entry struct {
 	// AsOfSeq is the next seq the summary reflects; zero when pending.
 	AsOfSeq event.Seq
 	Flags   workspace.Flags
-	// Workspace is the project the session is attached to, "" when ungrouped.
+	// Workspace is the project the session is attached to, or counted to under
+	// WithCreators; "" when ungrouped.
 	Workspace string
 }
 
@@ -233,37 +245,84 @@ func (s *Service) page(ctx context.Context, q store.Query, o ListOptions) (Page,
 	}
 	out := Page{Next: p.Next}
 	for _, sum := range p.Summaries {
-		e, err := s.entry(ctx, sum)
+		e, seen, err := s.entry(ctx, sum)
 		if err != nil {
 			return Page{}, 0, err
 		}
-		if (o.IncludeBlank || e.SummaryState == views.Pending || !e.Summary.Blank) && s.caller.Sees(e.Workspace, e.Flags) {
+		if seen && (o.IncludeBlank || e.SummaryState == views.Pending || !e.Summary.Blank) {
 			out.Entries = append(out.Entries, e)
 		}
 	}
 	return out, len(p.Summaries), nil
 }
 
-func (s *Service) entry(ctx context.Context, sum store.Summary) (Entry, error) {
+// entry is sum's entry; seen is false, and the summary not read, when the
+// caller may not see it.
+func (s *Service) entry(ctx context.Context, sum store.Summary) (e Entry, seen bool, err error) {
 	id := session.ID(sum.Header.ID)
-	e := Entry{ID: id, Header: sum.Header, Events: sum.NextSeq, LastEventAt: sum.LastEventAt}
-	var err error
-	if e.Workspace, e.Flags, err = s.access(ctx, id); err != nil {
-		return Entry{}, err
+	a, err := s.access(ctx, id)
+	if err != nil || !s.sees(a) {
+		return Entry{}, false, err
 	}
-	if !s.caller.Sees(e.Workspace, e.Flags) {
-		return e, nil
-	}
+	e = Entry{ID: id, Header: sum.Header, Events: sum.NextSeq, LastEventAt: sum.LastEventAt, Workspace: a.ws, Flags: a.flags}
 	var v views.Value
 	if e.Summary, v, err = s.summary(ctx, sum); err != nil {
-		return Entry{}, err
+		return Entry{}, false, err
 	}
 	e.SummaryState, e.AsOfSeq = v.State, v.AsOfSeq
-	return e, nil
+	return e, true, nil
 }
 
-// access is session id's project and flags.
-func (s *Service) access(ctx context.Context, id session.ID) (ws string, f workspace.Flags, err error) {
+// standing is what decides who may see a session.
+type standing struct {
+	ws    string
+	flags workspace.Flags
+	// hidden says the session, or a creator it is counted through, is hidden, and
+	// lost that its creators could not be followed to an end (WithCreators).
+	hidden, lost bool
+}
+
+func (s *Service) sees(a standing) bool {
+	if a.lost && !s.caller.AllProjects || a.hidden && !s.caller.Hidden {
+		return false
+	}
+	return s.caller.Sees(a.ws, a.flags)
+}
+
+// access is session id's standing: its project and flags, and under
+// WithCreators those of the creators it is counted through.
+func (s *Service) access(ctx context.Context, id session.ID) (standing, error) {
+	var a standing
+	for n := 0; n <= MaxCreators; n++ {
+		ws, f, err := s.held(ctx, id)
+		if err != nil {
+			return standing{}, err
+		}
+		if n == 0 {
+			a.flags = f
+		}
+		a.hidden = a.hidden || f.Archive.Hidden()
+		if ws != "" || !s.creators {
+			a.ws = ws
+			return a, nil
+		}
+		sum, err := s.st.Stat(ctx, string(id))
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrDeleted) {
+			break
+		}
+		if err != nil {
+			return standing{}, err
+		}
+		if id = session.ID(sum.Header.Creator); id == "" {
+			return a, nil
+		}
+	}
+	a.lost = true
+	return a, nil
+}
+
+// held is the project session id is itself attached to, and its flags.
+func (s *Service) held(ctx context.Context, id session.ID) (ws string, f workspace.Flags, err error) {
 	if s.marks != nil {
 		if f, err = s.marks.Flags(ctx, id); err != nil {
 			return "", f, err
@@ -307,14 +366,14 @@ func (s *Service) visible(ctx context.Context, id session.ID) (store.Summary, st
 	if err != nil {
 		return store.Summary{}, "", err
 	}
-	ws, f, err := s.access(ctx, id)
+	a, err := s.access(ctx, id)
 	if err != nil {
 		return store.Summary{}, "", err
 	}
-	if !s.caller.Sees(ws, f) {
+	if !s.sees(a) {
 		return store.Summary{}, "", notFound(id)
 	}
-	return sum, ws, nil
+	return sum, a.ws, nil
 }
 
 // summary is the session's list summary at Stored freshness against the head

@@ -24,11 +24,8 @@ func (s *Service) Search(ctx context.Context, q search.Query) (search.Page, erro
 		return search.Page{}, store.Errorf(search.CodeUnsupported, "this session store has no search index")
 	}
 	q.Visible = func(id string) (bool, error) {
-		ws, f, err := s.access(ctx, session.ID(id))
-		if err != nil {
-			return false, err
-		}
-		return s.caller.Sees(ws, f), nil
+		a, err := s.access(ctx, session.ID(id))
+		return err == nil && s.sees(a), err
 	}
 	q.Admit = nil
 	if len(q.Filter.Surfaces) > 0 {

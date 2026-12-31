@@ -16,6 +16,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
@@ -47,6 +48,8 @@ type fixture struct {
 	dirs map[string]string
 	now  time.Time
 	step int
+	// as is the session calls are attributed to; "" is "me".
+	as session.ID
 }
 
 func must[T any](t *testing.T) func(T, error) T {
@@ -114,6 +117,19 @@ func (f *fixture) open(dir string, h session.Header) session.Handle {
 	return hd
 }
 
+// sub is a closed session of creator's subagent with one prompt. Like the ones
+// delegate/subagent makes it names its creator and is attached to no workspace.
+func (f *fixture) sub(dir string, id, creator session.ID, text string) {
+	f.t.Helper()
+	f.now = f.now.Add(time.Minute)
+	h := must[session.Handle](f.t)(f.sess.Create(bg, nil, session.CreateOptions{Header: session.Header{
+		ID: string(id), Cwd: f.dirs[dir], Creator: string(creator), Origin: "subagent", CreatedAt: f.now}}))
+	f.say(h, string(id)+"-0", text)
+	if err := h.Close(bg); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 // add is a closed session of the workspace at dir with one prompt per text.
 func (f *fixture) add(dir string, id session.ID, texts ...string) {
 	f.t.Helper()
@@ -161,7 +177,11 @@ func (f *fixture) call(name, args string) (text string, failed bool) {
 	m := must[vocab.Message](f.t)(vocab.RestoreMessage("a"+id, vocab.RoleAssistant, nil, vocab.ToolUseBlock(id, name, json.RawMessage(args))))
 	d, err = event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: m})
 	f.append(f.me, d, err)
-	v, err := f.svc.Resolve(bg, htools.Target{Agent: agent.Ref{Session: "me", Incarnation: 1}})
+	as := f.as
+	if as == "" {
+		as = "me"
+	}
+	v, err := f.svc.Resolve(bg, htools.Target{Agent: agent.Ref{Session: as, Incarnation: 1}})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -257,6 +277,57 @@ func TestRecallStaysInTheWorkspace(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A subagent's session, which no workspace holds, belongs to the workspace of
+// the session that created it, for the caller and for the session read alike:
+// its workspace finds and reads it, no other caller does, and it is hidden with
+// its creator. One whose creator is gone is nobody's.
+//
+//dsh:test DH-T-XINSPECT-11
+func TestRecallCountsASubagentToItsCreator(t *testing.T) {
+	f := newFixture(t, recall.Config{})
+	f.add("A", "a1", "zebra")
+	f.add("A", "old", "zebra")
+	f.add("B", "b1", "zebra")
+	f.sub("A", "a1-kid", "a1", "zebra")
+	f.sub("A", "a1-grandkid", "a1-kid", "zebra")
+	f.sub("A", "old-kid", "old", "zebra")
+	f.sub("B", "b1-kid", "b1", "zebra")
+	f.sub("A", "loose", "", "zebra")
+	f.sub("A", "loose-kid", "loose", "zebra")
+	f.sub("A", "orphan", "never-was", "zebra")
+	if err := f.reg.SetArchive(bg, "old", workspace.ArchiveArchived); err != nil {
+		t.Fatal(err)
+	}
+	all := []string{"a1", "a1-grandkid", "a1-kid", "b1", "b1-kid", "loose", "loose-kid", "old", "old-kid", "orphan"}
+	for _, c := range []struct {
+		as   session.ID
+		sees []string
+	}{
+		{"me", []string{"a1", "a1-grandkid", "a1-kid"}},
+		{"a1-kid", []string{"a1", "a1-grandkid", "a1-kid"}},
+		{"b1", []string{"b1", "b1-kid"}},
+		{"b1-kid", []string{"b1", "b1-kid"}},
+		{"loose", []string{"loose", "loose-kid"}},
+	} {
+		f.as = c.as
+		found := f.search(`{"query":"zebra"}`)
+		want := slices.DeleteFunc(slices.Clone(c.sees), func(id string) bool { return id == string(c.as) })
+		if c.as == "a1-kid" {
+			// The fixture logs every call in "me", which is in A too.
+			found = slices.DeleteFunc(found, func(id string) bool { return id == "me" })
+		}
+		f.want(fmt.Sprintf("found as %s", c.as), found, fmt.Sprint(want))
+		for _, id := range all {
+			text, failed := f.call(recall.EventReadName, fmt.Sprintf(`{"session_id":%q,"seq":0}`, id))
+			if failed == slices.Contains(c.sees, id) || failed && !strings.Contains(text, "no session "+id) {
+				t.Errorf("%s reads %s = %q (error %v)", c.as, id, text, failed)
+			}
+		}
+	}
+	f.as = "a1-kid"
+	f.want("a subagent's own events, its default", ask[recall.EventSearchOut](f, recall.EventSearchName, `{"query":"zebra"}`).SessionID, "a1-kid")
 }
 
 // Stage 9.4, scenario "Result cap": 150 matching sessions give one page of 100
@@ -373,6 +444,25 @@ func TestRecallTraces(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Every fork listed is no cut, however many there are; ancestors past the
+	// chain bound are one.
+	f.add("A", "wide", "zebra")
+	for i := range query.MaxLineage + 1 {
+		fork("wide", fmt.Sprintf("w%02d", i), 0)
+	}
+	if out := ask[recall.TraceOut](f, recall.TraceName, `{"session_id":"wide"}`); len(out.Descendants) != query.MaxLineage+1 || out.Truncated {
+		t.Errorf("trace of %d forks: %d descendants, truncated %v", query.MaxLineage+1, len(out.Descendants), out.Truncated)
+	}
+	from := "wide"
+	for i := range query.MaxLineage {
+		id := fmt.Sprintf("d%02d", i)
+		fork(from, id, 0)
+		from = id
+	}
+	if out := ask[recall.TraceOut](f, recall.TraceName, fmt.Sprintf(`{"session_id":%q}`, from)); len(out.Ancestors) != query.MaxLineage-1 || !out.Truncated {
+		t.Errorf("trace of a chain past the bound: %d ancestors, truncated %v", len(out.Ancestors), out.Truncated)
+	}
+
 	fork("top", "mid", 1)
 	fork("mid", "leaf", 0)
 	out := ask[recall.TraceOut](f, recall.TraceName, `{"session_id":"leaf"}`)

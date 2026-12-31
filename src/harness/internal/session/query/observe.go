@@ -136,6 +136,8 @@ type Lineage struct {
 	// Truncated is set when the chain or the forks were cut at MaxLineage, or
 	// the fork search at its candidate bound.
 	Truncated bool
+	// ChainTruncated is set when the chain itself was cut at MaxLineage.
+	ChainTruncated bool
 	// Beyond is set only when the chain was cut at MaxLineage: Chain[0] is then
 	// not the root, and its records at or below Beyond were inherited from
 	// ancestors past the bound.
@@ -155,7 +157,7 @@ func (s *Service) Lineage(ctx context.Context, id session.ID) (Lineage, error) {
 	h := sum.Header
 	for h.ForkSource != "" {
 		if len(chain) >= MaxLineage {
-			l.Truncated = true
+			l.Truncated, l.ChainTruncated = true, true
 			l.Beyond = h.ForkThrough
 			break
 		}
@@ -191,11 +193,11 @@ func (s *Service) Lineage(ctx context.Context, id session.ID) (Lineage, error) {
 			if c.Header.ForkSource != string(id) {
 				continue
 			}
-			ws, f, err := s.access(ctx, session.ID(c.Header.ID))
+			a, err := s.access(ctx, session.ID(c.Header.ID))
 			if err != nil {
 				return Lineage{}, err
 			}
-			if !s.caller.Sees(ws, f) {
+			if !s.sees(a) {
 				continue
 			}
 			if len(l.Forks) == MaxLineage {

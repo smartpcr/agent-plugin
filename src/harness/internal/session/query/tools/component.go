@@ -29,10 +29,6 @@ type Config struct {
 	AllWorkspaces bool `json:"all_workspaces,omitempty"`
 }
 
-// maxCreators bounds the walk from a subagent session to the session that
-// created it, the one a workspace holds.
-const maxCreators = 16
-
 // ScopeOf reports the workspace a session is attached to ("" and false when
 // none); (*workspace.Registry).WorkspaceOf is one.
 type ScopeOf func(ctx context.Context, id session.ID) (string, bool, error)
@@ -44,9 +40,10 @@ type CreatorOf func(ctx context.Context, id string) (string, error)
 // call attributed to an agent sees the sessions of the workspace its session,
 // or the nearest session that created it, is attached to, and nothing of any
 // other workspace (DH-T-VIEW-14). An agent whose session no workspace holds
-// sees only the ungrouped sessions. cfg.AllWorkspaces widens this to the whole
-// home. Without workspace metadata (scope nil) an agent's call fails with
-// ErrNoWorkspaces rather than seeing every session as ungrouped.
+// sees only the ungrouped sessions, and one with more than query.MaxCreators
+// creators, whose workspace is unknown, sees nothing. cfg.AllWorkspaces widens
+// this to the whole home. Without workspace metadata (scope nil) an agent's call
+// fails with ErrNoWorkspaces rather than seeing every session as ungrouped.
 func Scoped(cfg Config, scope ScopeOf, creator CreatorOf) Policy {
 	return func(ctx context.Context, run htools.Run) (query.Caller, error) {
 		id := string(run.Agent.Session)
@@ -60,8 +57,8 @@ func Scoped(cfg Config, scope ScopeOf, creator CreatorOf) Policy {
 		case cfg.AllWorkspaces:
 			return query.Viewer(), nil
 		}
-		c := query.Caller{Ungrouped: true, Hidden: cfg.Hidden}
-		for range maxCreators {
+		ungrouped := query.Caller{Ungrouped: true, Hidden: cfg.Hidden}
+		for range query.MaxCreators + 1 {
 			ws, ok, err := scope(ctx, session.ID(id))
 			if err != nil {
 				return query.Caller{}, err
@@ -70,16 +67,16 @@ func Scoped(cfg Config, scope ScopeOf, creator CreatorOf) Policy {
 				return query.Caller{Projects: []string{ws}, Hidden: cfg.Hidden}, nil
 			}
 			if creator == nil {
-				break
+				return ungrouped, nil
 			}
 			if id, err = creator(ctx, id); err != nil {
 				return query.Caller{}, err
 			}
 			if id == "" {
-				break
+				return ungrouped, nil
 			}
 		}
-		return c, nil
+		return query.Caller{}, nil
 	}
 }
 
@@ -122,8 +119,10 @@ type Tree struct {
 // NewTree is a Tree over ctx's services.
 func NewTree(ctx *cordis.Context) *Tree { return &Tree{ctx: ctx} }
 
-// Query is the session query reading as c. It fails with ErrNoStore without a
-// session store, and with ErrNoWorkspaces without workspace metadata.
+// Query is the session query reading as c, a subagent's session counted to the
+// workspace of its creator as Scoped counts a calling one. It fails with
+// ErrNoStore without a session store, and with ErrNoWorkspaces without workspace
+// metadata.
 func (t *Tree) Query(ctx context.Context, c query.Caller) (*query.Service, error) {
 	st, ok := session.StoreKey.Lookup(t.ctx)
 	if !ok || st == nil {
@@ -133,7 +132,7 @@ func (t *Tree) Query(ctx context.Context, c query.Caller) (*query.Service, error
 	if err != nil {
 		return nil, err
 	}
-	return query.New(st, query.WithWorkspaces(reg), query.WithCaller(c)), nil
+	return query.New(st, query.WithWorkspaces(reg), query.WithCreators(), query.WithCaller(c)), nil
 }
 
 func (t *Tree) sessions(ctx context.Context, c query.Caller, o query.ListOptions) (query.Page, error) {

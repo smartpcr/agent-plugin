@@ -4,6 +4,7 @@ package scenarios
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -37,8 +38,9 @@ const xinspect3Phrase = "zebra rollout"
 // is what attaches a session to a workspace.
 //
 // Preflight (TEC-3): one tiny completion on the route on a home of its own,
-// and browser.Require's checks (m5Chromium); a failure is "fail (preflight:
-// <service>: ...)". Cleanup: the web host is stopped, workspace B is removed
+// browser.Require's checks (m5Chromium), and the two scratch workspaces, each an
+// empty directory that can be written (xinspect3Workspaces); a failure is "fail
+// (preflight: <service>)". Cleanup: the web host is stopped, workspace B is removed
 // and scenario.Run deletes the home and workspace A; the session exports are
 // kept on failure (xmiscCleanup).
 //
@@ -59,15 +61,7 @@ func TestModelRecallsItsWorkspace(t *testing.T) {
 		c := m5Chromium(t, s)
 		xmisc4Layer(t, s, "web", layerInput(t, "DSH_SCENARIO_XINSPECT3_LAYER", "a web profile layer stacking x.session-recall on",
 			map[string]string{"route": claudeCodeRoute.ID, "model": model, "workspace": s.Workspace}))
-		other, err := os.MkdirTemp("", "dsh-xinspect3-b-")
-		if err != nil {
-			t.Fatal(err)
-		}
-		s.Cleanup(func() {
-			if err := os.RemoveAll(other); err != nil {
-				t.Errorf("cleanup: removing workspace B: %v", err)
-			}
-		})
+		other := xinspect3Workspaces(t, s)
 		host := uisetWeb(t, s.Home, []string{"DSH_HOME=" + s.Home}, s.Bin)
 		s.Cleanup(host.stop)
 		origin := c.signIn(t, host.link)
@@ -111,15 +105,21 @@ func TestModelRecallsItsWorkspace(t *testing.T) {
 		evs = xmisc4Turn(t, s, c, me, fmt.Sprintf("Call session_event_read twice, with seq 0 each time: once with session_id %s and once with session_id %s. Then quote both results.", outside, unknown))
 		refusals := map[string]string{}
 		for _, call := range xinspect3Calls(t, evs) {
-			if id := call.session(t); call.Name == "session_event_read" && (id == outside || id == unknown) {
-				if !call.IsError {
-					t.Errorf("(2) reading session %s did not fail: %s", id, call.result)
-				}
-				refusals[id] = strings.ReplaceAll(call.result, id, "{id}")
+			if call.Name != "session_event_read" {
+				continue
 			}
+			id, refusal, err := xinspect3Refusal(call)
+			if err != nil {
+				t.Logf("(2) not counted: %v", err)
+				if id == outside && !call.IsError {
+					t.Errorf("(2) reading the session of B did not fail: %s", call.result)
+				}
+				continue
+			}
+			refusals[id] = refusal
 		}
 		if refusals[outside] == "" || refusals[outside] != refusals[unknown] {
-			t.Errorf("(2) the session of B answers %q, an unknown one %q; want the same error", refusals[outside], refusals[unknown])
+			t.Errorf("(2) reading event 0 of the session of B is refused with %q, of an unknown one with %q; want the same missing-session error for both", refusals[outside], refusals[unknown])
 		}
 		if raw := xinspect3Raw(t, evs); strings.Contains(raw, "OCELOT-58") {
 			t.Error("(2) the log holds what was recorded in workspace B")
@@ -147,6 +147,51 @@ func (c xinspect3Call) session(t *testing.T) string {
 		t.Logf("%s has arguments that are no object: %v", c.Name, err)
 	}
 	return in.SessionID
+}
+
+// xinspect3Workspaces is the scratch-workspace preflight: s.Workspace is
+// workspace A, and the result is workspace B, a directory of its own that s
+// removes.
+func xinspect3Workspaces(t *testing.T, s *scenario.S) string {
+	t.Helper()
+	const svc = "scratch-workspaces"
+	other, err := os.MkdirTemp("", "dsh-xinspect3-b-")
+	m5Preflight(t, svc, err)
+	s.Cleanup(func() {
+		if err := os.RemoveAll(other); err != nil {
+			t.Errorf("cleanup: removing workspace B: %v", err)
+		}
+	})
+	for _, dir := range []string{s.Workspace, other} {
+		probe, err := os.CreateTemp(dir, "preflight-")
+		m5Preflight(t, svc, err)
+		m5Preflight(t, svc, errors.Join(probe.Close(), os.Remove(probe.Name())))
+	}
+	t.Logf("preflight %s: A %s, B %s", svc, s.Workspace, other)
+	return other
+}
+
+// xinspect3Refusal is the session c asks for and the error c got with that id
+// replaced, when c is a well-formed read of event 0 that failed because there is
+// no such session. Anything else, such as a refused argument or another failure
+// of the tool, is an error: it says nothing of what the caller may see.
+func xinspect3Refusal(c xinspect3Call) (id, refusal string, err error) {
+	var in struct {
+		SessionID string  `json:"session_id"`
+		Seq       *uint64 `json:"seq"`
+	}
+	if err := json.Unmarshal([]byte(c.Arguments), &in); err != nil {
+		return "", "", fmt.Errorf("arguments %s: %w", c.Arguments, err)
+	}
+	switch {
+	case in.SessionID == "" || in.Seq == nil || *in.Seq != 0:
+		return in.SessionID, "", fmt.Errorf("arguments %s are no read of event 0 of a session", c.Arguments)
+	case !c.IsError:
+		return in.SessionID, "", fmt.Errorf("reading session %s succeeded", in.SessionID)
+	case !strings.Contains(c.result, "session/not-found: no session "+in.SessionID):
+		return in.SessionID, "", fmt.Errorf("reading session %s failed for another reason: %s", in.SessionID, c.result)
+	}
+	return in.SessionID, strings.ReplaceAll(c.result, in.SessionID, "{id}"), nil
 }
 
 // xinspect3Calls is every tool call of evs that has a result, in order.

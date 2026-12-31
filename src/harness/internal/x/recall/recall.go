@@ -295,7 +295,8 @@ type Descendant struct {
 
 // TraceOut is session_trace's result, ancestors from the oldest.
 type TraceOut struct {
-	SessionID   string       `json:"session_id"`
+	SessionID string `json:"session_id"`
+	// Truncated says a bound cut Ancestors or Descendants.
 	Truncated   bool         `json:"truncated"`
 	Ancestors   []Ancestor   `json:"ancestors"`
 	Descendants []Descendant `json:"descendants"`
@@ -316,7 +317,7 @@ func (r *Recall) Trace(ctx context.Context, in TraceIn, run htools.Run) (TraceOu
 	if err != nil {
 		return TraceOut{}, err
 	}
-	out := TraceOut{SessionID: in.SessionID, Truncated: l.Truncated || cut, Ancestors: []Ancestor{}, Descendants: []Descendant{}}
+	out := TraceOut{SessionID: in.SessionID, Truncated: l.ChainTruncated || cut, Ancestors: []Ancestor{}, Descendants: []Descendant{}}
 	for _, k := range l.Chain[:len(l.Chain)-1] {
 		a := Ancestor{SessionID: string(k.ID), ThroughSeq: uint64(k.Through)}
 		if k.Gone {
