@@ -1333,7 +1333,9 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `testdata/uig/linux.sh` in a namespace of its own (from Windows, in WSL), and judges what each one logs. N and N+1 are
   built from this checkout with the committed test key. Where a service's variable (`DSH_UPSTREAM_SESSIONS_DIR`,
   `DSH_VENDOR_UPLOAD_URL`, `DSH_SECOND_BROWSER_URL`) is unset, a stand-in plays the service: a session made here, the
-  recording proxy of `testdata/uig/rig`, and a Chromium at another network address. The output names each stand-in, and
+  recording proxy of `testdata/uig/rig`, and a Chromium at another network address. The stand-in endpoint knows one test
+  account, by a token made for the run; VIEW-4's preflight is a no-op with that token, and the suite checks that the same
+  no-op without it was refused. The output names each stand-in, and
   such a run gives the scenario no result: the suite checks that the committed row still reads `dropped`. The Windows
   half of `DH-E-ELECTRONUPDATER-2` is judged from its sealed record of the hosted run; it is not run again. The updater
   lanes go through `GuardedBatchState` from a program laid over `harness-gate`. The rows on the two lane records need a

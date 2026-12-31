@@ -14,6 +14,9 @@ fail() { echo "fail (preflight: $1): $2"; exit 3; }
 within() { for _ in $(seq 100); do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; done; return 1; }
 
 ip link set lo up || fail "service:linux-wsl" "no network namespace of its own"
+# The vendor's opted-in test account: a token of this run's own.
+UIG_ACCOUNT_TOKEN=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+export UIG_ACCOUNT_TOKEN
 "$built/rig" serve "$d" 127.0.0.1:8473 127.0.0.1:8474 "$built/feed" >"$d/rig.out" 2>&1 &
 within grep -q '^ready' "$d/rig.out" || fail "service:published-release" "$(cat "$d/rig.out")"
 export DSH_UPDATE_FEED_URL=http://127.0.0.1:8474 DSH_REQUIRE_SCENARIOS=$4
@@ -43,12 +46,20 @@ echo "uig: $(cat "$d/version")"
 if [ "$mode" = upload ]; then
   # With loopback alone, Chromium says navigator.onLine is false and the page waits for a network.
   ip link add up0 type dummy && ip addr add 10.78.0.1/24 dev up0 && ip link set up0 up || fail chromium "no network interface"
+  # The no-op sends no record. It passes only when the endpoint knows the token's account and has it opted in.
+  cat >"$d/probe" <<EOF
+#!/bin/sh
+curl -sS -f -m 20 --noproxy '' --proxy http://127.0.0.1:8473 --cacert "$d/ca.pem" \\
+  -H "Authorization: Bearer \$UIG_ACCOUNT_TOKEN" https://vendor.test/v1/logs | grep -F '"uploads":"opted-in"'
+EOF
+  chmod +x "$d/probe"
+  UIG_ACCOUNT_TOKEN= "$d/probe" 2>&1 && fail "service:vendor-upload-endpoint" "the endpoint takes a no-op without the test account"
   sed "s#{ca}#$d/ca.pem#" "$built/route.yml" >"$d/layer.yml"
   export DSH_BIN=$built/dsh-0.5.1 DSH_BROWSER=$d/chrome DSH_VENDOR_UPLOAD_URL=https://vendor.test/v1/logs \
     DSH_TLS_PROXY_URL=http://127.0.0.1:8473 DSH_EXTRA_CA_CERTS=$d/ca.pem DSH_SCENARIO_M5_PROXY_LOG=$d/capture.log \
     DSH_SCENARIO_M5_PROXY_PROBE=https://probe.test/x DSH_SCENARIO_M5_ROUTE=deepseek-official DSH_SCENARIO_M5_MODEL=deepseek-chat \
     DSH_SCENARIO_M5_MODEL_HOST=model.test DSH_SCENARIO_M5_LAYER=$d/layer.yml DSH_SCENARIO_VIEW4_LAYER=$built/upload.yml \
-    DSH_SCENARIO_VIEW4_SECRET=$5 DSHTEST_HOSTED_MODEL=$5 DSH_SCENARIO_VIEW4_PROBE='echo ok' DSH_SCENARIO_VIEW4_CLEANUP='echo keep={keep}'
+    DSH_SCENARIO_VIEW4_SECRET=$5 DSHTEST_HOSTED_MODEL=$5 DSH_SCENARIO_VIEW4_PROBE=$d/probe DSH_SCENARIO_VIEW4_CLEANUP='echo keep={keep}'
   setpriv --inh-caps=-all --ambient-caps=-all "$built/scenarios" -test.v -test.count=1 -test.timeout 12m -test.run '^TestNothingIsUploadedWithoutConsentAndAnUploadSurvivesAKill$'
   code=$?
   cp "$d/capture.log" "$built/capture.log"

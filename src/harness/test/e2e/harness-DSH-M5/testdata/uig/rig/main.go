@@ -6,6 +6,9 @@
 //	rig serve <dir> <proxy address> <feed address> [<feed directory>]
 //	rig cert <dir> <ip>
 //	rig relay <listen address> <target address>
+//
+// The vendor's account is UIG_ACCOUNT_TOKEN's. A GET of the endpoint is a no-op that
+// sends nothing: 200 for that account's token, 401 without it.
 package main
 
 import (
@@ -137,6 +140,15 @@ func (p *proxy) tunnel(c net.Conn) {
 			if z, err := gzip.NewReader(bytes.NewReader(b)); err == nil {
 				b, _ = io.ReadAll(z)
 			}
+		}
+		if host == "vendor.test" && q.Method == http.MethodGet {
+			status, says := http.StatusUnauthorized, `{"account":""}`
+			if token := os.Getenv("UIG_ACCOUNT_TOKEN"); token != "" && q.Header.Get("Authorization") == "Bearer "+token {
+				status, says = http.StatusOK, `{"account":"uig-test","uploads":"opted-in"}`
+			}
+			p.record(fmt.Sprintf("GET https://%s%s answered %d %s\n", host, q.URL.RequestURI(), status, says))
+			_, _ = fmt.Fprintf(tc, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", status, http.StatusText(status), len(says), says)
+			continue
 		}
 		id := p.record(fmt.Sprintf("%s https://%s%s %s\n", q.Method, host, q.URL.RequestURI(), bytes.ReplaceAll(b, []byte("\n"), []byte(" "))))
 		model := host == "model.test" && q.Method == http.MethodPost

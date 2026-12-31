@@ -1,7 +1,7 @@
 // Command states prints what GuardedBatchState says of DH-S-50 records. The Stage 3.8
 // e2e suite lays it over tools/harness-gate, whose packages its own module cannot import.
-// Its argument is a file with a JSON object of case name to record text; DH-S-48 counts
-// as closed.
+// Its argument is a file with a JSON object: whether DH-S-48 is closed, and the record
+// texts by case name.
 package main
 
 import (
@@ -19,7 +19,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	var in map[string]string
+	var in struct {
+		Closed  bool
+		Records map[string]string
+	}
 	if err := json.Unmarshal(b, &in); err != nil {
 		log.Fatal(err)
 	}
@@ -28,12 +31,12 @@ func main() {
 		Why         []string
 	}
 	out := map[string]said{}
-	for name, text := range in {
+	for name, text := range in.Records {
 		rec, err := closure.ParseRecord("DH-S-50.md", strings.NewReader(text))
 		if err != nil {
 			log.Fatalf("%s: %v", name, err)
 		}
-		state, why := closure.GuardedBatchState(closure.M5GuardedBatches["50.9"], rec, true)
+		state, why := closure.GuardedBatchState(closure.M5GuardedBatches["50.9"], rec, in.Closed)
 		out[name] = said{rec.RunKind, string(state), why}
 	}
 	if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {

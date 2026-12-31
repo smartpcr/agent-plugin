@@ -92,7 +92,9 @@ type uigState struct {
 	root     string
 	capture  string
 	built    string
-	sums     map[string]string // version to the program's sha256
+	sums     map[string]string   // version to the program's sha256
+	closed   bool                // DH-S-48, as the guarded batch reads it
+	rows     map[string][]string // the rows each record has before lane windows
 	records  map[string]string
 	said     map[string]uigSaid
 	win      *plpRecord
@@ -274,9 +276,24 @@ func (s *uigState) uploads() {
 	}
 	s.onLinux(s.id, "upload", uigSecret)
 	s.capture = filepath.Join(s.built, "capture.log")
+	s.accountProbed()
 }
 
-// captured returns the capture's requests to url.
+// accountProbed checks the preflight against the capture: the endpoint refused the
+// no-op without the test account's token, and then took it from that account.
+func (s *uigState) accountProbed() {
+	var got []string
+	for l := range strings.Lines(string(s.read(s.capture))) {
+		if a, ok := strings.CutPrefix(strings.TrimSpace(l), "GET https://vendor.test/v1/logs answered "); ok {
+			got = append(got, a)
+		}
+	}
+	want := []string{`401 {"account":""}`, `200 {"account":"uig-test","uploads":"opted-in"}`}
+	s.need(slices.Equal(got, want), "the endpoint answered the no-op %q, want %q", got, want)
+	fmt.Printf("  the endpoint answered the no-op without the account %s, with it %s\n", got[0], got[1])
+}
+
+// captured returns the capture's uploads and prompts sent to url.
 func (s *uigState) captured(url string) []string {
 	var out []string
 	for l := range strings.Lines(string(s.read(s.capture))) {
@@ -561,28 +578,43 @@ func uigRow(id, lane, result, preflight, kind, batch string) string {
 		id, map[string]string{"wsl": "Linux (WSL)", "windows": "windows"}[lane], lane, result, preflight, lane, kind, batch, lane)
 }
 
-func (s *uigState) sixRecords(want *godog.Table) error {
+// sixRecords makes the six records alike, with every row but those of lane windows.
+func (s *uigState) sixRecords() {
+	s.closed, s.rows, s.records = true, map[string][]string{}, map[string]string{}
+	for _, name := range []string{"a", "b", "c", "d", "e", "f"} {
+		for _, id := range []string{"DH-E-STORE-3", "DH-E-STORE-4", "DH-E-VIEW-4", "DH-E-WEBAPP-3"} {
+			s.rows[name] = append(s.rows[name], uigRow(id, "wsl", "passed", "--", "counted", ""))
+		}
+		s.rows[name] = append(s.rows[name], uigRow("DH-E-ELECTRONUPDATER-2", "wsl", "passed", "--", "counted", "50.9u-"))
+		s.records[name] = uigRecord("counted", s.rows[name]...)
+	}
+	s.states()
+	for name, got := range s.said {
+		s.need(got.Kind == "counted" && len(got.Why) == 1 && strings.Contains(got.Why[0], "no counted row on lane windows"),
+			"record %s is %+v, want one marked counted that lacks only its windows row", name, got)
+	}
+	fmt.Printf("  %d records, each lacking only its windows row\n", len(s.said))
+}
+
+// windowsLane adds each record's row of lane windows, where the table gives one.
+func (s *uigState) windowsLane(want *godog.Table) error {
 	return s.tb.run(func() {
-		s.records = map[string]string{}
+		seen := map[string]bool{}
 		for _, w := range want.Rows[1:] {
 			c := func(i int) string { return w.Cells[i].Value }
-			var rows []string
-			for _, id := range []string{"DH-E-STORE-3", "DH-E-STORE-4", "DH-E-VIEW-4", "DH-E-WEBAPP-3"} {
-				rows = append(rows, uigRow(id, "wsl", "passed", "--", "counted", ""))
-			}
-			rows = append(rows, uigRow("DH-E-ELECTRONUPDATER-2", "wsl", "passed", "--", "counted", "50.9u-"))
+			s.need(s.rows[c(0)] != nil && !seen[c(0)], "case %q names no record, or one twice", c(0))
+			seen[c(0)] = true
 			if c(1) != "" {
-				rows = append(rows, uigRow("DH-E-ELECTRONUPDATER-2", "windows", c(2), c(3), c(1), "50.9u-"))
+				s.records[c(0)] = uigRecord("counted", append(s.rows[c(0)], uigRow("DH-E-ELECTRONUPDATER-2", "windows", c(2), c(3), c(1), "50.9u-"))...)
 			}
-			s.records[c(0)] = uigRecord("counted", rows...)
 		}
-		s.need(len(s.records) == 6, "%d records, want six", len(s.records))
+		s.need(len(seen) == len(s.records), "the table has %d cases for %d records", len(seen), len(s.records))
 	})
 }
 
 // states asks GuardedBatchState, by a program laid over the gate's module.
 func (s *uigState) states() {
-	in, err := json.Marshal(s.records)
+	in, err := json.Marshal(map[string]any{"Closed": s.closed, "Records": s.records})
 	s.must(err)
 	mod := filepath.Join(pcgRoot, "tools/harness-gate")
 	lay, err := json.Marshal(map[string]map[string]string{"Replace": {
@@ -596,7 +628,9 @@ func (s *uigState) states() {
 	if code != 0 {
 		s.tb.Fatalf("GuardedBatchState: exit %d\n%s", code, fsdTail(se, 20))
 	}
+	s.said = nil
 	s.must(json.Unmarshal([]byte(so), &s.said))
+	s.need(len(s.said) == len(s.records), "GuardedBatchState answered for %d of %d records", len(s.said), len(s.records))
 }
 
 func (s *uigState) statesAre(want *godog.Table) error {
@@ -639,6 +673,7 @@ func (s *uigState) recordsHold() {
 }
 
 func (s *uigState) neverCounts() {
+	s.closed = true // the state that would let the record count, were it not a rehearsal
 	s.states()
 	got := s.said["committed"]
 	s.need(got.Kind == "rehearsal" && got.State == "rehearsed, not counted" && len(got.Why) > 0, "the committed record is %+v, want a rehearsal that is not counted", got)
@@ -863,8 +898,8 @@ func InitializeScenario_senders_uploads_importer_and_updater_upload_import_and_u
 	with2(`^the record passed on windows/amd64 with N "([^"]+)" and N\+1 "([^"]+)" and two different checksums$`, s.windowsPassed)
 	ctx.Step(mapcLit("the committed rows of DH-E-ELECTRONUPDATER-2 read"), s.updaterRows)
 
-	step(`DH-S-48 closed and six in-memory DH-S-50 records marked "counted" whose other scenarios pass, each with a counted passed wsl row naming a batch 50.9u record`, func() {})
-	ctx.Step(mapcLit("on lane windows the records hold"), s.sixRecords)
+	step(`DH-S-48 closed and six in-memory DH-S-50 records marked "counted" whose other scenarios pass, each with a counted passed wsl row naming a batch 50.9u record`, s.sixRecords)
+	ctx.Step(mapcLit("on lane windows the records hold"), s.windowsLane)
 	step(`GuardedBatchState runs for M5GuardedBatches "50.9" on each`, s.states)
 	ctx.Step(mapcLit("the states are"), s.statesAre)
 
