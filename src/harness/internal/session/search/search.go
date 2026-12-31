@@ -169,8 +169,10 @@ type Hit struct {
 	Count int
 }
 
-// Page is one page of hits; Next is "" after the last. Truncated says more
-// than MaxCandidates documents matched and only the newest were ranked.
+// Page is one page of hits; Next is "" after the last. Truncated says matches
+// were left out of the ranking: more than MaxCandidates documents matched and
+// only the newest were ranked, or internal/session/query could not apply
+// Filter.Surfaces to every session within its bound.
 type Page struct {
 	Hits      []Hit
 	Next      string
