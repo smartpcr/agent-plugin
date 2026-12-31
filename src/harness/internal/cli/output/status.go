@@ -500,6 +500,11 @@ var codes = map[herr.Reason]int{
 	"recall/not-found":      Invalid,
 	"recall/not-in-session": Denied,
 
+	"timeline/denied":    Denied,
+	"timeline/invalid":   Invalid,
+	"timeline/limit":     Limit,
+	"timeline/not-found": Invalid,
+
 	"dirbrowse/denied":        Denied,
 	"dirbrowse/exists":        Busy,
 	"dirbrowse/invalid":       Invalid,
