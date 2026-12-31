@@ -372,6 +372,50 @@ const (
 	FeatureGuideRalphDesc                Key = "feature-guide.ralph.description"
 	FeatureGuideSessionRecall            Key = "feature-guide.session-recall"
 	FeatureGuideSessionRecallDesc        Key = "feature-guide.session-recall.description"
+	FeatureGuideTimeline                 Key = "feature-guide.timeline"
+	FeatureGuideTimelineDesc             Key = "feature-guide.timeline.description"
+)
+
+// The task tree strip, panel and reports of x.timeline.ui (C225).
+const (
+	TimelineTitle           Key = "timeline.title"
+	TimelinePercent         Key = "timeline.percent"
+	TimelineActive          Key = "timeline.active"
+	TimelineSelected        Key = "timeline.selected"
+	TimelineWeight          Key = "timeline.weight"
+	TimelineStatusPending   Key = "timeline.status.pending"
+	TimelineStatusActive    Key = "timeline.status.active"
+	TimelineStatusPaused    Key = "timeline.status.paused"
+	TimelineStatusBlocked   Key = "timeline.status.blocked"
+	TimelineStatusDone      Key = "timeline.status.done"
+	TimelinePriority        Key = "timeline.priority"
+	TimelinePriorityNormal  Key = "timeline.priority.normal"
+	TimelinePriorityHigh    Key = "timeline.priority.high"
+	TimelinePriorityTop     Key = "timeline.priority.top"
+	TimelinePause           Key = "timeline.pause"
+	TimelinePauseNote       Key = "timeline.pause.note"
+	TimelineContinue        Key = "timeline.continue"
+	TimelineComment         Key = "timeline.comment"
+	TimelineCommentText     Key = "timeline.comment.text"
+	TimelineCommentSend     Key = "timeline.comment.send"
+	TimelineDiscussions     Key = "timeline.discussions"
+	TimelineAskedPause      Key = "timeline.asked.pause"
+	TimelineAskedContinue   Key = "timeline.asked.continue"
+	TimelineUnread          Key = "timeline.unread"
+	TimelineReply           Key = "timeline.reply"
+	TimelineExport          Key = "timeline.export"
+	TimelineImport          Key = "timeline.import"
+	TimelineImportFile      Key = "timeline.import.file"
+	TimelineImportCopy      Key = "timeline.import.copy"
+	TimelineImportNone      Key = "timeline.import.none"
+	TimelineDenied          Key = "timeline.denied"
+	TimelineReports         Key = "timeline.reports"
+	TimelineReportsNone     Key = "timeline.reports.none"
+	TimelineReportsDay      Key = "timeline.reports.day"
+	TimelineReportsLevel    Key = "timeline.reports.level"
+	TimelineReportsPeriod   Key = "timeline.reports.period"
+	TimelineReportsPrevious Key = "timeline.reports.previous"
+	TimelineReportsNext     Key = "timeline.reports.next"
 )
 
 // The answer-feedback control (Stage 8.4, C152 over C141): the rating pair and
@@ -1144,41 +1188,43 @@ const (
 // The label and help of each shipped live field, keyed
 // "settings.field.<component>.<path>" and its ".help" (DH-T-UISET-2).
 const (
-	SettingsFieldPersonaPrefix      Key = "settings.field.tools.prompt.config.personaPrefix"
-	SettingsFieldPersonaPrefixHelp  Key = "settings.field.tools.prompt.config.personaPrefix.help"
-	SettingsFieldPersonaSuffix      Key = "settings.field.tools.prompt.config.personaSuffix"
-	SettingsFieldPersonaSuffixHelp  Key = "settings.field.tools.prompt.config.personaSuffix.help"
-	SettingsFieldSharingOff         Key = "settings.field.host.sharing.config.off"
-	SettingsFieldSharingOffHelp     Key = "settings.field.host.sharing.config.off.help"
-	SettingsFieldSharingKinds       Key = "settings.field.host.sharing.config.kinds"
-	SettingsFieldSharingKindsHelp   Key = "settings.field.host.sharing.config.kinds.help"
-	SettingsFieldDefaultPreset      Key = "settings.field.permission.presets.config.defaultPreset"
-	SettingsFieldDefaultPresetHelp  Key = "settings.field.permission.presets.config.defaultPreset.help"
-	SettingsFieldHooksTrusted       Key = "settings.field.x.hooks.config.trusted"
-	SettingsFieldHooksTrustedHelp   Key = "settings.field.x.hooks.config.trusted.help"
-	SettingsPluginsSourceChanged    Key = "settings.plugins.source-changed"
-	SettingsPluginsExit             Key = "settings.plugins.exit"
-	SettingsPluginsRestarts         Key = "settings.plugins.restarts"
-	SettingsPluginsFeatures         Key = "settings.plugins.features"
-	SettingsPluginsFeaturesHelp     Key = "settings.plugins.features.help"
-	SettingsPluginsFeatureOn        Key = "settings.plugins.features.on"
-	SettingsPluginsFeatureOff       Key = "settings.plugins.features.off"
-	SettingsPluginsFeatureHeld      Key = "settings.plugins.features.held"
-	SettingsPluginsFeatureTurnOn    Key = "settings.plugins.features.turn-on"
-	SettingsPluginsFeatureTurnOff   Key = "settings.plugins.features.turn-off"
-	SettingsPluginsFeatureSwitched  Key = "settings.plugins.features.switched"
-	SettingsPluginsFeatureRefused   Key = "settings.plugins.features.refused"
-	SettingsPluginsFeatureUnknown   Key = "settings.plugins.features.unknown"
-	SettingsFieldSearchProvider     Key = "settings.field.web.service.config.searchProvider"
-	SettingsFieldSearchProviderHelp Key = "settings.field.web.service.config.searchProvider.help"
-	SettingsFieldFetchProvider      Key = "settings.field.web.service.config.fetchProvider"
-	SettingsFieldFetchProviderHelp  Key = "settings.field.web.service.config.fetchProvider.help"
-	SettingsFieldModelAuthored      Key = "settings.field.plugin.host.config.modelAuthored"
-	SettingsFieldModelAuthoredHelp  Key = "settings.field.plugin.host.config.modelAuthored.help"
-	SettingsFieldSpeechProvider     Key = "settings.field.x.speech.config.defaultProvider"
-	SettingsFieldSpeechProviderHelp Key = "settings.field.x.speech.config.defaultProvider.help"
-	SettingsFieldSpeechLanguage     Key = "settings.field.x.speech.config.language"
-	SettingsFieldSpeechLanguageHelp Key = "settings.field.x.speech.config.language.help"
+	SettingsFieldPersonaPrefix       Key = "settings.field.tools.prompt.config.personaPrefix"
+	SettingsFieldPersonaPrefixHelp   Key = "settings.field.tools.prompt.config.personaPrefix.help"
+	SettingsFieldPersonaSuffix       Key = "settings.field.tools.prompt.config.personaSuffix"
+	SettingsFieldPersonaSuffixHelp   Key = "settings.field.tools.prompt.config.personaSuffix.help"
+	SettingsFieldSharingOff          Key = "settings.field.host.sharing.config.off"
+	SettingsFieldSharingOffHelp      Key = "settings.field.host.sharing.config.off.help"
+	SettingsFieldSharingKinds        Key = "settings.field.host.sharing.config.kinds"
+	SettingsFieldSharingKindsHelp    Key = "settings.field.host.sharing.config.kinds.help"
+	SettingsFieldDefaultPreset       Key = "settings.field.permission.presets.config.defaultPreset"
+	SettingsFieldDefaultPresetHelp   Key = "settings.field.permission.presets.config.defaultPreset.help"
+	SettingsFieldHooksTrusted        Key = "settings.field.x.hooks.config.trusted"
+	SettingsFieldHooksTrustedHelp    Key = "settings.field.x.hooks.config.trusted.help"
+	SettingsPluginsSourceChanged     Key = "settings.plugins.source-changed"
+	SettingsPluginsExit              Key = "settings.plugins.exit"
+	SettingsPluginsRestarts          Key = "settings.plugins.restarts"
+	SettingsPluginsFeatures          Key = "settings.plugins.features"
+	SettingsPluginsFeaturesHelp      Key = "settings.plugins.features.help"
+	SettingsPluginsFeatureOn         Key = "settings.plugins.features.on"
+	SettingsPluginsFeatureOff        Key = "settings.plugins.features.off"
+	SettingsPluginsFeatureHeld       Key = "settings.plugins.features.held"
+	SettingsPluginsFeatureTurnOn     Key = "settings.plugins.features.turn-on"
+	SettingsPluginsFeatureTurnOff    Key = "settings.plugins.features.turn-off"
+	SettingsPluginsFeatureSwitched   Key = "settings.plugins.features.switched"
+	SettingsPluginsFeatureRefused    Key = "settings.plugins.features.refused"
+	SettingsPluginsFeatureUnknown    Key = "settings.plugins.features.unknown"
+	SettingsFieldSearchProvider      Key = "settings.field.web.service.config.searchProvider"
+	SettingsFieldSearchProviderHelp  Key = "settings.field.web.service.config.searchProvider.help"
+	SettingsFieldFetchProvider       Key = "settings.field.web.service.config.fetchProvider"
+	SettingsFieldFetchProviderHelp   Key = "settings.field.web.service.config.fetchProvider.help"
+	SettingsFieldModelAuthored       Key = "settings.field.plugin.host.config.modelAuthored"
+	SettingsFieldModelAuthoredHelp   Key = "settings.field.plugin.host.config.modelAuthored.help"
+	SettingsFieldSpeechProvider      Key = "settings.field.x.speech.config.defaultProvider"
+	SettingsFieldSpeechProviderHelp  Key = "settings.field.x.speech.config.defaultProvider.help"
+	SettingsFieldSpeechLanguage      Key = "settings.field.x.speech.config.language"
+	SettingsFieldSpeechLanguageHelp  Key = "settings.field.x.speech.config.language.help"
+	SettingsFieldTimelineReports     Key = "settings.field.x.timeline.reports.config.reports"
+	SettingsFieldTimelineReportsHelp Key = "settings.field.x.timeline.reports.config.reports.help"
 )
 
 // The kit gallery (Stage 3.13, C75): its title and introduction, and the sample
@@ -1450,6 +1496,7 @@ var keys = []Key{
 	ForgeChanges, ForgeAsk, ForgeAskText, ForgeAskOff,
 	FeatureGuideAutoreview, FeatureGuideAutoreviewDesc, FeatureGuideRalph, FeatureGuideRalphDesc,
 	FeatureGuideSessionRecall, FeatureGuideSessionRecallDesc,
+	FeatureGuideTimeline, FeatureGuideTimelineDesc,
 	FeedbackSessionOpen, FeedbackSessionText, FeedbackAttach, FeedbackSubmit, FeedbackExport, FeedbackNotSent, FeedbackSent, FeedbackNoUpload, FeedbackPending, FeedbackUploading, FeedbackUploadEnded, FeedbackUploadReplaced, FeedbackUploadUnrecorded,
 	FeedbackUp, FeedbackDown, FeedbackClear, FeedbackNote, FeedbackRemark, FeedbackSave, FeedbackCategoryGeneral,
 	FeedbackCategoryBug, FeedbackCategoryIdea, FeedbackTooLong, FeedbackTextLength, FeedbackKept, FeedbackQueued, FeedbackChanged,
@@ -1544,6 +1591,14 @@ var keys = []Key{
 	SettingsFieldSearchProvider, SettingsFieldSearchProviderHelp, SettingsFieldFetchProvider, SettingsFieldFetchProviderHelp,
 	SettingsFieldModelAuthored, SettingsFieldModelAuthoredHelp,
 	SettingsFieldSpeechProvider, SettingsFieldSpeechProviderHelp, SettingsFieldSpeechLanguage, SettingsFieldSpeechLanguageHelp,
+	SettingsFieldTimelineReports, SettingsFieldTimelineReportsHelp,
+	TimelineTitle, TimelinePercent, TimelineActive, TimelineSelected, TimelineWeight, TimelineStatusPending,
+	TimelineStatusActive, TimelineStatusPaused, TimelineStatusBlocked, TimelineStatusDone, TimelinePriority, TimelinePriorityNormal,
+	TimelinePriorityHigh, TimelinePriorityTop, TimelinePause, TimelinePauseNote, TimelineContinue, TimelineComment,
+	TimelineCommentText, TimelineCommentSend, TimelineDiscussions, TimelineAskedPause, TimelineAskedContinue, TimelineUnread,
+	TimelineReply, TimelineExport, TimelineImport, TimelineImportFile, TimelineImportCopy, TimelineImportNone,
+	TimelineDenied, TimelineReports, TimelineReportsNone, TimelineReportsDay, TimelineReportsLevel, TimelineReportsPeriod,
+	TimelineReportsPrevious, TimelineReportsNext,
 	SpeechUnavailable, SpeechUnknownProvider, SpeechUnsupportedLanguage, SpeechInvalidAudio, SpeechTooLarge,
 	SpeechBusy, SpeechTimeout, SpeechFailed, SpeechSharingOff, SpeechProviders, SpeechNone, SpeechSelected,
 	SpeechLocation, SpeechLanguages, SpeechConfinement, VoiceRecord, VoiceStop, VoiceCancel, VoiceInsert, VoiceDiscard,

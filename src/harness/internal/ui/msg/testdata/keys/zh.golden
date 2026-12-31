@@ -1,4 +1,4 @@
-# zh: 47 namespaces, 1105 keys
+# zh: 48 namespaces, 1147 keys
 
 [attention] 3
 attention.approval
@@ -103,7 +103,7 @@ docks.tasks
 docks.tasks.none
 docks.title
 
-[feature-guide] 24
+[feature-guide] 26
 feature-guide.autoreview
 feature-guide.autoreview.description
 feature-guide.browser
@@ -124,6 +124,8 @@ feature-guide.session-recall
 feature-guide.session-recall.description
 feature-guide.termtools
 feature-guide.termtools.description
+feature-guide.timeline
+feature-guide.timeline.description
 feature-guide.webhook
 feature-guide.webhook.description
 feature-guide.worktree
@@ -502,7 +504,7 @@ sessionpanel.world.ssh
 sessions.title.home
 sessions.title.session
 
-[settings] 221
+[settings] 223
 settings.connections
 settings.connections.account
 settings.connections.account.done
@@ -566,6 +568,8 @@ settings.field.x.speech.config.defaultProvider
 settings.field.x.speech.config.defaultProvider.help
 settings.field.x.speech.config.language
 settings.field.x.speech.config.language.help
+settings.field.x.timeline.reports.config.reports
+settings.field.x.timeline.reports.config.reports.help
 settings.general
 settings.general.keys
 settings.general.keys.open
@@ -848,6 +852,46 @@ theme.menu
 theme.scheme
 theme.size
 theme.system
+
+[timeline] 38
+timeline.active
+timeline.asked.continue
+timeline.asked.pause
+timeline.comment
+timeline.comment.send
+timeline.comment.text
+timeline.continue
+timeline.denied
+timeline.discussions
+timeline.export
+timeline.import
+timeline.import.copy
+timeline.import.file
+timeline.import.none
+timeline.pause
+timeline.pause.note
+timeline.percent
+timeline.priority
+timeline.priority.high
+timeline.priority.normal
+timeline.priority.top
+timeline.reply
+timeline.reports
+timeline.reports.day
+timeline.reports.level
+timeline.reports.next
+timeline.reports.none
+timeline.reports.period
+timeline.reports.previous
+timeline.selected
+timeline.status.active
+timeline.status.blocked
+timeline.status.done
+timeline.status.paused
+timeline.status.pending
+timeline.title
+timeline.unread
+timeline.weight
 
 [toolcard] 22
 toolcard.arguments

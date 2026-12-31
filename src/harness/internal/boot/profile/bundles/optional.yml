@@ -719,3 +719,21 @@
   reason: >-
     Session-log contribution to the vendor under its sharing permit; off by
     default with no endpoint, so only a layer the user adds inserts it.
+# The weighted task tree and its timed reports (X7, DH-D-XINSPECT-4,
+# DH-D-XINSPECT-5, C225): the tree replaces todo_write and a report is a model
+# call; only the default-off optional bundle x.timeline mounts them.
+- name: x.timeline.tree
+  owner: X7
+  reason: >-
+    The weighted task tree, which takes the place of the todo list; only the
+    optional bundle x.timeline, turned on by a layer the user adds, inserts it.
+- name: x.timeline.reports
+  owner: X7
+  reason: >-
+    Timed reports, each a model call on the session's route; off by a switch of
+    their own inside the optional bundle x.timeline.
+- name: x.timeline.ui
+  owner: X7
+  reason: >-
+    The owner's progress strip, session-panel section and routes of the task
+    tree; it needs the tree, so the optional bundle x.timeline inserts it.
