@@ -1339,6 +1339,17 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_rehearsal_finding_repair_recovery_feedback_dialog_redraw_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
   quoted in the body of #1063 under *Filtered e2e command (P-195)*.
+- `rehearsal_finding_repair_recovery_browser_press_helper_redraw_repair_on_main` (prefix `bph`) proves Stage 23.7 (P-282):
+  the browser test kit finds an element that a page redrew again, and presses it once. Scenarios 1 and 2 share one run
+  of `TestPressFindsANodeARedrawMoved` and `TestPressRepeatsNoOtherError` in this checkout, so they need Chrome. An
+  overlay outside it adds log lines only, and the suite judges what they say of each press, its tries and what the page
+  counted. Scenario 3 holds #1067's *Browser press helper (P-282)* block to git and to the hosted runs of its head; it
+  does not make the quoted sessions again, and needs a signed-in `gh`. Scenario 4 reads the change in git. Scenarios 3
+  and 4 need a full-history clone and fetch `origin/main`; the clean merge check needs git 2.38 or later. All fail
+  elsewhere rather than skip. `TestBph*` hold the negative cases, and only they read `testdata/bph/block.md`:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_rehearsal_finding_repair_recovery_browser_press_helper_redraw_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
+  quoted in the body of #1067 under *Filtered e2e command (P-195)*.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
