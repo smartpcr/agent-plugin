@@ -1,0 +1,464 @@
+package chatimport
+
+import (
+	"archive/zip"
+	"bytes"
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+)
+
+// fixture is the committed synthetic export, extracted.
+const fixture = "testdata/export"
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+// place is a temp home with one workspace.
+type place struct {
+	store *sqlite.Store
+	blobs *blob.Store
+	reg   *workspace.Registry
+	ws    workspace.Workspace
+}
+
+func newPlace(t *testing.T) *place {
+	t.Helper()
+	l := temphome.New(t)
+	s := must(sqlite.OpenHome(t.Context(), l))
+	t.Cleanup(func() { s.Close(context.Background()) })
+	reg := must(workspace.Open(t.Context(), s))
+	return &place{store: s, blobs: must(blob.New(l)), reg: reg, ws: must(reg.Add(t.Context(), t.TempDir()))}
+}
+
+func (p *place) importer(cfg Config) Importer {
+	return New(cfg, Deps{Store: p.store, Blobs: p.blobs, Workspaces: p.reg})
+}
+
+func (p *place) options() Options { return Options{Workspace: p.ws.ID} }
+
+// sessions is every session row of the home with its events, by id. The path of
+// the workspace, which differs between runs, is replaced.
+func (p *place) sessions(t *testing.T) string {
+	t.Helper()
+	page := must(p.store.List(t.Context(), store.Query{}))
+	slices.SortFunc(page.Summaries, func(a, b store.Summary) int { return cmp.Compare(a.Header.ID, b.Header.ID) })
+	var b strings.Builder
+	for _, s := range page.Summaries {
+		_, from, err := p.store.Provenance(t.Context(), s.Header.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wsID, _, err := p.reg.WorkspaceOf(t.Context(), session.ID(s.Header.ID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&b, "session %s from %s created %s, in the workspace: %t, works there: %t\n", s.Header.ID, from,
+			s.Header.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"), wsID == p.ws.ID, s.Header.Cwd == p.ws.Path)
+		var file bytes.Buffer
+		if err := p.store.Export(t.Context(), &file, s.Header.ID, sqlite.ExportOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.SplitAfter(file.String(), "\n")
+		b.WriteString(strings.Join(lines[1:len(lines)-2], ""))
+	}
+	return b.String()
+}
+
+// zipOf is the files of src as a ZIP.
+func zipOf(t *testing.T, src fs.FS) *zip.ReadCloser {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "export.zip")
+	f := must(os.Create(path))
+	w := zip.NewWriter(f)
+	if err := errors.Join(w.AddFS(src), w.Close(), f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	z := must(zip.OpenReader(path))
+	t.Cleanup(func() { z.Close() })
+	return z
+}
+
+// The fixture, extracted or as the ZIP it came in, imports as the sessions of the
+// golden: the branch the site shows, without the round the vendor withdrew, with
+// an error code for each question whose reply is left out.
+//
+//dsh:test DH-T-XINSPECT-12
+func TestImportMatchesGolden(t *testing.T) {
+	for name, src := range map[string]fs.FS{"directory": os.DirFS(fixture), "zip": zipOf(t, os.DirFS(fixture))} {
+		t.Run(name, func(t *testing.T) {
+			p := newPlace(t)
+			res, err := p.importer(Config{}).Run(t.Context(), src, p.options(), nil)
+			if err != nil || len(res.Sessions) != 3 || len(res.Skipped) != 0 {
+				t.Fatalf("Run = %+v, %v", res, err)
+			}
+			golden.Assert(t, "chatimport", p.sessions(t))
+			// The image the golden cites is in the home.
+			img := must(os.ReadFile(filepath.Join(fixture, "chat_sessions", "conv-files_files", "f1_dot.png")))
+			ref := must(p.blobs.Put(t.Context(), blob.KindImage, bytes.NewReader(img), 0))
+			if !strings.Contains(p.sessions(t), ref.String()) {
+				t.Errorf("no session cites the image %s", ref)
+			}
+		})
+	}
+}
+
+// A second import adds nothing, even below a limit the first one reached, and the
+// plan names every conversation as imported. A copy imports them once more.
+//
+//dsh:test DH-T-XINSPECT-13
+func TestSecondImportAddsNothing(t *testing.T) {
+	p := newPlace(t)
+	im, src := p.importer(Config{}), os.DirFS(fixture)
+	o := p.options()
+	o.MaxSessions = 2
+	res, err := im.Run(t.Context(), src, o, nil)
+	if err != nil || len(res.Sessions) != 2 || res.OmittedByLimit != 1 {
+		t.Fatalf("first Run = %+v, %v", res, err)
+	}
+	before := p.sessions(t)
+	res, err = im.Run(t.Context(), src, o, nil)
+	if err != nil || len(res.Sessions) != 0 || res.AlreadyImported != 2 || res.OmittedByLimit != 1 {
+		t.Fatalf("second Run = %+v, %v", res, err)
+	}
+	if got := p.sessions(t); got != before {
+		t.Errorf("the second import changed the sessions:\n%s", golden.Diff(before, got))
+	}
+	plan := must(im.Plan(t.Context(), src, o))
+	if len(plan.Conversations) != 2 || plan.OmittedByLimit != 1 {
+		t.Fatalf("Plan = %+v", plan)
+	}
+	for _, c := range plan.Conversations {
+		if c.Status != StatusImported {
+			t.Errorf("Plan says %s for %s", c.Status, c.Conversation)
+		}
+	}
+	o.Copy = true
+	if res, err = im.Run(t.Context(), src, o, nil); err != nil || len(res.Sessions) != 2 {
+		t.Fatalf("Run with Copy = %+v, %v", res, err)
+	}
+}
+
+// Plan converts what Run would and writes nothing, also without any store.
+func TestPlanWritesNothing(t *testing.T) {
+	plan, err := New(Config{}, Deps{}).Plan(t.Context(), os.DirFS(fixture), Options{})
+	if err != nil || len(plan.Conversations) != 3 {
+		t.Fatalf("Plan without a store = %+v, %v", plan, err)
+	}
+	if c := plan.Conversations[0]; c.Conversation != "conv-search" || c.Status != StatusImport || c.Title != "Tides in Lisbon" || c.Events == 0 {
+		t.Errorf("the newest conversation is planned as %+v", c)
+	}
+	if c := plan.Conversations[2]; c.Images != 1 {
+		t.Errorf("the conversation with an image is planned as %+v", c)
+	}
+	p := newPlace(t)
+	must(p.importer(Config{}).Plan(t.Context(), os.DirFS(fixture), p.options()))
+	if got := p.sessions(t); got != "" {
+		t.Errorf("Plan stored:\n%s", got)
+	}
+}
+
+// sealed fails the test when it is read after it was closed off.
+type sealed struct {
+	io.ReaderAt
+	t      *testing.T
+	closed bool
+}
+
+func (s *sealed) ReadAt(p []byte, off int64) (int, error) {
+	if s.closed {
+		s.t.Errorf("the archive was read at %d", off)
+	}
+	return s.ReaderAt.ReadAt(p, off)
+}
+
+// An entry that declares 300 MiB is refused from the archive's directory alone:
+// not one byte of the archive is read once its directory is.
+func TestOversizedEntryRefused(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "export.zip")
+	out := must(os.Create(path))
+	w := zip.NewWriter(out)
+	must(must(w.Create(manifestEntry)).Write([]byte(`{"export_format_version":3}`)))
+	must(must(w.CreateRaw(&zip.FileHeader{Name: indexEntry, Method: zip.Deflate, CompressedSize64: 4, UncompressedSize64: 300 << 20})).Write([]byte("tiny")))
+	if err := errors.Join(w.Close(), out.Close()); err != nil {
+		t.Fatal(err)
+	}
+	f := must(os.Open(path))
+	defer f.Close()
+	r := &sealed{ReaderAt: f, t: t}
+	zr := must(zip.NewReader(r, must(f.Stat()).Size()))
+	r.closed = true
+	_, err := New(Config{}, Deps{}).Plan(t.Context(), zr, Options{})
+	if got, _ := herr.ReasonOf(err); got != ReasonEntryTooLarge {
+		t.Errorf("Plan = %v; want %s", err, ReasonEntryTooLarge)
+	}
+}
+
+const (
+	manifest3 = `{"export_format_version":3}`
+	question  = `{"id":1,"parent_id":null,"role":"USER","status":"FINISHED","inserted_at":"2025-01-01T00:00:00Z","fragments":[{"type":"REQUEST","content":"q"}]}`
+)
+
+// exportOf is an export whose conversations, given as id and file text in turn,
+// are listed from the newest to the oldest.
+func exportOf(convs ...string) fstest.MapFS {
+	src := fstest.MapFS{manifestEntry: {Data: []byte(manifest3)}}
+	var rows []string
+	for i := 0; i < len(convs); i += 2 {
+		rows = append(rows, fmt.Sprintf(`{"id":%q,"inserted_at":"2025-01-01T00:00:00Z","updated_at":"2025-01-01T00:%02d:00Z"}`, convs[i], 59-i))
+		src[conversationEntry(convs[i])] = &fstest.MapFile{Data: []byte(convs[i+1])}
+	}
+	src[indexEntry] = &fstest.MapFile{Data: []byte("[" + strings.Join(rows, ",") + "]")}
+	return src
+}
+
+func chat(id string, messages ...string) string {
+	return fmt.Sprintf(`{"id":%q,"title":"About %s","inserted_at":"2025-01-01T00:00:00Z","messages":[%s]}`, id, id, strings.Join(messages, ","))
+}
+
+// An export that is not whole, not of version 3 or over a limit is refused, and
+// nothing of it is stored.
+//
+//dsh:test DH-T-XINSPECT-13
+func TestExportRefused(t *testing.T) {
+	good := func() fstest.MapFS { return exportOf("a", chat("a", question)) }
+	with := func(name, text string) fs.FS {
+		src := good()
+		src[name] = &fstest.MapFile{Data: []byte(text)}
+		return src
+	}
+	without := func(name string) fs.FS {
+		src := good()
+		delete(src, name)
+		return src
+	}
+	zipped := func(names ...string) fs.FS {
+		var b bytes.Buffer
+		w := zip.NewWriter(&b)
+		for _, n := range names {
+			must(w.Create(n))
+		}
+		w.Close()
+		return must(zip.NewReader(bytes.NewReader(b.Bytes()), int64(b.Len())))
+	}
+	if got, want := New(Config{}, Deps{}).Limits(), (Limits{MaxSessions: 1000, MaxArchiveBytes: 512 << 20, MaxEntryBytes: 256 << 20}); got != want {
+		t.Errorf("the default limits are %+v; want %+v", got, want)
+	}
+	p := newPlace(t)
+	total := int64(0)
+	for _, f := range good() {
+		total += int64(len(f.Data))
+	}
+	for name, tc := range map[string]struct {
+		src  fs.FS
+		cfg  Config
+		want herr.Reason
+	}{
+		"two entries of one name": {zipped("a.json", "a.json"), Config{}, ReasonBadArchive},
+		"a name outside":          {zipped("../a.json"), Config{}, ReasonBadArchive},
+		"a backslash":             {zipped(`..\a.json`), Config{}, ReasonBadArchive},
+		"no manifest":             {without(manifestEntry), Config{}, ReasonBadArchive},
+		"no such directory":       {os.DirFS("testdata/none"), Config{}, ReasonBadArchive},
+		"another version":         {with(manifestEntry, `{"export_format_version":4}`), Config{}, ReasonUnsupportedVersion},
+		"no version":              {with(manifestEntry, `{}`), Config{}, ReasonUnsupportedVersion},
+		"no index":                {without(indexEntry), Config{}, ReasonBadIndex},
+		"an index of no rows":     {with(indexEntry, `{}`), Config{}, ReasonBadIndex},
+		"a row without times":     {with(indexEntry, `[{"id":"a"}]`), Config{}, ReasonBadIndex},
+		"too much together":       {good(), Config{MaxArchiveBytes: total - 1}, ReasonArchiveTooLarge},
+		"a large entry":           {good(), Config{MaxEntryBytes: 30}, ReasonEntryTooLarge},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := p.importer(tc.cfg).Run(t.Context(), tc.src, p.options(), nil)
+			if got, _ := herr.ReasonOf(err); got != tc.want {
+				t.Errorf("Run = %v; want %s", err, tc.want)
+			}
+			if got := p.sessions(t); got != "" {
+				t.Errorf("a refused export stored:\n%s", got)
+			}
+		})
+	}
+	if _, err := p.importer(Config{MaxArchiveBytes: total}).Run(t.Context(), good(), p.options(), nil); err != nil {
+		t.Errorf("an export at the limit: %v", err)
+	}
+}
+
+// A file that holds more than it declares stops being read there.
+func TestReadStopsAtDeclaredSize(t *testing.T) {
+	a := &archive{src: fstest.MapFS{"f": {Data: []byte("12345")}}, sizes: map[string]int64{"f": 4}}
+	if _, err := a.read(t.Context(), "f"); reasonOf(err) != ReasonEntryTooLarge {
+		t.Errorf("read = %v", err)
+	}
+	a.sizes["f"] = 5
+	if b, err := a.read(t.Context(), "f"); err != nil || string(b) != "12345" {
+		t.Errorf("read = %q, %v", b, err)
+	}
+}
+
+func reasonOf(err error) herr.Reason {
+	r, _ := herr.ReasonOf(err)
+	return r
+}
+
+// A conversation that fails leaves nothing behind, is listed with its reason, and
+// the next older one takes its place under the limit.
+//
+//dsh:test DH-T-XINSPECT-13
+func TestFailedConversationIsSkipped(t *testing.T) {
+	src := exportOf("bad", chat("bad"), "gone", "", "../up", "", "other", chat("not-other", question), "text", "{",
+		"good", chat("good", question), "old", chat("old", question))
+	delete(src, conversationEntry("gone"))
+	delete(src, conversationEntry("../up"))
+	p := newPlace(t)
+	o := p.options()
+	o.MaxSessions = 1
+	res, err := p.importer(Config{}).Run(t.Context(), src, o, nil)
+	if err != nil || len(res.Sessions) != 1 || res.OmittedByLimit != 1 {
+		t.Fatalf("Run = %+v, %v", res, err)
+	}
+	var got []string
+	for _, s := range res.Skipped {
+		got = append(got, s.Conversation+" "+string(s.Reason))
+	}
+	want := []string{"bad chatimport/malformed", "gone chatimport/missing-entry", "../up chatimport/malformed",
+		"other chatimport/malformed", "text chatimport/malformed"}
+	if !slices.Equal(got, want) {
+		t.Errorf("skipped %q; want %q", got, want)
+	}
+	if res.Skipped[0].Title != "About bad" {
+		t.Errorf("the skipped conversation is titled %q", res.Skipped[0].Title)
+	}
+	if n := len(must(p.reg.Members(t.Context(), p.ws.ID))); n != 1 {
+		t.Errorf("the workspace has %d members", n)
+	}
+}
+
+// A cancelled import keeps what it stored and lists it.
+//
+//dsh:test DH-T-XINSPECT-13
+func TestCancelledImportKeepsWhatItStored(t *testing.T) {
+	p := newPlace(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	res, err := p.importer(Config{}).Run(ctx, os.DirFS(fixture), p.options(), func(done, total int) {
+		if total != 3 {
+			t.Errorf("progress says %d of %d", done, total)
+		}
+		if done == 1 {
+			cancel()
+		}
+	})
+	if !errors.Is(err, context.Canceled) || len(res.Sessions) != 1 || res.OmittedByLimit != 2 {
+		t.Fatalf("Run = %+v, %v", res, err)
+	}
+	if n := len(must(p.reg.Members(t.Context(), p.ws.ID))); n != 1 {
+		t.Errorf("the workspace has %d members", n)
+	}
+}
+
+// One importer runs one import at a time.
+//
+//dsh:test DH-T-XINSPECT-13
+func TestSecondImportIsBusy(t *testing.T) {
+	p := newPlace(t)
+	im := p.importer(Config{})
+	var inner error
+	if _, err := im.Run(t.Context(), exportOf("a", chat("a", question)), p.options(), func(done, _ int) {
+		if done == 0 {
+			_, inner = im.Run(t.Context(), exportOf(), p.options(), nil)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if reasonOf(inner) != ReasonBusy {
+		t.Errorf("an import during another = %v", inner)
+	}
+	if _, err := im.Run(t.Context(), exportOf(), p.options(), nil); err != nil {
+		t.Errorf("an import after another = %v", err)
+	}
+	if _, err := im.Run(t.Context(), exportOf(), Options{Workspace: "ws_none"}, nil); err == nil {
+		t.Error("an import into an unknown workspace succeeded")
+	}
+}
+
+// faulty is a home whose store or registry fails where it is told to.
+type faulty struct {
+	*sqlite.Store
+	*workspace.Registry
+	importErr, attachErr error
+}
+
+func (f faulty) Import(ctx context.Context, r io.Reader, o sqlite.ImportOptions) (store.Header, error) {
+	if f.importErr != nil {
+		return store.Header{}, f.importErr
+	}
+	return f.Store.Import(ctx, r, o)
+}
+
+func (f faulty) Attach(ctx context.Context, id string, s session.ID) error {
+	if f.attachErr != nil {
+		return f.attachErr
+	}
+	return f.Registry.Attach(ctx, id, s)
+}
+
+// faultyStore and faultyRegistry pick one half of faulty, whose halves share the
+// method names Delete and List.
+type faultyStore struct{ faulty }
+
+func (f faultyStore) Delete(ctx context.Context, id string, o store.DeleteOptions) error {
+	return f.Store.Delete(ctx, id, o)
+}
+
+func TestStoreFailures(t *testing.T) {
+	src := exportOf("a", chat("a", question))
+	run := func(t *testing.T, f faulty) (*place, Result, error) {
+		p := newPlace(t)
+		f.Store, f.Registry = p.store, p.reg
+		res, err := New(Config{}, Deps{Store: faultyStore{f}, Blobs: p.blobs, Workspaces: f}).Run(t.Context(), src, p.options(), nil)
+		return p, res, err
+	}
+	t.Run("a refused session is skipped", func(t *testing.T) {
+		_, res, err := run(t, faulty{importErr: errors.New("disk full")})
+		if err != nil || len(res.Skipped) != 1 || res.Skipped[0].Reason != ReasonNotStored {
+			t.Errorf("Run = %+v, %v", res, err)
+		}
+	})
+	t.Run("a session another import stored is already imported", func(t *testing.T) {
+		_, res, err := run(t, faulty{importErr: store.ErrExists})
+		if err != nil || res.AlreadyImported != 1 || len(res.Skipped) != 0 {
+			t.Errorf("Run = %+v, %v", res, err)
+		}
+	})
+	t.Run("a session that cannot join the workspace is removed", func(t *testing.T) {
+		boom := errors.New("no such workspace")
+		p, res, err := run(t, faulty{attachErr: boom})
+		if !errors.Is(err, boom) || len(res.Sessions) != 0 {
+			t.Errorf("Run = %+v, %v", res, err)
+		}
+		if got := p.sessions(t); got != "" {
+			t.Errorf("left behind:\n%s", got)
+		}
+	})
+}

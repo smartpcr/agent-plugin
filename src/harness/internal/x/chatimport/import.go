@@ -1,0 +1,295 @@
+package chatimport
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"regexp"
+	"sync/atomic"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+)
+
+// undoTimeout bounds the removal of a session that could not be attached.
+const undoTimeout = 10 * time.Second
+
+type importer struct {
+	cfg  Config
+	deps Deps
+	busy atomic.Bool
+}
+
+func (im *importer) Limits() Limits { return im.cfg }
+
+func (im *importer) Plan(ctx context.Context, src fs.FS, o Options) (Plan, error) {
+	p := Plan{Conversations: []Planned{}}
+	rest, err := im.each(ctx, src, o, func(_ *archive, r row, c *converted) error {
+		n := Planned{Conversation: r.id, Status: StatusImported, UpdatedAt: r.updated.UTC()}
+		if c != nil {
+			n.Status, n.Title, n.Events, n.Images = StatusImport, c.title, len(c.recs), len(c.images)
+		}
+		p.Conversations = append(p.Conversations, n)
+		return nil
+	}, nil)
+	if err != nil {
+		return Plan{}, err
+	}
+	p.Skipped, p.OmittedByLimit = rest.skipped, rest.omitted
+	return p, nil
+}
+
+func (im *importer) Run(ctx context.Context, src fs.FS, o Options, progress func(done, total int)) (Result, error) {
+	res := Result{Sessions: []session.ID{}, Skipped: []Skip{}}
+	if !im.busy.CompareAndSwap(false, true) {
+		return res, herr.New(ReasonBusy, "another chat import is running")
+	}
+	defer im.busy.Store(false)
+	ws, err := im.deps.Workspaces.Get(ctx, o.Workspace)
+	if err != nil {
+		return res, err
+	}
+	rest, err := im.each(ctx, src, o, func(ar *archive, r row, c *converted) error {
+		if c == nil {
+			res.AlreadyImported++
+			return nil
+		}
+		id, err := im.store(ctx, ar, r, c, ws, o.Copy)
+		if errors.Is(err, store.ErrExists) {
+			// Another process stored it since this import began.
+			res.AlreadyImported++
+			return nil
+		}
+		if err == nil {
+			res.Sessions = append(res.Sessions, id)
+		}
+		return err
+	}, progress)
+	res.Skipped, res.OmittedByLimit = rest.skipped, rest.omitted
+	return res, err
+}
+
+// remainder is what an import left out.
+type remainder struct {
+	skipped []Skip
+	omitted int
+}
+
+// skipError is an error that costs one conversation, not the import.
+type skipError struct {
+	title string
+	err   error
+}
+
+func (s *skipError) Error() string { return s.err.Error() }
+func (s *skipError) Unwrap() error { return s.err }
+
+// each converts the newest conversations of src up to the limit, one at a time,
+// and hands each to take, with a nil conversation for one the home already
+// holds. A conversation that fails gives its place to the next older one.
+func (im *importer) each(ctx context.Context, src fs.FS, o Options, take func(*archive, row, *converted) error, progress func(done, total int)) (remainder, error) {
+	rest := remainder{skipped: []Skip{}}
+	ar, rows, err := im.open(ctx, src)
+	if err != nil {
+		return rest, err
+	}
+	var held map[string]string
+	if im.deps.Store != nil && !o.Copy {
+		if held, err = im.deps.Store.ImportedFrom(ctx, keyPrefix); err != nil {
+			return rest, err
+		}
+	}
+	limit := im.cfg.MaxSessions
+	if o.MaxSessions > 0 {
+		limit = min(limit, o.MaxSessions)
+	}
+	total := min(limit, len(rows))
+	if progress == nil {
+		progress = func(int, int) {}
+	}
+	progress(0, total)
+	done, next := 0, 0
+	for ; next < len(rows) && done < total; next++ {
+		r := rows[next]
+		err := ctx.Err()
+		var c *converted
+		if err == nil && held[r.key()] == "" {
+			c, err = im.load(ctx, ar, r)
+		}
+		if err == nil {
+			err = take(ar, r, c)
+		}
+		if skip, ok := errors.AsType[*skipError](err); ok {
+			reason, _ := herr.ReasonOf(skip)
+			rest.skipped = append(rest.skipped, Skip{Conversation: r.id, Title: skip.title, Reason: reason, Message: skip.Error()})
+			continue
+		}
+		if err != nil {
+			rest.omitted = len(rows) - next
+			return rest, err
+		}
+		done++
+		progress(done, total)
+	}
+	rest.omitted = len(rows) - next
+	return rest, nil
+}
+
+// open checks src whole: its files against the limits, its version, its index.
+func (im *importer) open(ctx context.Context, src fs.FS) (*archive, []row, error) {
+	ar, err := openArchive(ctx, src, im.cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	b, err := ar.read(ctx, manifestEntry)
+	if err != nil {
+		return nil, nil, needed(err, ReasonBadArchive)
+	}
+	if err := checkManifest(b); err != nil {
+		return nil, nil, err
+	}
+	if b, err = ar.read(ctx, indexEntry); err != nil {
+		return nil, nil, needed(err, ReasonBadIndex)
+	}
+	rows, err := parseIndex(b)
+	return ar, rows, err
+}
+
+// needed is err, under reason when it says the export lacks a file.
+func needed(err error, reason herr.Reason) error {
+	if r, _ := herr.ReasonOf(err); r == ReasonMissingEntry {
+		return herr.Newf(reason, "not a chat export: %v", err)
+	}
+	return err
+}
+
+// idPattern is a conversation id that is safe in a file name and a provenance.
+var idPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// load reads and converts the conversation of r. Everything but a cancellation
+// costs only this conversation.
+func (im *importer) load(ctx context.Context, ar *archive, r row) (*converted, error) {
+	skip := func(title string, err error) error {
+		if ctx.Err() != nil {
+			return err
+		}
+		return &skipError{title, err}
+	}
+	if !idPattern.MatchString(r.id) {
+		return nil, skip("", malformed("%q is no conversation id", r.id))
+	}
+	b, err := ar.read(ctx, conversationEntry(r.id))
+	if err != nil {
+		return nil, skip("", err)
+	}
+	file, err := parseConversation(b)
+	if err != nil {
+		return nil, skip("", err)
+	}
+	name := cleanTitle(file.Title)
+	if file.ID != r.id {
+		return nil, skip(name, malformed("the file is of the conversation %q", file.ID))
+	}
+	c, err := convert(r.key(), file, func(entry string) (string, string, bool, error) {
+		img, ok, err := readImage(ctx, ar, entry)
+		sum := sha256.Sum256(img.Data)
+		return blob.Ref{Kind: blob.KindImage, Digest: hex.EncodeToString(sum[:])}.String(), img.MediaType, ok, err
+	}, event.Default())
+	if err != nil {
+		if _, coded := herr.ReasonOf(err); !coded {
+			err = malformed("%v", err)
+		}
+		return nil, skip(name, err)
+	}
+	return c, nil
+}
+
+// readImage is the stored form of an image of the export; ok is false when the
+// export lacks it or it is not one the harness admits. Only a cancellation is an
+// error.
+func readImage(ctx context.Context, ar *archive, entry string) (img attachments.AdmittedImage, ok bool, err error) {
+	lim := attachments.DefaultImageLimits
+	if size, held := ar.sizes[entry]; !held || size > lim.MaxBytes {
+		return img, false, nil
+	}
+	b, err := ar.read(ctx, entry)
+	if err == nil {
+		img, err = attachments.AdmitImage(ctx, b, lim)
+	}
+	return img, err == nil, ctx.Err()
+}
+
+// store writes c as a session of ws: its images, then its events in one
+// transaction, then its membership. A session that cannot join ws is removed
+// again and ends the import, since the next one could not join it either.
+func (im *importer) store(ctx context.Context, ar *archive, r row, c *converted, ws workspace.Workspace, fresh bool) (session.ID, error) {
+	id := "ses_" + digest(r.key())
+	if fresh {
+		id = "ses_" + digest(r.key()+"\x00"+rand.Text())
+	}
+	err := im.storeImages(ctx, ar, c.images)
+	if err == nil {
+		err = im.storeEvents(ctx, id, store.Header{ID: r.key(), CreatedAt: c.created, Cwd: ws.Path}, c.recs)
+	}
+	switch {
+	case err == nil:
+	case ctx.Err() != nil, errors.Is(err, store.ErrExists):
+		return "", err
+	default:
+		return "", &skipError{c.title, herr.Newf(ReasonNotStored, "the session was not stored: %v", err)}
+	}
+	if err := im.deps.Workspaces.Attach(ctx, ws.ID, session.ID(id)); err != nil {
+		undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), undoTimeout)
+		defer cancel()
+		return "", errors.Join(fmt.Errorf("add conversation %s to the workspace: %w", r.id, err), im.deps.Store.Delete(undo, id, store.DeleteOptions{}))
+	}
+	return session.ID(id), nil
+}
+
+// storeImages reads each image again rather than keeping it from the conversion:
+// a conversation may cite more of them than memory should hold.
+func (im *importer) storeImages(ctx context.Context, ar *archive, entries []string) error {
+	for _, entry := range entries {
+		img, ok, err := readImage(ctx, ar, entry)
+		if err == nil && !ok {
+			err = fmt.Errorf("the image %q changed during the import", entry)
+		}
+		if err == nil {
+			_, err = im.deps.Blobs.Put(ctx, blob.KindImage, bytes.NewReader(img.Data), 0)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var errImportEnded = errors.New("the store's import ended")
+
+// storeEvents hands the store an export file of h and recs. The id of h names the
+// source: the store records it as imported_from and stores the session as id.
+func (im *importer) storeEvents(ctx context.Context, id string, h store.Header, recs []event.Record) error {
+	pr, pw := io.Pipe()
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		pw.CloseWithError(sqlite.WriteExport(pw, h, recs))
+	}()
+	_, err := im.deps.Store.Import(ctx, pr, sqlite.ImportOptions{NewID: id})
+	pr.CloseWithError(errImportEnded)
+	<-written
+	return err
+}

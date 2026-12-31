@@ -1215,7 +1215,8 @@
         }
       ],
       "commands": [
-        "upstream"
+        "upstream",
+        "chat"
       ],
       "args": {
         "name": "command",
@@ -1249,6 +1250,46 @@
       "args": {
         "name": "dir",
         "help": "The upstream sessions directory",
+        "min": 1,
+        "max": 1
+      },
+      "admin": "write"
+    },
+    {
+      "name": "dsh import chat",
+      "summary": "Import the conversations of a chat export of the vendor's website",
+      "usage": "dsh import chat [options] \u003cexport\u003e",
+      "options": [
+        {
+          "name": "workspace",
+          "kind": "string",
+          "help": "The workspace the sessions join; required without --dry-run"
+        },
+        {
+          "name": "dry-run",
+          "kind": "bool",
+          "help": "List what would be imported, writing nothing"
+        },
+        {
+          "name": "copy",
+          "kind": "bool",
+          "help": "Import conversations the home already holds once more"
+        },
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "export",
+        "help": "The export's ZIP file or directory",
         "min": 1,
         "max": 1
       },

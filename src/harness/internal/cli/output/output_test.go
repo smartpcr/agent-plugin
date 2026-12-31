@@ -205,6 +205,8 @@ func TestStatus(t *testing.T) {
 		{herr.New("store/export-too-large", "x"), Limit},
 		{herr.New("upstream/too-large", "x"), Limit},
 		{herr.New("upstream/malformed", "x"), Invalid},
+		{herr.New("chatimport/entry-too-large", "x"), Limit},
+		{herr.New("chatimport/busy", "x"), Busy},
 	}
 	for _, c := range cases {
 		if got := Status(c.err); got != c.want {

@@ -3,6 +3,7 @@ package sqlite_test
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -346,5 +347,40 @@ func TestExportWrittenMatchesItsSnapshot(t *testing.T) {
 	}
 	if len(seen) < 2 {
 		t.Logf("the appends raced no export (counts %v)", seen)
+	}
+}
+
+// WriteExport writes what Export does, and ImportedFrom finds the live sessions
+// imported under a prefix, with no wildcard in it.
+func TestWriteExportAndImportedFrom(t *testing.T) {
+	s := open(t, dbPath(t))
+	h, recs := exportFixture(t)
+	if err := s.Seed(bg, h, recs); err != nil {
+		t.Fatal(err)
+	}
+	var file bytes.Buffer
+	if err := sqlite.WriteExport(&file, h, recs); err != nil || !bytes.Equal(file.Bytes(), exportOf(t, s, h.ID, sqlite.ExportOptions{})) {
+		t.Fatalf("WriteExport = %v, or it differs from Export", err)
+	}
+	for id, from := range map[string]string{"one": "src_/1", "two": "src_/2", "three": "srcX/3"} {
+		file.Reset()
+		if err := sqlite.WriteExport(&file, store.Header{ID: from, CreatedAt: h.CreatedAt}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Import(bg, &file, sqlite.ImportOptions{NewID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Delete(bg, "two", store.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ImportedFrom(bg, "src_/")
+	if err != nil || len(got) != 1 || got["src_/1"] != "one" {
+		t.Fatalf("ImportedFrom = %v, %v", got, err)
+	}
+	ctx, cancel := context.WithCancel(bg)
+	cancel()
+	if _, err := s.ImportedFrom(ctx, "src_/"); err == nil {
+		t.Error("ImportedFrom ignored a cancelled context")
 	}
 }

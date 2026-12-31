@@ -175,6 +175,29 @@ func (s *Store) Export(ctx context.Context, w io.Writer, id string, o ExportOpti
 	return nil
 }
 
+// WriteExport writes the session of h and recs to w in the export format, for an
+// importer that builds a session of another source to hand to Import. The id of h
+// is what Import records as imported_from.
+func WriteExport(w io.Writer, h store.Header, recs []store.Record) error {
+	bw := bufio.NewWriter(w)
+	sum := sha256.New()
+	if err := writeLine(bw, sum, exportHeader{Format: ExportFormat, Session: &h, Inherited: h.InheritedCount}); err != nil {
+		return err
+	}
+	for _, rec := range recs {
+		if err := writeLine(bw, sum, eventLine(rec)); err != nil {
+			return err
+		}
+	}
+	if err := writeLine(bw, nil, exportTrailer{End: exportEnd{Events: int64(len(recs)), SHA256: hex.EncodeToString(sum.Sum(nil))}}); err != nil {
+		return err
+	}
+	if err := bw.Flush(); err != nil {
+		return ioErr("export", err)
+	}
+	return nil
+}
+
 func eventLine(r store.Record) exportEvent {
 	return exportEvent{Seq: r.Seq, Time: r.Time, Type: r.Type, PV: r.Version, Ignorable: r.Ignorable, Op: r.Op,
 		Start: r.Start, End: r.End, Sources: r.Sources, Data: r.Payload, Aux: r.Cold}
@@ -301,6 +324,33 @@ func (s *Store) Provenance(ctx context.Context, id string) (held bool, from stri
 		return false, "", err
 	}
 	return held, from, nil
+}
+
+// ImportedFrom is the live sessions whose imported_from starts with prefix, by
+// that provenance. An importer reads it once to tell which of its sources the
+// home already holds.
+func (s *Store) ImportedFrom(ctx context.Context, prefix string) (map[string]string, error) {
+	held := map[string]string{}
+	err := s.read(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT imported_from, id FROM sessions
+			WHERE state = 'active' AND substr(imported_from, 1, length(?1)) = ?1`, prefix)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var from, id string
+			if err := rows.Scan(&from, &id); err != nil {
+				return err
+			}
+			held[from] = id
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return held, nil
 }
 
 // importedCreator checks a kept creator: a session of this home imported under

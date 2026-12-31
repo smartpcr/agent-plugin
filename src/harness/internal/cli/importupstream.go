@@ -43,7 +43,7 @@ func importCommand() *command {
 					{Command: "dsh import upstream ~/.upstream/sessions --json"}}},
 			run:    runImportUpstream,
 			access: adminWrite,
-		}},
+		}, importChatCommand()},
 	}
 }
 

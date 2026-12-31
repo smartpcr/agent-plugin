@@ -1,0 +1,53 @@
+{
+ "id": "conv-files",
+ "title": null,
+ "current_message_id": 2,
+ "inserted_at": "2025-03-01T08:00:00Z",
+ "messages": [
+  {
+   "id": 1,
+   "parent_id": null,
+   "role": "USER",
+   "status": "FINISHED",
+   "inserted_at": "2025-03-01T08:00:00Z",
+   "fragments": [
+    {
+     "type": "REQUEST",
+     "content": "What do these show?"
+    },
+    {
+     "type": "FILE",
+     "files": [
+      {
+       "id": "f1",
+       "file_name": "dot.png",
+       "file_size": 69,
+       "is_image": true,
+       "export_path": "chat_sessions/conv-files_files/f1_dot.png"
+      },
+      {
+       "id": "f2",
+       "file_name": "..\\notes\\plan.pdf",
+       "file_size": 2048,
+       "is_image": false,
+       "export_path": null
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "parent_id": 1,
+   "role": "ASSISTANT",
+   "status": "FINISHED",
+   "inserted_at": "2025-03-01T08:00:09Z",
+   "fragments": [
+    {
+     "type": "RESPONSE",
+     "content": "A red dot; I cannot open the other file."
+    }
+   ]
+  }
+ ]
+}

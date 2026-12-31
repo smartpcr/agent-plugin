@@ -107,6 +107,16 @@ var codes = map[herr.Reason]int{
 	"upstream/unbalanced":         Invalid,
 	"upstream/too-large":          Limit,
 
+	"chatimport/bad-archive":         Invalid,
+	"chatimport/unsupported-version": Invalid,
+	"chatimport/bad-index":           Invalid,
+	"chatimport/missing-entry":       Invalid,
+	"chatimport/malformed":           Invalid,
+	"chatimport/archive-too-large":   Limit,
+	"chatimport/entry-too-large":     Limit,
+	"chatimport/busy":                Busy,
+	"chatimport/not-stored":          Failed,
+
 	"boot/required":         Config,
 	"boot/host-preparation": Fatal,
 	"boot/panic":            Fatal,

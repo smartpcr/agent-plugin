@@ -1,0 +1,98 @@
+{
+ "id": "conv-turns",
+ "title": "Four questions",
+ "inserted_at": "2025-03-02T10:00:00Z",
+ "messages": [
+  {
+   "id": 1,
+   "parent_id": null,
+   "role": "USER",
+   "status": "FINISHED",
+   "inserted_at": "2025-03-02T10:00:00Z",
+   "fragments": [
+    {
+     "type": "REQUEST",
+     "content": "First question."
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "parent_id": 1,
+   "role": "ASSISTANT",
+   "status": "FINISHED",
+   "inserted_at": "2025-03-02T10:00:01Z",
+   "fragments": [
+    {
+     "type": "RESPONSE",
+     "content": "First answer."
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "parent_id": 2,
+   "role": "USER",
+   "status": "FINISHED",
+   "inserted_at": "2025-03-02T10:00:02Z",
+   "fragments": [
+    {
+     "type": "REQUEST",
+     "content": "A question the vendor withdrew."
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "parent_id": 3,
+   "role": "ASSISTANT",
+   "status": "CONTENT_FILTER",
+   "inserted_at": "2025-03-02T10:00:03Z",
+   "fragments": [
+    {
+     "type": "RESPONSE",
+     "content": "A withdrawn answer."
+    }
+   ]
+  },
+  {
+   "id": 5,
+   "parent_id": 4,
+   "role": "USER",
+   "status": "FINISHED",
+   "inserted_at": "2025-03-02T10:00:04Z",
+   "fragments": [
+    {
+     "type": "REQUEST",
+     "content": "A question whose answer failed."
+    }
+   ]
+  },
+  {
+   "id": 6,
+   "parent_id": 5,
+   "role": "ASSISTANT",
+   "status": "TIMEOUT",
+   "inserted_at": "2025-03-02T10:00:05Z",
+   "fragments": [
+    {
+     "type": "RESPONSE",
+     "content": "Half an ans"
+    }
+   ]
+  },
+  {
+   "id": 7,
+   "parent_id": 6,
+   "role": "USER",
+   "status": "FINISHED",
+   "inserted_at": "2025-03-02T10:00:06Z",
+   "fragments": [
+    {
+     "type": "REQUEST",
+     "content": "A question with no answer."
+    }
+   ]
+  }
+ ]
+}
