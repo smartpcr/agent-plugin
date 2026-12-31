@@ -270,6 +270,8 @@
   "feature-guide.autoreview.description": "Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs.",
   "feature-guide.ralph": "Fresh-agent loop",
   "feature-guide.ralph.description": "Lets the model work on one objective in rounds, each with a new child agent; only your own request starts a run, and a run can use hours of model time.",
+  "feature-guide.session-recall": "Session recall",
+  "feature-guide.session-recall.description": "Lets the model search and read your earlier sessions of the same workspace, so it can pick up past decisions; it never sees another workspace or an archived session.",
   "remoteimage.load": "Load image",
   "remoteimage.failed": "The image could not be loaded.",
   "remoteimage.refused": "Not a picture this page shows (PNG, JPEG, GIF or WebP, within the size limit).",

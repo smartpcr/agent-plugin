@@ -21,6 +21,7 @@ Optional features in this installation:
 - x.inspect (off): Inspector. Shows you the running components, the outbound requests with their credentials masked and, once turned on, runtime profiles.
 - x.ralph (off): Fresh-agent loop. Lets the model work on one objective in rounds, each with a new child agent; only your own request starts a run, and a run can use hours of model time.
 - x.reasoning-translation (off): Reasoning translation. Translates the model's reasoning into your language, on request, beside the original.
+- x.session-recall (off): Session recall. Lets the model search and read your earlier sessions of the same workspace, so it can pick up past decisions; it never sees another workspace or an archived session.
 - x.termtools (off): Agent terminals. Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing.
 - x.webhook (off): GitHub webhooks. Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise.
 - x.worktree (off): Git worktrees. Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval.

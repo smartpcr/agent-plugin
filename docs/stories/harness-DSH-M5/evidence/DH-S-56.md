@@ -15,7 +15,7 @@ Evidence record of [impl.md DH-S-56](../../../harness/impl.md#dh-s-56), a build 
 | 56.5 | DH-D-UIWORK-3 |  |  |
 | 56.6 | DH-D-XINSPECT-4 |  |  |
 | 56.7 | DH-D-XINSPECT-5 |  |  |
-| 56.8 | DH-D-XINSPECT-6 |  |  |
+| 56.8 | DH-D-XINSPECT-6 |  | Built in Stage 9.4: `x.recall.tools` in `src/harness/internal/x/recall`, bundle `x.session-recall`, off by default; DH-T-XINSPECT-11 is that package's tests and, for the keyless replay, `TestReleaseRecallInKeylessReplay` in `internal/boot/builtin`. `DH-E-XINSPECT-3` is authored, not run |
 | 56.9 | DH-D-XINSPECT-7 |  |  |
 | 56.10 | -- |  |  |
 

@@ -1230,6 +1230,13 @@ No fields.
 | `maxDuration` | string |  |  |  |
 | `maxTokens` | integer |  |  |  |
 
+## x.recall.tools
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `maxSearchResults` | integer |  |  |  |
+| `searchTimeout` | string |  |  |  |
+
 ## x.session-share
 
 | Field | Kind | Required | Live | Secret |

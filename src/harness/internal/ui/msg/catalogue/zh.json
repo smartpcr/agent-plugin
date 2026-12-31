@@ -273,6 +273,8 @@
   "feature-guide.autoreview.description": "新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。",
   "feature-guide.ralph": "新代理循环",
   "feature-guide.ralph.description": "让模型围绕一个目标分轮工作，每轮都使用一个新的子代理；只有你本人的请求才能启动运行，一次运行可能耗用数小时的模型时间。",
+  "feature-guide.session-recall": "会话回顾",
+  "feature-guide.session-recall.description": "让模型搜索并读取你在同一工作区中的早先会话，以便沿用过去的决定；它看不到其他工作区或已归档的会话。",
   "remoteimage.load": "加载图片",
   "remoteimage.failed": "无法加载图片。",
   "remoteimage.refused": "不是本页可显示的图片（PNG、JPEG、GIF 或 WebP，且不超过大小上限）。",

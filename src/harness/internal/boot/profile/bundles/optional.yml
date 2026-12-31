@@ -592,6 +592,15 @@
   reason: >-
     The session panel's status cards, their controls and the worktree controls, with no
     write to a code host; mounted with the registry by x.forge.yml.
+# Session recall (X3, DH-D-XINSPECT-6, C226) is experimental (M5-OPT-1): only the
+# default-off optional bundle x.session-recall mounts it, which no shipped profile
+# stacks.
+- name: x.recall.tools
+  owner: X3
+  reason: >-
+    Five read-only tools over the earlier sessions of the workspace; their
+    declarations and section cost prompt tokens in every step, so only
+    x.session-recall.yml, turned on, mounts them.
 # The computer-use adapter (X4, DH-D-XCUA-1, C203) starts the operator's
 # computer-use MCP server and drives the desktop; only the default-off optional
 # bundle x.computermcp mounts it, which no shipped profile stacks.

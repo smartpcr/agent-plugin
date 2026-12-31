@@ -325,6 +325,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `x.inspect.tree` | `inspect.TreeConfig` |  |  | all |
 | `x.oar` | `oar.Config` |  |  | all |
 | `x.ralph` | `ralph.Config` |  |  | all |
+| `x.recall.tools` | `recall.Config` |  |  | all |
 | `x.session-share` | `sessionshare.Config` | `x.session-share` |  | all |
 | `x.speech` | `core.Config` | `x.speech` |  | all |
 | `x.speech.command` | `command.Config` |  |  | all |
