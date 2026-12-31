@@ -71,7 +71,7 @@ func TestASecondDeviceFollowsTheSessionAndAReplacedHostOffersAReload(t *testing.
 		m5Cleanup(t, s, "DSH_SCENARIO_WEBAPP3_CLEANUP", "removes the certificate from the second machine's trust store")
 		first := m5Chromium(t, s)
 		devtools := m5Input(t, svcSecondMachine, "DSH_SECOND_BROWSER_URL", "the DevTools address (ws:// or http://host:port) of the Chromium on the second machine")
-		m5Preflight(t, svcSecondMachine, onAnotherMachine(devtools))
+		m5Preflight(t, svcSecondMachine, onAnotherMachine("DSH_SECOND_BROWSER_URL", devtools))
 		second := m5Closes(s, chromiumOn(t, devtools))
 		m5Preflight(t, svcSecondMachine, second.attach())
 		feed := strings.TrimSuffix(m5Input(t, svcPublishedRelease, "DSH_UPDATE_FEED_URL", "the private test-key feed's root"), "/")

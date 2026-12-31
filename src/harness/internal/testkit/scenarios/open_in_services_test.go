@@ -36,7 +36,7 @@ const openInCanary = "dsh-canary-open-in"
 func m5SecondMachine(t *testing.T, s *scenario.S) *chromium {
 	t.Helper()
 	addr := m5Input(t, svcSecondMachine, "DSH_SCENARIO_HOST2_BROWSER", "the DevTools address (ws:// or http://host:port) of the Chromium on the second machine")
-	m5Preflight(t, svcSecondMachine, onAnotherMachine(addr))
+	m5Preflight(t, svcSecondMachine, onAnotherMachine("DSH_SCENARIO_HOST2_BROWSER", addr))
 	c := m5Closes(s, chromiumOn(t, addr))
 	m5Preflight(t, svcSecondMachine, c.attach())
 	return c

@@ -308,20 +308,21 @@ func presented(addr, name string) ([]byte, error) {
 // remote admission DH-E-HOST-2 is about.
 func notThisMachine(t *testing.T, devtools string) {
 	t.Helper()
-	if err := onAnotherMachine(devtools); err != nil {
+	if err := onAnotherMachine("DSH_SCENARIO_HOST2_BROWSER", devtools); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// onAnotherMachine is notThisMachine's check as an error, for a preflight.
-func onAnotherMachine(devtools string) error {
+// onAnotherMachine is notThisMachine's check as an error, for a preflight; name is
+// the input that gave the address.
+func onAnotherMachine(name, devtools string) error {
 	u, err := url.Parse(devtools)
 	if err != nil || u.Hostname() == "" {
-		return fmt.Errorf("DSH_SCENARIO_HOST2_BROWSER %q is not a ws:// or http://host:port address: %v", devtools, err)
+		return fmt.Errorf("%s %q is not a ws:// or http://host:port address: %v", name, devtools, err)
 	}
 	ips, err := net.LookupIP(u.Hostname())
 	if err != nil {
-		return fmt.Errorf("resolving the second machine %q: %v", u.Hostname(), err)
+		return fmt.Errorf("%s: resolving the second machine %q: %v", name, u.Hostname(), err)
 	}
 	local := map[string]bool{}
 	if addrs, err := net.InterfaceAddrs(); err == nil {
@@ -333,7 +334,7 @@ func onAnotherMachine(devtools string) error {
 	}
 	for _, ip := range ips {
 		if ip.IsLoopback() || ip.IsUnspecified() || local[ip.String()] {
-			return fmt.Errorf("DSH_SCENARIO_HOST2_BROWSER %s resolves to this machine (%s); the scenario needs the browser on the second machine", devtools, ip)
+			return fmt.Errorf("%s %s resolves to this machine (%s); the scenario needs the browser on the second machine", name, devtools, ip)
 		}
 	}
 	return nil
