@@ -151,6 +151,27 @@ func TestFileSourceRefusesDirectoryAndOversizedFile(t *testing.T) {
 	}
 }
 
+// The file source refuses a secrets directory that is not private to its owner,
+// before it reads anything in it, and names the reference but no content.
+//
+//dsh:test DH-T-HUMAN-10
+func TestFileSourceRefusesASharedDirectory(t *testing.T) {
+	dir := t.TempDir() // on Windows it inherits its access list
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "deepseek"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "deepseek", "api-key"), []byte(testValue), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := NewStore(FileSource(dir)).Resolve(context.Background(), MustParse("secret://deepseek/api-key"))
+	if !herr.Has(err, ReasonSource) || !strings.Contains(err.Error(), "the secrets directory is refused") || strings.Contains(err.Error(), testValue) {
+		t.Fatalf("shared directory = %v; want %s and no content", err, ReasonSource)
+	}
+}
+
 // Mask masks a released value in bytes, and also its quoted (escaped) form, so a
 // value with a quote or a newline is masked inside %q output too.
 //

@@ -1,7 +1,9 @@
 package inspect_test
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -79,6 +81,103 @@ func TestBodyPrefixHoldsNoPartOfACredential(t *testing.T) {
 	send(t, capturing(t, rec, srv.URL), http.MethodPost, srv.URL, "sent", nil)
 	if e := rec.Recent(1)[0]; e.ResponseBody != "" || e.RequestBody != "" || e.ResponseBytes != 5 || e.RequestBytes != 4 {
 		t.Errorf("without Bodies the exchange is %+v", e)
+	}
+}
+
+// A released value can be longer than what is held of a body, and its spelling longer
+// still. Whichever part of it is held is masked, sent and answered, and so is the
+// part of one that a body closed early ends with.
+func TestLongReleasedValueAcrossTheCutIsMasked(t *testing.T) {
+	const limit = 1000
+	releasing := func(v string) *inspect.Recorder {
+		return inspect.NewRecorder(inspect.Options{Bodies: true, MaxBodyBytes: limit, Released: func() secret.Snapshot { return secret.NewSnapshot(secret.Released{Value: secret.NewValue(v)}) }})
+	}
+	for _, size := range []int{limit, 16 << 10, 64 << 10, 200 << 10} {
+		var b strings.Builder
+		for i := 0; b.Len() < size; i++ {
+			fmt.Fprintf(&b, "LEAK%d/<é \n", i)
+		}
+		long := b.String()
+		quoted, err := json.Marshal(long)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inner := string(quoted[1 : len(quoted)-1])
+		slashed := strings.ReplaceAll(inner, "/", `\/`)
+		nested, err := json.Marshal(`{"a":"` + slashed + `"}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pad := strings.Repeat("x", limit-20)
+		for name, body := range map[string]string{
+			"plain":              pad + long + "end",
+			"JSON":               `{"n":"` + pad + inner + `"}`,
+			"JSON, other escape": `{"n":"` + pad + slashed + `"}`,
+			"JSON in JSON":       `{"n":"` + pad + `","b":` + string(nested) + `}`,
+			"form":               "n=" + pad + "&v=" + url.QueryEscape(long) + "&z=1",
+		} {
+			srv := echo(t, body)
+			rec := releasing(long)
+			send(t, capturing(t, rec, srv.URL), http.MethodPost, srv.URL, body, nil)
+			e := rec.Recent(1)[0]
+			for of, got := range map[string]string{"request": e.RequestBody, "response": e.ResponseBody} {
+				if strings.Contains(got, "LEAK") || !strings.Contains(got, pad) || len(got) > limit || !e.Truncated {
+					t.Errorf("%s, a value of %d bytes: truncated %v, %s body of %d bytes ends %q", name, size, e.Truncated, of, len(got), got[max(0, len(got)-60):])
+				}
+			}
+		}
+	}
+
+	srv := echo(t, "answer: released-val and the rest")
+	rec := releasing("released-value")
+	resp, err := capturing(t, rec, srv.URL).Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(resp.Body, make([]byte, len("answer: released-val"))); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if e := rec.Recent(1)[0]; e.ResponseBody != "answer: ***" {
+		t.Errorf("a body closed within a released value is stored as %q", e.ResponseBody)
+	}
+}
+
+// MaxBodyBytes bounds what is stored, which masking and the replacement of invalid
+// UTF-8 can make longer than what was sent. Truncated says that some is missing.
+func TestStoredBodyIsWithinItsLimitAfterMasking(t *testing.T) {
+	for _, c := range []struct {
+		body  string
+		limit int
+		want  string
+		cut   bool
+	}{
+		{"token=x", 9, "token=***", false},
+		{"token=x", 8, "token=**", true},
+		{"token=x", 7, "token=*", true},
+		{"plain", 5, "plain", false},
+		{"plain", 4, "plai", true},
+		{"ab\xff", 5, "ab\uFFFD", false},
+		{"ab\xff", 4, "ab", true},
+		{"ab\xff", 3, "ab", true},
+		{"né", 3, "né", false},
+		{"né", 2, "n", true},
+		{"token=" + strings.Repeat("x", 100), 20, "token=***", true}, // too long only as it was sent
+	} {
+		plain, answering := echo(t, "ok"), echo(t, c.body)
+		for of, run := range map[string]struct {
+			url, sent string
+			stored    func(inspect.Exchange) string
+		}{
+			"request":  {plain.URL, c.body, func(e inspect.Exchange) string { return e.RequestBody }},
+			"response": {answering.URL, "", func(e inspect.Exchange) string { return e.ResponseBody }},
+		} {
+			rec := inspect.NewRecorder(inspect.Options{Bodies: true, MaxBodyBytes: c.limit})
+			send(t, capturing(t, rec, run.url), http.MethodPost, run.url, run.sent, nil)
+			if e := rec.Recent(1)[0]; run.stored(e) != c.want || e.Truncated != c.cut {
+				t.Errorf("%s body %.20q within %d bytes is %q, truncated %v; want %q, %v", of, c.body, c.limit, run.stored(e), e.Truncated, c.want, c.cut)
+			}
+		}
 	}
 }
 

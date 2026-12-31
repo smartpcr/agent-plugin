@@ -30,7 +30,7 @@ type Exchange struct {
 	ResponseBody  string `json:"responseBody,omitempty"`
 	RequestBytes  int64  `json:"requestBytes"`
 	ResponseBytes int64  `json:"responseBytes"`
-	// Truncated: a body was longer than its stored prefix.
+	// Truncated: a body, or its masked text, was longer than Options.MaxBodyBytes.
 	Truncated bool   `json:"truncated,omitempty"`
 	Err       string `json:"err,omitempty"`
 }
@@ -243,7 +243,8 @@ func (r *Recorder) Observe(kind string, req *http.Request) func(*http.Response, 
 }
 
 // overlap is how far past MaxBodyBytes a prefix is held until it is masked, so that
-// a released value across the limit is recognised.
+// what stands across the limit is mostly seen whole. A released value may be longer;
+// masker.body masks the part of one that is held.
 const overlap = 16 << 10
 
 // tap counts the bytes of one body as they pass and holds its prefix, raw, until
@@ -255,6 +256,7 @@ type tap struct {
 	mu     sync.Mutex
 	n      int64
 	prefix []byte
+	eof    bool // n is the whole body
 }
 
 func (r *Recorder) tap() *tap {
@@ -270,7 +272,7 @@ func (r *Recorder) tap() *tap {
 func (t *tap) over(body io.ReadCloser, ended func(error)) io.ReadCloser {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.n, t.prefix = 0, nil
+	t.n, t.prefix, t.eof = 0, nil, false
 	return &tapped{ReadCloser: body, tap: t, ended: ended}
 }
 
@@ -280,7 +282,8 @@ func (t *tap) read(m masker) (n int64, body string, cut bool) {
 	if t.keep == 0 {
 		return t.n, "", false
 	}
-	return t.n, m.body(t.prefix, t.limit), t.n > int64(t.limit)
+	body, cut = m.body(t.prefix, t.limit, t.eof && t.n == int64(len(t.prefix)))
+	return t.n, body, cut || t.n > int64(t.limit)
 }
 
 type tapped struct {
@@ -297,6 +300,7 @@ func (b *tapped) Read(p []byte) (int, error) {
 	if room := b.tap.keep - len(b.tap.prefix); room > 0 {
 		b.tap.prefix = append(b.tap.prefix, p[:min(n, room)]...)
 	}
+	b.tap.eof = b.tap.eof || err == io.EOF
 	b.tap.mu.Unlock()
 	if err == io.EOF {
 		b.end(nil)

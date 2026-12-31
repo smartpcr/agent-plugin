@@ -11,7 +11,7 @@ import (
 
 var (
 	// part is one field of a multipart form: its headers, its name, its value.
-	part = regexp.MustCompile(`(?is)(content-disposition:\s*form-data;[^\r\n]*?\bname="?([^"\r\n;]*)"?[^\r\n]*(?:\r?\n[^\r\n]+)*\r?\n\r?\n)(.*?)(\r?\n--|$)`)
+	part = regexp.MustCompile(`(?is)(content-disposition:\s*form-data;[^\r\n]*?\bname=(?:"((?:\\.|[^"\\\r\n])*)"?|([^\s;"]*))[^\r\n]*(?:\r?\n[^\r\n]+)*\r?\n\r?\n)(.*?)(\r?\n--|$)`)
 	// element is an XML start tag and the text behind it.
 	element = regexp.MustCompile(`(?s)(<([\w:.-]+)(?:\s[^<>]*)?>)(<!\[CDATA\[.*?(?:\]\]>|$)|[^<]+)`)
 	address = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>\\]+`)
@@ -31,16 +31,18 @@ func (m masker) text(s string) string {
 	if json.Valid([]byte(s)) {
 		return m.values(m.fields(s))
 	}
+	// First, so that no rule below takes a released value apart.
+	s = m.values(s)
 	if eq := strings.Index(s, "="); eq >= 0 && !strings.ContainsAny(s, " \t\r\n\"'<>") {
 		if at := strings.Index(s, "://"); at < 0 || at > eq {
-			return m.query(s)
+			return m.form(s)
 		}
 	}
 	s = replace(part, s, func(p []string) string {
-		if !sensitive(p[2]) {
+		if !sensitive(p[2] + p[3]) {
 			return p[0]
 		}
-		return p[1] + Masked + p[4]
+		return p[1] + Masked + p[5]
 	})
 	s = replace(element, m.fields(s), func(p []string) string {
 		if !sensitive(p[2]) || strings.TrimSpace(p[3]) == "" {
@@ -184,10 +186,20 @@ func unescape(raw string) string {
 	})
 }
 
-// query masks a query or a form. A parameter reaches to the next &, whatever other
-// punctuation its value holds.
+// form masks a form or a fragment, which may also be an address without a scheme,
+// from its path on: that path is then no part of the first parameter's name.
+func (m masker) form(s string) string {
+	at := strings.IndexAny(s, "?#")
+	if at < 0 || s[0] != '/' || strings.ContainsAny(s[:at], "=&") {
+		return m.query(s)
+	}
+	return m.pairs(m.written(s[:at])) + s[at:at+1] + m.query(s[at+1:])
+}
+
+// query masks a query or a form. A parameter reaches to the next &, and its name to
+// the first =, whatever other punctuation they hold, encoded or not.
 func (m masker) query(s string) string {
-	params := strings.Split(s, "&")
+	params := strings.Split(m.values(s), "&")
 	for i, kv := range params {
 		name, value, found := strings.Cut(kv, "=")
 		if !found {
@@ -195,18 +207,16 @@ func (m masker) query(s string) string {
 		}
 		decodedName, err := url.QueryUnescape(name)
 		decoded, verr := url.QueryUnescape(value)
-		// A form may stand behind an address without a scheme.
-		decodedName = decodedName[strings.LastIndexAny(decodedName, "?#")+1:]
 		switch {
 		case value == "":
-			params[i] = m.values(kv)
+			params[i] = m.written(kv)
 		case err != nil || verr != nil || sensitive(decodedName) || m.credential(decoded):
 			params[i] = Masked
 			if found {
-				params[i] = m.values(name) + "=" + Masked
+				params[i] = m.written(name) + "=" + Masked
 			}
 		default:
-			params[i] = m.values(kv)
+			params[i] = m.written(kv)
 		}
 	}
 	return strings.Join(params, "&")

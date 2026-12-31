@@ -3,8 +3,10 @@ package inspect
 import (
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 )
@@ -35,11 +37,35 @@ func (m masker) values(s string) string {
 
 // holds reports whether s, as written or percent-decoded, has a released value.
 func (m masker) holds(s string) bool {
-	if len(m.released.Occurrences(s)) > 0 {
-		return true
+	return slices.ContainsFunc([]string{s, unpercent(s), unpercent(strings.ReplaceAll(s, "+", " "))}, func(s string) bool {
+		return len(m.released.Occurrences(s)) > 0
+	})
+}
+
+var percent = regexp.MustCompile(`%[0-9a-fA-F]{2}`)
+
+// unpercent is s percent-decoded; what is no escape stays.
+func unpercent(s string) string {
+	return percent.ReplaceAllStringFunc(s, func(e string) string {
+		if d, err := url.PathUnescape(e); err == nil {
+			return d
+		}
+		return e
+	})
+}
+
+// written masks the released values in s, which may be percent-encoded; it is
+// decoded only when one shows in no other way.
+func (m masker) written(s string) string {
+	s = m.values(s)
+	if !m.holds(s) {
+		return s
 	}
-	q, err := url.QueryUnescape(s)
-	return err == nil && q != s && len(m.released.Occurrences(q)) > 0
+	q := unpercent(s)
+	if masked := m.values(q); masked != q {
+		return masked
+	}
+	return Masked
 }
 
 // url masks an address, absolute or not: its user, its parameters by name, and each
@@ -48,11 +74,7 @@ func (m masker) url(u *url.URL) string {
 	if u == nil {
 		return ""
 	}
-	path := u.EscapedPath()
-	if m.holds(path) || m.values(u.Path) != u.Path {
-		path = m.values(u.Path)
-	}
-	path = m.pairs(path)
+	path := m.pairs(m.written(u.EscapedPath()))
 	var b strings.Builder
 	if u.Scheme != "" {
 		b.WriteString(u.Scheme + ":")
@@ -69,7 +91,7 @@ func (m masker) url(u *url.URL) string {
 		b.WriteString("?" + m.query(u.RawQuery))
 	}
 	if u.Fragment != "" {
-		b.WriteString("#" + m.query(u.EscapedFragment()))
+		b.WriteString("#" + m.form(u.EscapedFragment()))
 	}
 	return b.String()
 }
@@ -84,7 +106,7 @@ func (m masker) address(v string) string {
 	}
 	v = userinfo.ReplaceAllString(v, "${1}"+Masked+"@")
 	before, query, found := strings.Cut(v, "?")
-	before = m.values(m.pairs(before))
+	before = m.pairs(m.written(before))
 	if !found {
 		return before
 	}
@@ -109,15 +131,80 @@ func (m masker) header(h http.Header) map[string][]string {
 	return out
 }
 
-// body masks the first limit bytes of raw. A released value across the limit is
-// taken whole, so that no part of it is left unmasked.
-func (m masker) body(raw []byte, limit int) string {
+// body is the masked text of raw, at most limit bytes of it; cut says that some was
+// left out. Unless raw is a whole body, it may end within a released value, and then
+// the start of that value is masked. The limit applies to what masking made, which
+// can be longer than what was sent.
+func (m masker) body(raw []byte, limit int, whole bool) (body string, cut bool) {
 	s := string(raw)
-	cut := min(limit, len(s))
-	for _, o := range m.released.Occurrences(s) {
-		if o.Offset < cut && o.Offset+o.Length > cut {
-			cut = o.Offset + o.Length
+	if !whole {
+		s = m.brokenOff(s)
+	}
+	if !utf8.ValidString(s) {
+		// A released value may itself be no UTF-8.
+		s = strings.ToValidUTF8(m.values(s), "\uFFFD")
+	}
+	s = m.text(s)
+	if len(s) <= limit {
+		return s, false
+	}
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
+	}
+	return s[:limit], true
+}
+
+// spellings undo, one after the other, the ways a body may write a value: a JSON
+// string, also one within another, and a form. Each finds an escape that the end of
+// the text cuts as well.
+var spellings = []struct {
+	escape *regexp.Regexp
+	decode func(string) string
+}{
+	{cutEscape, unescape},
+	{cutEscape, unescape},
+	{regexp.MustCompile(`%[0-9a-fA-F]{2}|%[0-9a-fA-F]?$|\+`), func(e string) string { return unpercent(strings.ReplaceAll(e, "+", " ")) }},
+}
+
+var cutEscape = regexp.MustCompile(`(?s)(?:\\u[0-9a-fA-F]{4})+|\\(?:u[0-9a-fA-F]{0,3})?$|\\.`)
+
+// brokenOff masks the released value that the end of s goes through.
+func (m masker) brokenOff(s string) string {
+	at := m.released.CutAt(s)
+	text := s
+	from := make([]int, len(s)+1) // of each byte of text, its offset in s
+	for i := range from {
+		from[i] = i
+	}
+	for _, sp := range spellings {
+		escapes := sp.escape.FindAllStringIndex(text, -1)
+		if escapes == nil {
+			continue
+		}
+		var b strings.Builder
+		var origin []int
+		done := 0
+		for _, e := range escapes {
+			b.WriteString(text[done:e[0]])
+			origin = append(origin, from[done:e[0]]...)
+			done = e[1]
+			d := sp.decode(text[e[0]:e[1]])
+			if done == len(text) && d == text[e[0]:] {
+				break // cut
+			}
+			b.WriteString(d)
+			for range len(d) {
+				origin = append(origin, from[e[0]])
+			}
+		}
+		b.WriteString(text[done:])
+		text, from = b.String(), append(origin, from[done:]...)
+		if i := m.released.CutAt(text); i < len(text) {
+			at = min(at, from[i])
 		}
 	}
-	return m.text(strings.ToValidUTF8(s[:cut], "\uFFFD"))
+	if at == len(s) {
+		return s
+	}
+	return s[:at] + Masked
 }
