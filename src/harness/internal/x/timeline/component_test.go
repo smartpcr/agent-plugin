@@ -143,7 +143,7 @@ func writes() []fakemodel.Turn {
 // of it made anyway is refused by the executor; when the tree unloads, the same
 // call works again.
 //
-//dsh:test DH-T-XINSPECT-8
+//dsh:test DH-T-XINSPECT-9
 func TestTodoWriteIsRefusedUntilTheTreeUnloads(t *testing.T) {
 	r := newRig(t, append(writes(), writes()...)...)
 	lead := r.agent("lead", 0, agent.Ref{})
@@ -165,7 +165,7 @@ func TestTodoWriteIsRefusedUntilTheTreeUnloads(t *testing.T) {
 // An agent created while the tree is loading is both announced and listed: the
 // unload still gives it its todo list back.
 //
-//dsh:test DH-T-XINSPECT-8
+//dsh:test DH-T-XINSPECT-9
 func TestAnAgentCreatedDuringTheLoadGetsItsTodoListBack(t *testing.T) {
 	r := newRig(t)
 	r.timeline.Dispose()
@@ -191,7 +191,7 @@ func TestAnAgentCreatedDuringTheLoadGetsItsTodoListBack(t *testing.T) {
 // The step view a call runs with may be older than the task tree: the hiding
 // does not reach it, so the guard refuses the call.
 //
-//dsh:test DH-T-XINSPECT-8
+//dsh:test DH-T-XINSPECT-9
 func TestTheGuardRefusesATodoWriteAdmittedBeforeTheTree(t *testing.T) {
 	r := newRig(t)
 	r.timeline.Dispose()
@@ -214,7 +214,8 @@ func TestTheGuardRefusesATodoWriteAdmittedBeforeTheTree(t *testing.T) {
 
 // A subagent has no task tree: it keeps its todo list and is not offered the
 // tree's tools.
-// //dsh:test DH-T-XINSPECT-8
+//
+//dsh:test DH-T-XINSPECT-9
 func TestASubagentPlansWithItsTodoList(t *testing.T) {
 	r := newRig(t, writes()...)
 	lead := r.agent("lead", 0, agent.Ref{})
