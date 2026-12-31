@@ -307,6 +307,52 @@ func TestWhatIsSaidDuringCompositionIsInTheNextReport(t *testing.T) {
 	})
 }
 
+// A fork's first report covers the fork's own work: nothing said before the cut,
+// reported by the source or not, is sent again.
+//
+//dsh:test DH-T-XINSPECT-8
+func TestAForksFirstReportLeavesOutTheSourcesWork(t *testing.T) {
+	path := temphome.New(t).DB()
+	clock.Run(t, func(t *testing.T) {
+		scripted := tkmodel.NewScripted(t, tkmodel.Answer("The source's report."), tkmodel.Answer("The fork's report."))
+		g := start(t, path, report.Config{Reports: true, RollupFactors: []int{}}, probe{inner: scripted, check: func(context.Context) {}})
+		h := must(g.svc.Create(bg, nil, session.CreateOptions{Scope: scope.Key{}}))
+		work(h, 1, "reported before the fork")
+		clock.Advance(15 * time.Minute)
+		clock.Settle()
+		must(h.CloseOpen(bg, surface.CauseInterrupted))
+		work(h, 2, "unreported before the fork")
+		cut := event.Seq(h.Len()) - 1
+		f, _, err := g.svc.Fork(bg, nil, session.ForkOptions{Source: h.ID(), Through: cut})
+		if err != nil {
+			t.Fatal(err)
+		}
+		must(h.CloseOpen(bg, surface.CauseInterrupted))
+
+		clock.Advance(time.Minute)
+		began := time.Now().UnixMilli()
+		work(f, 3, "said in the fork")
+		clock.Advance(15 * time.Minute)
+		clock.Settle()
+
+		var rqs []timeline.ReportRequest
+		for _, r := range stored(path, f.ID()) {
+			if r.Seq > cut && r.Type == timeline.ReportRequestType.Name() {
+				rqs = append(rqs, decode[timeline.ReportRequest](t, r))
+			}
+		}
+		if len(rqs) != 1 {
+			t.Fatalf("the fork asked for %d reports, want 1", len(rqs))
+		}
+		if rq := rqs[0]; rq.From <= cut || rq.Start != began || !strings.Contains(rq.Prompt, "said in the fork") || strings.Contains(rq.Prompt, "before the fork") {
+			t.Errorf("the fork's first report covers events from %d and time from %d, want after %d and from %d:\n%s", rq.From, rq.Start, cut, began, rq.Prompt)
+		}
+		must(0, f.Close(bg))
+		must(0, h.Close(bg))
+		g.stop()
+	})
+}
+
 // Every level is at most MaxInterval, the base one also when nothing is rolled up.
 //
 //dsh:test DH-T-XINSPECT-10

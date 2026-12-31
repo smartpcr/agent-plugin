@@ -147,10 +147,11 @@ func (s *State) set(k int, f func(*Level)) {
 	s.Levels = ls
 }
 
-// Fold is the report fold. A fork starts its own report history.
+// Fold is the report fold. A fork starts its own report history, which covers
+// nothing it inherited.
 func Fold() views.Definition[State] {
 	return views.Definition[State]{
-		Key: FoldKey, Version: 3, Stored: true,
+		Key: FoldKey, Version: 4, Stored: true,
 		Types: []string{event.TurnStartType.Name(), event.TurnEndType.Name(), timeline.ReportRequestType.Name(), timeline.ReportAttemptType.Name(),
 			timeline.ReportType.Name(), event.EndSeed.Name()},
 		Init:  func(session.Header) State { return State{} },
@@ -196,7 +197,8 @@ func apply(s State, ev event.Event) (State, bool) {
 		if err != nil || p.Cause != string(surface.CauseForked) {
 			return s, false
 		}
-		return State{}, true
+		// The log up to here is the source's: the first report starts after it.
+		return State{Levels: []Level{{From: ev.Seq() + 1, Cut: ev.Seq() + 1}}}, true
 	}
 	return s, true
 }
