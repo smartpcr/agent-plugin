@@ -3,6 +3,9 @@
 package scenario
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 )
@@ -28,4 +31,33 @@ func TestOpenBrowserReleasesARealChromiumAtCleanup(t *testing.T) {
 	if _, err := Eval[bool](b, `true`); err == nil {
 		t.Fatal("the browser still answers after its sub-test ended: OpenBrowser registered no release")
 	}
+}
+
+// OpenFeedbackForm presses the button once, only when nothing covers it, and
+// not again while the form is open, which would close it.
+func TestOpenFeedbackFormPressesOnceAndOnlyAReachableButton(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, `<!doctype html><button id="feedback-open" popovertarget="feedback-dialog" onclick="window.presses = (window.presses || 0) + 1"><span>Feedback</span></button>`+
+			`<div id="feedback-dialog" popover>form</div><div id="cover" style="position:fixed;inset:0"></div>`)
+	}))
+	t.Cleanup(srv.Close)
+	b := OpenBrowser(t, filepath.Join(t.TempDir(), "profile"))
+	if err := b.Navigate(srv.URL); err != nil {
+		t.Fatal(err)
+	}
+	check := func(when string, open bool, presses int) {
+		t.Helper()
+		got, err := Eval[bool](b, OpenFeedbackForm())
+		n, nerr := Eval[int](b, `window.presses || 0`)
+		if err != nil || nerr != nil || got != open || n != presses {
+			t.Fatalf("%s: open %v after %d presses (%v, %v), want %v after %d", when, got, n, err, nerr, open, presses)
+		}
+	}
+	check("with the button covered", false, 0)
+	if _, err := Eval[bool](b, `(document.querySelector('#cover').remove(), true)`); err != nil {
+		t.Fatal(err)
+	}
+	check("with the button free", true, 1)
+	check("with the form open", true, 1)
 }

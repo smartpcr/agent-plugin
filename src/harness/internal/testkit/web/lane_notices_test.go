@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -171,6 +172,15 @@ func TestLaneSignInNotice(t *testing.T) {
 	}
 }
 
+// startUploadLane is startLane with session upload enabled to /session-upload of
+// the endpoint at url, its one turn answered with reply.
+func startUploadLane(t *testing.T, url, reply string) *laneRun {
+	t.Helper()
+	return startLaneEdits(t, "    - id: otlplog\n      name: host.otlplog\n    - id: upload\n      name: session.upload\n",
+		"- id: sharing\n  merge:\n    kinds:\n      session-upload:\n        enabled: true\n        endpoint: "+strconv.Quote(url+"/session-upload")+"\n",
+		nil, nil, laneText("m1", reply))
+}
+
 // feedbackSend is the preview's confirming button.
 const feedbackSend = `#feedback-result #feedback-upload button[type=submit]`
 
@@ -213,11 +223,9 @@ func TestLaneFeedbackDialogFitsItsWindow(t *testing.T) {
 	}))
 	t.Cleanup(sink.Close)
 	long := strings.Repeat("unbroken-", 400) + "\n\n" + strings.Repeat("A line of the session's upload preview.\n\n", 60)
-	r := startLaneEdits(t, "    - id: otlplog\n      name: host.otlplog\n    - id: upload\n      name: session.upload\n",
-		"- id: sharing\n  merge:\n    kinds:\n      session-upload:\n        enabled: true\n        endpoint: "+strconv.Quote(sink.URL+"/session-upload")+"\n",
-		nil, nil, laneText("m1", long))
+	r := startUploadLane(t, sink.URL, long)
 	// A page's stream draws the header's controls once as it opens, which replaces
-	// an open feedback form by a closed one.
+	// the feedback button; an open feedback form stays (hx-preserve).
 	if err := r.b.BeforeEachDocument(`document.addEventListener('htmx:oobAfterSwap', (e) => { if (e.detail.target.id === 'shell-header') window.headerDrawn = true; })`); err != nil {
 		t.Fatal(err)
 	}
@@ -282,5 +290,119 @@ func TestLaneFeedbackDialogFitsItsWindow(t *testing.T) {
 	}
 	if len(posts) != 1 || posts[0][0] != '2' {
 		t.Errorf("uploads authorised by the click: %v, want one answered 2xx", posts)
+	}
+}
+
+// feedbackState is what the feedback form shows: Digest is the preview's, or
+// the result's once the preview was sent; Count is the preview's records.
+type feedbackState struct {
+	Open   bool
+	Text   string
+	Attach bool
+	Digest string
+	Count  string
+	Sent   string
+}
+
+const feedbackProbe = `(() => {
+  const d = document.querySelector('#feedback-dialog'), res = d.querySelector('#feedback-result'), up = res.querySelector('#feedback-upload');
+  return { Open: d.matches(':popover-open'), Text: d.querySelector('#feedback-text').value, Attach: d.querySelector('#feedback-attach').checked,
+    Digest: (up || res).dataset.digest || '', Count: up?.dataset.count || '', Sent: res.dataset.sent || '' };
+})()`
+
+// TestLaneFeedbackDialogSurvivesARedraw is P-281 (2): each connect of a page's
+// stream draws the header again, and an open feedback form keeps its text, its
+// preview, its running upload and its result through it. Without hx-preserve on
+// the form it fails at the first check after a redraw.
+func TestLaneFeedbackDialogSurvivesARedraw(t *testing.T) {
+	besideAnother(t)
+	// Every upload the host makes, its answer held until release.
+	uploads, answer := make(chan string, 16), make(chan struct{})
+	release := sync.OnceFunc(func() { close(answer) })
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, rq *http.Request) {
+		_, _ = io.Copy(io.Discard, rq.Body)
+		uploads <- rq.Method + " " + rq.URL.Path
+		select {
+		case <-answer:
+		case <-rq.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, "{}")
+	}))
+	t.Cleanup(sink.Close)
+	defer release()
+	r := startUploadLane(t, sink.URL, "Ready.")
+	// The stream's first draw of the header is over before the form opens, so
+	// each draw below is one this test asked for.
+	if err := r.b.BeforeEachDocument(`document.addEventListener('htmx:oobAfterSwap', (e) => { if (e.detail.target.id === 'shell-header') window.headerDrawn = true; })`); err != nil {
+		t.Fatal(err)
+	}
+	r.open(t)
+	r.send(t, "Are you ready?")
+	r.waitFor(t, "the turn's end", idle)
+	r.waitFor(t, "the stream's draw of the header", `window.headerDrawn`)
+	do := func(what string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	state := func() feedbackState {
+		t.Helper()
+		s, err := scenario.Eval[feedbackState](r.b, feedbackProbe)
+		do("read the feedback form", err)
+		return s
+	}
+	redrawn := func(when string, want feedbackState) {
+		t.Helper()
+		r.redraw(t, "#feedback-open")
+		if got := state(); got != want {
+			t.Fatalf("after a redraw of the header %s the feedback form is %+v, want %+v", when, got, want)
+		}
+	}
+
+	served, err := scenario.Eval[string](r.b, `document.querySelector('#feedback-dialog').getAttribute('hx-preserve') ?? 'none'`)
+	do("read the served form", err)
+	t.Logf("feedback form served: hx-preserve=%s", served)
+
+	r.waitFor(t, "the open feedback form", scenario.OpenFeedbackForm())
+	do("write the feedback", r.b.SendKeys("#feedback-text", "lane feedback"))
+	do("attach the session", r.b.Click("#feedback-attach"))
+	want := feedbackState{Open: true, Text: "lane feedback", Attach: true}
+	redrawn("with a remark written", want)
+
+	do("submit the feedback", r.b.Click("#feedback-submit"))
+	// htmx wires the new form up as the swap settles; a click before that is a plain submit.
+	r.waitFor(t, "the upload preview", `!!document.querySelector('`+feedbackSend+`') && !document.querySelector('#feedback-dialog .htmx-added')`)
+	preview := state()
+	if n, err := strconv.Atoi(preview.Count); err != nil || n == 0 || preview.Digest == "" {
+		t.Fatalf("the preview names no records or no digest: %+v", preview)
+	}
+	want.Digest, want.Count, want.Sent = preview.Digest, preview.Count, "false"
+	redrawn("with the preview shown", want)
+
+	do("click Send", r.b.Click(feedbackSend))
+	select {
+	case got := <-uploads:
+		if got != "POST /session-upload" {
+			t.Errorf("the upload is %q", got)
+		}
+	case <-time.After(laneWait):
+		t.Fatal("no upload arrived after Send")
+	}
+	r.waitFor(t, "the running upload's status", `!document.querySelector('#feedback-upload') && !!document.querySelector('#feedback-result').dataset.digest`)
+	want.Count = ""
+	redrawn("while the upload is held", want)
+	release()
+	r.waitFor(t, "the upload's end", `document.querySelector('#feedback-result')?.dataset.sent === 'true'`)
+	want.Sent = "true"
+	if got := state(); got != want {
+		t.Fatalf("after the upload the feedback form is %+v, want %+v", got, want)
+	}
+
+	redrawn("with the result shown", want)
+	if n := len(uploads); n != 0 {
+		t.Errorf("one click on Send made %d uploads, want 1", n+1)
 	}
 }
