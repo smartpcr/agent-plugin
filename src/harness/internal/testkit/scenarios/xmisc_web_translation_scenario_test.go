@@ -424,10 +424,19 @@ const (
 // accepts is the row's reason "preflight: service:tls-proxy: ...".
 func xmiscProxyStart(t *testing.T, input, proxy, log string) {
 	t.Helper()
+	if err := xmiscProxyUp(t, need(t, input, "the recording proxy"), proxy, log); err != nil {
+		scenario.Cause(t, "preflight: service:tls-proxy: "+err.Error())
+		t.Fatal("preflight: service:tls-proxy failed")
+	}
+}
+
+// xmiscProxyUp is xmiscProxyStart of the command itself, returning why the proxy
+// is not up.
+func xmiscProxyUp(t *testing.T, command, proxy, log string) error {
+	t.Helper()
 	u, err := url.Parse(proxy)
 	if err != nil || u.Hostname() == "" {
-		scenario.Cause(t, fmt.Sprintf("preflight: service:tls-proxy: the address %q names no host (%v)", proxy, err))
-		t.Fatal("preflight: service:tls-proxy failed")
+		return fmt.Errorf("the address %q names no host (%v)", proxy, err)
 	}
 	addr := u.Host
 	if u.Port() == "" {
@@ -437,7 +446,7 @@ func xmiscProxyStart(t *testing.T, input, proxy, log string) {
 		}
 		addr = net.JoinHostPort(u.Hostname(), port)
 	}
-	startShellTree(t, expand(need(t, input, "the recording proxy"), map[string]string{"log": log}))
+	startShellTree(t, expand(command, map[string]string{"log": log}))
 	var lastErr error
 	if !xmiscPoll(xmiscProxyReady, func() bool {
 		c, err := net.DialTimeout("tcp", addr, 5*time.Second)
@@ -448,9 +457,9 @@ func xmiscProxyStart(t *testing.T, input, proxy, log string) {
 		_ = c.Close()
 		return true
 	}) {
-		scenario.Cause(t, fmt.Sprintf("preflight: service:tls-proxy: %s did not accept a connection within %s (%v)", addr, xmiscProxyReady, lastErr))
-		t.Fatal("preflight: service:tls-proxy failed")
+		return fmt.Errorf("%s did not accept a connection within %s (%v)", addr, xmiscProxyReady, lastErr)
 	}
+	return nil
 }
 
 // xmiscPoll calls done every 200ms until it holds, reporting false when within

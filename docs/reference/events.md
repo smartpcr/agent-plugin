@@ -82,7 +82,7 @@ Generated from the event registry (event.Default) by `go -C src/harness generate
 | `timeline/reply` | 1 | ignorable, no-sources, detached |  | `sha256:6f30895af4182e87917505f2181949fb5f9243826d3de3ff4f1e43c73cc58e82` |
 | `timeline/report` | 1 | ignorable, no-sources, detached |  | `sha256:3a1bc7896dc3876d358aac01c83a2d047b19b685f980695b1d6d12cf0f002627` |
 | `timeline/report-attempt` | 1 | ignorable, no-sources, detached |  | `sha256:492fe173a91fe34dc8c24dee6dd4fbcfd39ac4af457fa74bec778d8ea4a41395` |
-| `timeline/report-request` | 1 | ignorable, no-sources, detached |  | `sha256:eee44d7ce52c4408efa4798a637378f16f17ba8e61a4405862ac21b6c8ac2a8f` |
+| `timeline/report-request` | 1 | ignorable, no-sources, detached |  | `sha256:49adffca74001bc3f0eda6d53dd6a4cd17081374b92b1848d4daf8d975890be2` |
 | `timeline/select` | 1 | ignorable, no-sources, detached |  | `sha256:9c0108e3fcf2f247ab75593a2791b2ac4a89cc4f0d4deecb4f935da4734991cc` |
 | `timeline/tree` | 1 | ignorable, no-sources, detached |  | `sha256:6c0b8cdbaefca32116f7c71281c63092b94935fe7b70106c23f8eed854ecef35` |
 | `todo/write` | 1 |  |  | `sha256:1fa32b8f989bfff2edc57897f82d2a9564868b86d8bb67ac93d9c8f7e6516527` |

@@ -231,16 +231,7 @@ func TestModelTranslatesReasoning(t *testing.T) {
 // client sends when nothing is translated.
 func xmisc1Preflight(t *testing.T, bin, model, ca string, env []string, capture *xmiscCapture) []string {
 	t.Helper()
-	layer := need(t, "DSH_SCENARIO_PREFLIGHT_LAYER", "a headless layer over {route} that registers the route")
-	ok := t.Run("preflight", func(t *testing.T) {
-		h := startSDK(t, bin, env, []string{"--layer", writeLayer(t, expand(layer, map[string]string{"route": claudeCodeRoute.ID, "ca": ca}))})
-		sid := h.create(t, &protocol.ModelRoute{Provider: claudeCodeRoute.ID, Model: model})
-		run := h.awaitRun(t, sid, h.prompt(t, sid, "Reply with the single word ok."), 5*time.Minute)
-		if end := turnEnd(t, inRun(h.history(t, sid), run.FirstSeq, run.LastSeq)); end.Reason.Kind != "completed" {
-			t.Fatalf("the tiny completion ended %+v", end.Reason)
-		}
-	})
-	if !ok {
+	if !xmisc1Completes(t, bin, model, ca, env) {
 		scenario.Cause(t, "preflight: service:model-route-claude-code: one tiny completion did not complete")
 		t.Fatal("preflight: service:model-route-claude-code failed")
 	}
@@ -250,6 +241,21 @@ func xmisc1Preflight(t *testing.T, bin, model, ca string, env []string, capture 
 		t.Fatal("preflight: service:tls-proxy failed")
 	}
 	return xmisc1ClientTexts(qs)
+}
+
+// xmisc1Completes reports whether one tiny completion on the route, with env's
+// proxy variables and on a home of its own, completes.
+func xmisc1Completes(t *testing.T, bin, model, ca string, env []string) bool {
+	t.Helper()
+	layer := need(t, "DSH_SCENARIO_PREFLIGHT_LAYER", "a headless layer over {route} that registers the route")
+	return t.Run("preflight", func(t *testing.T) {
+		h := startSDK(t, bin, env, []string{"--layer", writeLayer(t, expand(layer, map[string]string{"route": claudeCodeRoute.ID, "ca": ca}))})
+		sid := h.create(t, &protocol.ModelRoute{Provider: claudeCodeRoute.ID, Model: model})
+		run := h.awaitRun(t, sid, h.prompt(t, sid, "Reply with the single word ok."), 5*time.Minute)
+		if end := turnEnd(t, inRun(h.history(t, sid), run.FirstSeq, run.LastSeq)); end.Reason.Kind != "completed" {
+			t.Fatalf("the tiny completion ended %+v", end.Reason)
+		}
+	})
 }
 
 // xmisc1ClientTexts is the instruction-field texts (xmisc1Fields), trimmed, of

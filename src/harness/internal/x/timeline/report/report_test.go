@@ -46,14 +46,19 @@ func must[T any](v T, err error) T {
 }
 
 // probe runs check when the runtime dispatches an attempt, before the model does.
-// A call whose controls the route limits refuses is refused.
+// A call whose controls the route limits refuses is refused. prepare runs at each
+// preparation, the first of which is a report's composition.
 type probe struct {
-	inner  *tkmodel.Scripted
-	check  func(context.Context)
-	limits *llm.Route
+	inner   *tkmodel.Scripted
+	check   func(context.Context)
+	limits  *llm.Route
+	prepare func()
 }
 
 func (p probe) Prepare(ctx context.Context, r vocab.RouteID, m string, cfg vocab.CallConfig) (llm.Call, error) {
+	if p.prepare != nil {
+		p.prepare()
+	}
 	if p.limits != nil {
 		var f *vocab.Failure
 		if _, err := p.limits.Adapter.Prepare(ctx, p.limits.ID, m, cfg); errors.As(err, &f) && f.Code == vocab.CodeUnsupportedOption {
@@ -252,6 +257,73 @@ func TestAFailedReportIsSettledAndItsWindowKept(t *testing.T) {
 		}
 		g.stop()
 	})
+}
+
+// What is said while a report's request is being composed is in the next report,
+// once: a window starts at the first event the last report did not read.
+//
+//dsh:test DH-T-XINSPECT-10
+func TestWhatIsSaidDuringCompositionIsInTheNextReport(t *testing.T) {
+	path := temphome.New(t).DB()
+	clock.Run(t, func(t *testing.T) {
+		scripted := tkmodel.NewScripted(t, tkmodel.Answer("One."), tkmodel.Answer("Two."), tkmodel.Answer("Three."))
+		var h session.Handle
+		said := false
+		cfg := report.Config{Reports: true, RollupFactors: []int{}}
+		g := start(t, path, cfg, probe{inner: scripted, check: func(context.Context) {}, prepare: func() {
+			if !said {
+				said = true
+				m := must(vocab.RestoreMessage("late", vocab.RoleUser, nil, vocab.TextBlock("said meanwhile")))
+				must(h.Append(bg, must(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: m}))))
+			}
+		}})
+		h = must(g.svc.Create(bg, nil, session.CreateOptions{Scope: scope.Key{}}))
+		work(h, 1, "first")
+		for range 3 {
+			clock.Advance(15 * time.Minute)
+			clock.Settle()
+		}
+		var rqs []timeline.ReportRequest
+		for _, r := range stored(path, h.ID()) {
+			if r.Type == timeline.ReportRequestType.Name() {
+				rqs = append(rqs, decode[timeline.ReportRequest](t, r))
+			}
+		}
+		if len(rqs) != 3 || rqs[1].From != rqs[0].To || rqs[2].From != rqs[1].To {
+			t.Fatalf("windows = %+v, want each to start where the last one's read ended", rqs)
+		}
+		for i, want := range []string{"first", "said meanwhile"} {
+			for j, rq := range rqs {
+				if got := strings.Contains(rq.Prompt, want); got != (i == j) {
+					t.Errorf("report %d holds %q: %v, want it in report %d alone", j, want, got, i)
+				}
+			}
+		}
+		must(0, h.Close(bg))
+		g.stop()
+	})
+}
+
+// Every level is at most MaxInterval, the base one also when nothing is rolled up.
+//
+//dsh:test DH-T-XINSPECT-10
+func TestTheIntervalIsBounded(t *testing.T) {
+	for _, c := range []struct {
+		interval time.Duration
+		factors  []int
+		ok       bool
+	}{
+		{report.MinInterval, []int{}, true},
+		{report.MinInterval - 1, []int{}, false},
+		{report.MaxInterval, []int{}, true},
+		{report.MaxInterval + 1, []int{}, false},
+		{report.MaxInterval / 2, []int{2}, true},
+		{report.MaxInterval/2 + 1, []int{2}, false},
+	} {
+		if _, err := (report.Config{Interval: c.interval, RollupFactors: c.factors}).WithDefaults(); (err == nil) != c.ok {
+			t.Errorf("interval %v with factors %v: %v, want accepted %v", c.interval, c.factors, err, c.ok)
+		}
+	}
 }
 
 // bundled is the reports config of the shipped x.timeline bundle.

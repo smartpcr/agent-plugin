@@ -1,7 +1,7 @@
 // Package timelineui is the web surface of the task tree (DH-D-XINSPECT-4,
 // DH-D-XINSPECT-5, C225): a progress strip and a session-panel section with the
 // person's controls, the export and import of a tree, and the saved reports of
-// one day. All of it is the owner's only.
+// one day, all the owner's only; and in the transcript a card per written tree.
 package timelineui
 
 import (

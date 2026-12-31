@@ -24,6 +24,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/work"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/timeline"
@@ -77,6 +78,13 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err != nil {
 		return err
 	}
+	cards, err := transcript.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	if err := cards.Register(ctx, CardDef()); err != nil {
+		return err
+	}
 	if _, err := session.Committed.On(ctx, func(_ *cordis.Context, a session.CommittedArgs) error {
 		if strings.HasPrefix(a.Event.Type(), "timeline/") {
 			s.wake.wake(a.Session.ID())
@@ -100,7 +108,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		{Region: shell.RegionMain, ID: Name + ".strip", Order: StripOrder, Render: s.drawer(func(rq ui.Req, p Panel) (ui.SafeHTML, error) { return stripView.HTML(rq, p.strip()) })},
 		{Region: sessionpanel.RegionSection, ID: Name, Order: SectionOrder, Render: s.drawer(sectionView.HTML)},
 	})
-}, cordis.WithInject(timeline.Key.Name(), session.Key.Name(), views.Key.Name(), shell.Key.Name(), web.Key.Name(), stream.Key.Name()))
+}, cordis.WithInject(timeline.Key.Name(), session.Key.Name(), views.Key.Name(), shell.Key.Name(), web.Key.Name(), stream.Key.Name(), transcript.Key.Name()))
 
 // drawer draws the session's trees with view, for the owner on a session page.
 func (s *surface) drawer(view func(ui.Req, Panel) (ui.SafeHTML, error)) func(context.Context, ui.Req, shell.Scope, ui.SafeHTML) (ui.SafeHTML, error) {

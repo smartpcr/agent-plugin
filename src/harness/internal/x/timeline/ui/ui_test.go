@@ -23,12 +23,14 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/timeline"
 	timelineui "github.com/smartpcr/agent-plugin/src/harness/internal/x/timeline/ui"
 )
@@ -73,6 +75,7 @@ type app struct {
 	hub      stream.Hub
 	sessions session.Service
 	tree     *timeline.Service
+	cards    *transcript.Service
 	who      access.Principal
 }
 
@@ -93,6 +96,9 @@ func mount(t *testing.T) *app {
 	must(web.Key.Provide(root, a.routes))
 	must(stream.Key.Provide(root, a.hub))
 	must(timeline.Key.Provide(root, a.tree))
+	q := query.New(db)
+	a.cards = transcript.New(transcript.Options{Query: func() (*query.Service, bool) { return q, true }})
+	must(transcript.Key.Provide(root, a.cards))
 	for _, name := range []string{sessionpanel.RegionSection, shell.RegionMain} {
 		if err := a.sh.Declare(root, shell.Region{Name: name, Kind: shell.List}); err != nil {
 			t.Fatal(err)
@@ -191,6 +197,42 @@ func hasNot(t *testing.T, body string, bad ...string) {
 			t.Errorf("%q in:\n%s", w, body)
 		}
 	}
+}
+
+// Each write of the tree is its own card with the progress it recorded: a later
+// write, removing the tree and reopening the page change no earlier card.
+func TestACardKeepsTheProgressOfItsWrite(t *testing.T) {
+	a := mount(t)
+	h := a.planned("s1")
+	cards := func(lang string) []string {
+		t.Helper()
+		page := must(a.cards.Page(bg, ui.Req{Lang: lang}, "s1")).Main.String()
+		return strings.Split(page, `<section class="tl-card">`)[1:]
+	}
+	first := cards("en")
+	if len(first) != 1 {
+		t.Fatalf("%d cards after one write", len(first))
+	}
+	has(t, first[0], `Ship &lt;b&gt;it&lt;/b&gt;`, `value="25"`, "Tasks: 1 of 3 done", "Wire")
+	hasNot(t, first[0], "<b>it", "<form", "<button")
+
+	done := timeline.Tree{ID: plan.ID, Title: plan.Title, Tasks: append([]timeline.Task(nil), plan.Tasks...)}
+	for i := range done.Tasks {
+		done.Tasks[i].Status = timeline.Done
+	}
+	must(a.tree.Write(bg, h, "c2", done))
+	must(h.Append(bg, must(timeline.RemoveType.Draft(timeline.TreeRef{Tree: plan.ID}))))
+	if n := len(a.view(h).Trees); n != 0 {
+		t.Fatalf("%d trees after the removal", n)
+	}
+	both := cards("en")
+	if len(both) != 2 {
+		t.Fatalf("%d cards after two writes", len(both))
+	}
+	has(t, both[0], `value="25"`, "Tasks: 1 of 3 done", "Wire")
+	has(t, both[1], `value="100"`, "Tasks: 3 of 3 done")
+	hasNot(t, both[1], "tl-active")
+	has(t, cards("zh")[0], "已完成 1 / 3")
 }
 
 func TestDrawnTree(t *testing.T) {

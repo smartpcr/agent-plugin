@@ -79,13 +79,16 @@ type PriorityPayload struct {
 
 // ReportRequest is timeline/report-request: the exact model request of one
 // report, as data. The request sent is built from this event alone. Start and
-// End are the window it covers, in Unix milliseconds; From is the first event
-// after the last report of its level.
+// End are the window it covers, in Unix milliseconds. From is the first event
+// the last report of its level does not cover, and To the first one this request
+// does not: an event logged between the read and the request is at To or after.
+// To is left out above level 0, whose material is Sources.
 type ReportRequest struct {
 	Level  int           `json:"level"`
 	Start  int64         `json:"start"`
 	End    int64         `json:"end"`
 	From   event.Seq     `json:"from"`
+	To     event.Seq     `json:"to,omitempty"`
 	Route  vocab.RouteID `json:"route"`
 	Effort string        `json:"effort,omitempty"`
 	// MaxOutputTokens is 0 on a route that takes no output cap.

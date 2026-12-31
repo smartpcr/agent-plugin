@@ -58,8 +58,8 @@ func (c Config) WithDefaults() (Config, error) {
 	if c.RollupFactors == nil {
 		c.RollupFactors = []int{4, 4}
 	}
-	if c.Interval < MinInterval {
-		return c, fmt.Errorf("%s: interval %v is below %v", Name, c.Interval, MinInterval)
+	if c.Interval < MinInterval || c.Interval > MaxInterval {
+		return c, fmt.Errorf("%s: interval %v is not %v to %v", Name, c.Interval, MinInterval, MaxInterval)
 	}
 	for i, f := range c.RollupFactors {
 		if f < 2 || c.level(i) > MaxInterval/time.Duration(f) {
@@ -106,8 +106,10 @@ const FoldKey = "timeline-reports"
 type Level struct {
 	// Asked is the end of the last requested window, whatever became of it.
 	Asked int64 `json:"asked,omitempty"`
-	// Saved is the end of the last saved report, and From the event after its
-	// request: the next report covers from there, so also a failed one's window.
+	// Cut is the first event that request did not read.
+	Cut event.Seq `json:"cut,omitempty"`
+	// Saved is the end of the last saved report, and From the first event it does
+	// not cover: the next report covers from there, so also a failed one's window.
 	Saved int64     `json:"saved,omitempty"`
 	From  event.Seq `json:"from,omitempty"`
 }
@@ -148,7 +150,7 @@ func (s *State) set(k int, f func(*Level)) {
 // Fold is the report fold. A fork starts its own report history.
 func Fold() views.Definition[State] {
 	return views.Definition[State]{
-		Key: FoldKey, Version: 2, Stored: true,
+		Key: FoldKey, Version: 3, Stored: true,
 		Types: []string{event.TurnStartType.Name(), event.TurnEndType.Name(), timeline.ReportRequestType.Name(), timeline.ReportAttemptType.Name(),
 			timeline.ReportType.Name(), event.EndSeed.Name()},
 		Init:  func(session.Header) State { return State{} },
@@ -170,7 +172,11 @@ func apply(s State, ev event.Event) (State, bool) {
 		if err != nil {
 			return s, false
 		}
-		s.set(p.Level, func(l *Level) { l.Asked = p.End })
+		cut := p.To
+		if cut == 0 {
+			cut = ev.Seq() + 1
+		}
+		s.set(p.Level, func(l *Level) { l.Asked, l.Cut = p.End, cut })
 		s.Pending = append(slices.Clone(s.Pending), ev.Seq())
 	case timeline.ReportAttemptType.Name():
 		p, err := timeline.ReportAttemptType.As(ev)
@@ -183,7 +189,7 @@ func apply(s State, ev event.Event) (State, bool) {
 		if err != nil {
 			return s, false
 		}
-		s.set(p.Level, func(l *Level) { l.Saved, l.From = p.End, p.RequestSeq+1 })
+		s.set(p.Level, func(l *Level) { l.Saved, l.From = p.End, l.Cut })
 		s.Reports = append(slices.Clone(s.Reports), Row{Seq: ev.Seq(), Level: p.Level, Start: p.Start, End: p.End})
 	default:
 		p, err := event.EndSeed.As(ev)

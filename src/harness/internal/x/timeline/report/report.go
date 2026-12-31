@@ -341,11 +341,12 @@ func (r *Reporter) compose(ctx context.Context, s session.Session, win Window) (
 		system += "\nWrite in the language the person uses in the material."
 	}
 	var material string
+	var to event.Seq
 	var err error
 	if win.Level > 0 {
 		material, err = saved(ctx, s, win.Sources)
 	} else {
-		material, err = r.activity(ctx, s, win.From)
+		material, to, err = r.activity(ctx, s, win.From)
 	}
 	if err != nil {
 		return timeline.ReportRequest{}, err
@@ -355,7 +356,7 @@ func (r *Reporter) compose(ctx context.Context, s session.Session, win Window) (
 		return timeline.ReportRequest{}, err
 	}
 	stamp := func(ms int64) string { return time.UnixMilli(ms).UTC().Format(time.RFC3339) }
-	return timeline.ReportRequest{Level: win.Level, Start: win.Start, End: win.End, From: win.From, Route: route,
+	return timeline.ReportRequest{Level: win.Level, Start: win.Start, End: win.End, From: win.From, To: to, Route: route,
 		Effort: c.Effort, MaxOutputTokens: c.MaxOutputTokens, System: system, Sources: win.Sources,
 		Prompt: fmt.Sprintf("Period: %s to %s\n\n%s", stamp(win.Start), stamp(win.End), material)}, nil
 }
@@ -394,12 +395,13 @@ func saved(ctx context.Context, s session.Session, seqs []event.Seq) (string, er
 }
 
 // activity is the task tree, then what was said and which tools were called
-// since from. A tool's arguments and output are left out: they can be large and
-// hold what no report should repeat.
-func (r *Reporter) activity(ctx context.Context, s session.Session, from event.Seq) (string, error) {
+// since from, and the first event it did not read: the session keeps logging
+// while the request is composed. A tool's arguments and output are left out: they
+// can be large and hold what no report should repeat.
+func (r *Reporter) activity(ctx context.Context, s session.Session, from event.Seq) (string, event.Seq, error) {
 	v, _, err := r.tree.View(ctx, s)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	var head strings.Builder
 	if t, ok := v.Tree(""); ok {
@@ -411,7 +413,11 @@ func (r *Reporter) activity(ctx context.Context, s session.Session, from event.S
 	}
 	evs, err := s.Read(ctx, session.Offset(from), 0)
 	if err != nil {
-		return "", err
+		return "", 0, err
+	}
+	to := from
+	if n := len(evs); n > 0 {
+		to = evs[n-1].Seq() + 1
 	}
 	var b strings.Builder
 	say := func(who string, m vocab.Message) {
@@ -436,7 +442,7 @@ func (r *Reporter) activity(ctx context.Context, s session.Session, from event.S
 			}
 		}
 	}
-	return tail(head.String()) + "Activity:\n" + tail(b.String()), nil
+	return tail(head.String()) + "Activity:\n" + tail(b.String()), to, nil
 }
 
 // tail is the last maxMaterial/2 bytes of s, from a whole rune.

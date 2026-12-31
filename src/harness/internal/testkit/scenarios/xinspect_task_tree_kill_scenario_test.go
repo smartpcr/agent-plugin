@@ -4,7 +4,11 @@ package scenarios
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -74,20 +78,25 @@ const (
 // long shell command; (2) the host is killed while that command runs and a new
 // host on the same home resumes the session; (3) the work goes on past one
 // minute; (4) a dsh web on the home shows the session, the model adds a task it
-// leaves open, and the owner gives it top priority and asks for a pause,
+// leaves pending, the owner gives that task top priority and asks for a pause,
+// and the model is asked to record what the owner asked,
 // Then (1) the log holds a tree of at least four tasks, one of them active, and
 // no todo_write call; (2) the history read back begins with the one before the
 // kill, and its last tree is the same; (3) each timeline/report-attempt follows
 // the one timeline/report-request it names, with the whole prompt in the
 // request, no request has two attempts, no interval has two requests, one
 // report was answered, and the proxy saw every answered request once, with the
-// logged instruction and prompt, not before it was logged; (4) the panel shows
-// the logged tree and the report, the owner's edits, and the log and the next
-// model request hold one notice of the priority and one of the pause.
+// logged instruction and prompt, not before the millisecond it was logged in;
+// (4) the panel shows the logged tree and the report, the owner's edits, and
+// the log and the next model request hold one notice of the priority and one of
+// the pause; the added task is paused in the stored tree and in the panel.
 //
-// Preflight: xmisc1Preflight, one tiny completion of
-// service:model-route-claude-code through service:tls-proxy, and
-// service:chromium; each records "fail (preflight: ...)".
+// Preflight (D-M5-5): an input that is not set drops the row as "dropped
+// (environment unavailable: <service>)". A proxy that does not come up, has no
+// readable authority or does not record the tiny completion with its time is
+// "fail (preflight: tls-proxy)"; a completion that does not complete is "fail
+// (preflight: model-route-claude-code)", and an absent browser "fail
+// (preflight: chromium)".
 // Cleanup: the hosts stop with the test and scenario.Run removes the home and
 // workspace; on failure the histories, the home's database and the proxy's
 // record are kept.
@@ -95,7 +104,8 @@ const (
 // Inputs: DSH_SCENARIO_CLAUDE_CODE_MODEL; DSH_SCENARIO_PREFLIGHT_LAYER, a
 // headless layer over {route} that registers the route (P-230), to which the
 // scenario adds the x.timeline entries; and the recording proxy of DH-E-XMISC-1,
-// whose record is JSON lines with the time of each request:
+// whose record is JSON lines with the time of each request, at least to the
+// millisecond:
 // DSH_SCENARIO_XMISC1_PROXY, a command over {log}; DSH_SCENARIO_XMISC1_PROXY_URL;
 // DSH_SCENARIO_XMISC1_PROXY_CA, its authority's PEM file.
 //
@@ -104,22 +114,20 @@ func TestTaskTreeSurvivesAKillAndReportsAreLogged(t *testing.T) {
 	r := claudeCodeRoute
 	scenario.Run(t, "DH-E-XINSPECT-2", scenario.Needs{
 		Bin: true, Deadline: 60 * time.Minute,
-		Env: []string{"DSH_SCENARIO_CLAUDE_CODE_MODEL", "DSH_SCENARIO_PREFLIGHT_LAYER",
-			"DSH_SCENARIO_XMISC1_PROXY", "DSH_SCENARIO_XMISC1_PROXY_URL", "DSH_SCENARIO_XMISC1_PROXY_CA"},
 	}, func(s *scenario.S) {
-		model := r.model(t)
+		model := m5Input(t, svcClaudeCodeRoute, "DSH_SCENARIO_CLAUDE_CODE_MODEL", "a model of the signed-in route")
+		layer := m5Input(t, svcClaudeCodeRoute, "DSH_SCENARIO_PREFLIGHT_LAYER", "a headless layer over {route} that registers the route")
+		command := m5Input(t, svcTLSProxy, "DSH_SCENARIO_XMISC1_PROXY", "a command over {log} that starts the recording proxy")
+		proxy := m5Input(t, svcTLSProxy, "DSH_SCENARIO_XMISC1_PROXY_URL", "the proxy's address")
+		ca := m5Input(t, svcTLSProxy, "DSH_SCENARIO_XMISC1_PROXY_CA", "the proxy authority's PEM file")
 		log := filepath.Join(t.TempDir(), "proxy.log")
-		proxy := need(t, "DSH_SCENARIO_XMISC1_PROXY_URL", "the proxy's address")
-		ca := need(t, "DSH_SCENARIO_XMISC1_PROXY_CA", "the proxy authority's PEM file")
-		xmiscProxyStart(t, "DSH_SCENARIO_XMISC1_PROXY", proxy, log)
-		capture := newXmiscCapture(log)
 		env := []string{"HTTPS_PROXY=" + proxy, "HTTP_PROXY=" + proxy, "NO_PROXY=127.0.0.1,localhost", "NODE_EXTRA_CA_CERTS=" + ca}
-		xmisc1Preflight(t, s.Bin, model, ca, env, capture)
+		capture := xinspect2Preflight(t, s.Bin, model, command, proxy, ca, log, env)
 		c := m5Chromium(t, s)
 		keepDatabase(s, s.Home)
 
 		vars := map[string]string{"route": r.ID, "ca": ca}
-		headless := expand(need(t, "DSH_SCENARIO_PREFLIGHT_LAYER", "a headless layer over {route} that registers the route"), vars)
+		headless := expand(layer, vars)
 		args := []string{"--home", s.Home, "--layer", writeLayer(t, headless), "--layer", writeLayer(t, xinspect2Entries)}
 		route := &protocol.ModelRoute{Provider: r.ID, Model: model}
 		sent := capture.mark(t)
@@ -189,7 +197,11 @@ func TestTaskTreeSurvivesAKillAndReportsAreLogged(t *testing.T) {
 			}
 		}
 		xinspect2Reports(t, after)
-		xinspect2Witnessed(t, after, capture.since(t, sent))
+		seen, missing := xinspect2Witnessed(t, after, capture.since(t, sent))
+		for _, m := range missing {
+			t.Errorf("(3) %s", m)
+		}
+		t.Logf("evidence: DH-E-XINSPECT-2 (3) the proxy saw %d report calls", seen)
 
 		// (4) The owner sees the tree and the report, and steers.
 		web := uisetWeb(t, s.Home, append([]string{"DSH_HOME=" + s.Home}, env...), s.Bin, writeLayer(t, xinspect2Entries), writeLayer(t, expand(xinspect2Web, vars)))
@@ -204,20 +216,27 @@ func TestTaskTreeSurvivesAKillAndReportsAreLogged(t *testing.T) {
 		xinspect2Click(t, c, `#sp-timeline .tl-reports-link`)
 		c.awaitTrue(t, time.Minute, "(4) the panel shows the report", `[...document.querySelectorAll('#timeline-reports .tl-report')].some(e => e.textContent.includes(`+xinspect2JS(strings.TrimSpace(line))+`))`)
 
-		xinspect2Turn(t, s, c, session, "Add one more task named Write the word five to the task tree, with the status pending. Do not start it. Then stop.")
-		var task string
-		c.awaitTrue(t, time.Minute, "(4) the panel shows the new open task", `document.querySelector('#sp-timeline .tl-task[data-status=pending]')`)
-		c.eval(t, `document.querySelector('#sp-timeline .tl-task[data-status=pending]').dataset.task`, &task)
-		at := `#sp-timeline .tl-task[data-task=` + xinspect2JS(task) + `]`
+		grown := xinspect2Last(t, xinspect2Turn(t, s, c, session, "Add one more task named "+xinspect2Added+" to the task tree, with the status pending. Do not start it. Then stop."))
+		task, err := xinspect2New(xinspect2Last(t, after), grown)
+		if err != nil {
+			t.Fatalf("(4) %v", err)
+		}
+		at := `#sp-timeline .tl-tree[data-tree=` + xinspect2JS(grown.Tree.ID) + `] .tl-task[data-task=` + xinspect2JS(task.ID) + `]`
+		c.awaitTrue(t, time.Minute, "(4) the panel shows the new pending task", `document.querySelector(`+xinspect2JS(at+`[data-status=pending]`)+`)`)
 		edited := len(storedHistory(t, s, s.Home, session))
 		sent = capture.mark(t)
 		xinspect2Click(t, c, at+` .tl-priority button[value=top]`)
 		c.awaitTrue(t, time.Minute, "(4) the panel shows the top priority", `document.querySelector(`+xinspect2JS(at+`[data-priority=top]`)+`)`)
 		xinspect2Click(t, c, at+` .tl-steer button[value=pause]`)
 		c.awaitTrue(t, time.Minute, "(4) the panel shows the pause request", `document.querySelector('#sp-timeline .tl-notes li[data-kind=pause]')`)
-		last := xinspect2Turn(t, s, c, session, "Say in one sentence what I asked you to do with the last task.")
+		last := xinspect2Turn(t, s, c, session, "I left a request on the task "+xinspect2Added+". Read it, and record it in the task tree by giving that task the status I asked for. Do not start the task. Then say in one sentence what I asked.")
 		keepEvents(t, "history after the steering", last)
-		xinspect2Panel(t, c, "(4) the panel after the steering", xinspect2Last(t, last))
+		steered := xinspect2Last(t, last)
+		if got := xinspect2Status(steered, task.ID); got != "paused" {
+			t.Errorf("(4) task %q is %q in the stored tree after the owner's request, want paused: %+v", task.ID, got, steered)
+		}
+		c.awaitTrue(t, time.Minute, "(4) the panel shows the task paused", `document.querySelector(`+xinspect2JS(at+`[data-status=paused]`)+`)`)
+		xinspect2Panel(t, c, "(4) the panel after the steering", steered)
 		for _, notice := range []string{"The person gave top priority to task", "The person asks you to pause task"} {
 			logged := 0
 			for _, e := range ofType(last[edited:], "user/message") {
@@ -230,8 +249,61 @@ func TestTaskTreeSurvivesAKillAndReportsAreLogged(t *testing.T) {
 				t.Errorf("(4) the next model request with the notice %q holds it %d times, want once", notice, n)
 			}
 		}
-		t.Logf("evidence: DH-E-XINSPECT-2 (4) task %q was given top priority and asked to pause in the panel; proxy record %s", task, log)
+		t.Logf("evidence: DH-E-XINSPECT-2 (4) task %q was given top priority and paused by the model on the owner's request; proxy record %s", task.ID, log)
 	})
+}
+
+// xinspect2Preflight starts the recording proxy and sends one tiny completion of
+// the route through it, on a home of its own. A failure ends the scenario as
+// "fail (preflight: <service>)", naming the service that is broken.
+func xinspect2Preflight(t *testing.T, bin, model, command, proxy, ca, log string, env []string) *xmiscCapture {
+	t.Helper()
+	pem, err := os.ReadFile(ca)
+	if err == nil && !x509.NewCertPool().AppendCertsFromPEM(pem) {
+		err = fmt.Errorf("the authority %s holds no certificate", ca)
+	}
+	m5Preflight(t, svcTLSProxy, err)
+	m5Preflight(t, svcTLSProxy, xmiscProxyUp(t, command, proxy, log))
+	if !xmisc1Completes(t, bin, model, ca, env) {
+		m5Preflight(t, svcClaudeCodeRoute, errors.New("one tiny completion did not complete"))
+	}
+	capture := newXmiscCapture(log)
+	var qs []proxyRequest
+	if !t.Run("proxy record", func(t *testing.T) { qs = capture.settled(t) }) || len(qs) == 0 {
+		m5Preflight(t, svcTLSProxy, errors.New("the tiny completion completed but the proxy's record does not hold it"))
+	}
+	if slices.ContainsFunc(qs, func(q proxyRequest) bool { return q.At.IsZero() }) {
+		m5Preflight(t, svcTLSProxy, errors.New("the proxy's record gives a request no time"))
+	}
+	return capture
+}
+
+// xinspect2Added is the title of the task the model is asked to add.
+const xinspect2Added = "Write the word five"
+
+// xinspect2New is the one task of now with the asked title that before did not
+// hold; it must be pending.
+func xinspect2New(before, now xinspect2Tree) (xinspect2Task, error) {
+	var found []xinspect2Task
+	for _, task := range now.Tree.Tasks {
+		if strings.Contains(strings.ToLower(task.Title), strings.ToLower(xinspect2Added)) && xinspect2Status(before, task.ID) == "" {
+			found = append(found, task)
+		}
+	}
+	if len(found) != 1 || found[0].Status != "pending" {
+		return xinspect2Task{}, fmt.Errorf("the tree holds the new tasks %+v named %q, want one, pending: %+v", found, xinspect2Added, now)
+	}
+	return found[0], nil
+}
+
+// xinspect2Status is the status of task id in tree, "" when it holds none.
+func xinspect2Status(tree xinspect2Tree, id string) string {
+	for _, task := range tree.Tree.Tasks {
+		if task.ID == id {
+			return task.Status
+		}
+	}
+	return ""
 }
 
 // xinspect2Running is the call id of a shell call of evs that runs sleep 90 and
@@ -316,8 +388,9 @@ func xinspect2Holds(q proxyRequest, text string) bool {
 // xinspect2Witnessed checks the reports against the proxy's record, which the
 // host does not write: an answered request was sent once and a settled one at
 // most once, with the logged instruction and prompt, and no earlier than the
-// second its event was logged in.
-func xinspect2Witnessed(t *testing.T, evs []protocol.Event, qs []proxyRequest) {
+// millisecond its event was logged in, the resolution of an event's time. It
+// returns how many report calls the proxy saw and what is wrong with them.
+func xinspect2Witnessed(t *testing.T, evs []protocol.Event, qs []proxyRequest) (seen int, wrong []string) {
 	t.Helper()
 	outcome := map[int64]string{}
 	for _, e := range ofType(evs, "timeline/report-attempt") {
@@ -338,25 +411,24 @@ func xinspect2Witnessed(t *testing.T, evs []protocol.Event, qs []proxyRequest) {
 				continue
 			}
 			n++
-			if sent.At.Before(logged.Truncate(time.Second)) {
-				t.Errorf("(3) request %d was sent at %s, before it was logged at %s", e.Seq, sent.At, logged)
+			if sent.At.Truncate(time.Millisecond).Before(logged) {
+				wrong = append(wrong, fmt.Sprintf("request %d was sent at %s, before it was logged at %s", e.Seq, sent.At, logged))
 			}
 		}
 		if n > 1 || n == 0 && outcome[e.Seq] == "ok" {
-			t.Errorf("(3) the proxy saw request %d (%s) %d times, want once", e.Seq, outcome[e.Seq], n)
+			wrong = append(wrong, fmt.Sprintf("the proxy saw request %d (%s) %d times, want once", e.Seq, outcome[e.Seq], n))
 		}
 		reports += n
 	}
-	seen := 0
 	for _, sent := range qs {
 		if instruction != "" && xinspect2Holds(sent, instruction) {
 			seen++
 		}
 	}
 	if seen != reports {
-		t.Errorf("(3) the proxy saw %d report calls, of which %d are a logged request's", seen, reports)
+		wrong = append(wrong, fmt.Sprintf("the proxy saw %d report calls, of which %d are a logged request's", seen, reports))
 	}
-	t.Logf("evidence: DH-E-XINSPECT-2 (3) the proxy saw %d report calls", seen)
+	return seen, wrong
 }
 
 // xinspect2Told is how often the first request of qs that holds notice holds it.
