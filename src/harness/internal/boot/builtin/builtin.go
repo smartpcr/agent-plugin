@@ -172,6 +172,8 @@ import (
 	forgegitlab "github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/gitlab"
 	forgeui "github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks"
+	xinspect "github.com/smartpcr/agent-plugin/src/harness/internal/x/inspect"
+	inspectprofile "github.com/smartpcr/agent-plugin/src/harness/internal/x/inspect/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare"
 	xworktree "github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree"
 	worktreetools "github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree/tools"
@@ -536,7 +538,10 @@ func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computer
 //     session enters and leaves, inserted by bundles/x.worktree.yml;
 //   - x.forge.registry, x.forge.github, x.forge.gitlab, x.forge.bind and x.forge.ui
 //     (C209 to C212), the status of a session's change requests read through the
-//     user's own gh or glab, inserted by bundles/x.forge.yml.
+//     user's own gh or glab, inserted by bundles/x.forge.yml;
+//   - x.inspect.tree, x.inspect.http (DH-D-XINSPECT-1, C221) and x.inspect.profile
+//     (DH-D-XINSPECT-2, C222), the owner's inspector, inserted by
+//     bundles/x.inspect.yml.
 func X() []catalog.Item {
 	return append([]catalog.Item{
 		browsercdp.Item(),
@@ -555,7 +560,8 @@ func X() []catalog.Item {
 		{Name: forgegitlab.Name, Component: forgegitlab.Component, Config: reflect.TypeFor[forgecli.Config]()},
 		{Name: forgebind.Name, Component: forgebind.Component, Config: reflect.TypeFor[forgebind.Config](), Provides: []string{forgebind.Key.Name()}},
 		forgeui.Item(),
-	}, loops()...)
+		inspectprofile.Item(),
+	}, append(xinspect.Items(), loops()...)...)
 }
 
 // Sandbox is the sandbox family's items: the resolver, whose item comes from ops,

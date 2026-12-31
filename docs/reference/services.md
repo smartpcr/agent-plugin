@@ -320,6 +320,9 @@ Every component a layer may name, the config type it takes, the services it prov
 | `x.forge.registry` | `forge.Config` | `forge` |  | all |
 | `x.forge.ui` | `forgeui.Config` |  |  | all |
 | `x.hooks` | `hooks.Config` | `x.hooks` |  | all |
+| `x.inspect.http` | `inspect.HTTPConfig` |  |  | all |
+| `x.inspect.profile` | `profile.Config` |  |  | all |
+| `x.inspect.tree` | `inspect.TreeConfig` |  |  | all |
 | `x.oar` | `oar.Config` |  |  | all |
 | `x.ralph` | `ralph.Config` |  |  | all |
 | `x.session-share` | `sessionshare.Config` | `x.session-share` |  | all |

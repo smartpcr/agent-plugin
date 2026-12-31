@@ -1180,6 +1180,28 @@ No fields.
 | `toolAliases` | object |  |  |  |
 | `bash` | string |  |  |  |
 
+## x.inspect.http
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `maxExchanges` | integer |  |  |  |
+| `maxTotalBytes` | integer |  |  |  |
+| `bodies` | boolean |  |  |  |
+| `maxBodyBytes` | integer |  |  |  |
+
+## x.inspect.profile
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `enabled` | boolean |  |  |  |
+| `maxSeconds` | integer |  |  |  |
+
+## x.inspect.tree
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `maxTreeNodes` | integer |  |  |  |
+
 ## x.oar
 
 | Field | Kind | Required | Live | Secret |

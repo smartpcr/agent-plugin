@@ -131,6 +131,9 @@ var codes = map[herr.Reason]int{
 	"inspect/unknown-target":   Invalid,
 	"inspect/invalid-input":    Invalid,
 	"inspect/unavailable":      Unavailable,
+	"inspect/local-only":       Denied,
+	"inspect/busy":             Busy,
+	"inspect/too-large":        Limit,
 
 	"egress/ca-unreadable":             Config,
 	"egress/not-permitted":             Denied,
