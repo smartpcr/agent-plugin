@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chromedp/cdproto"
 	cdpbrowser "github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/inspector"
@@ -125,6 +126,10 @@ type Browser struct {
 	allocCancel context.CancelFunc
 	closeOnce   sync.Once
 	closeErr    error
+
+	// found, nil outside this package's tests, runs in each try of a press
+	// after its element is found and before the element's node id is used.
+	found func()
 
 	mu      sync.Mutex
 	closing bool
@@ -477,31 +482,98 @@ func (b *Browser) WaitVisible(sel string) error {
 	return chromedp.Do(b.ctx, chromedp.WaitVisible(chromedp.CSS(sel)))
 }
 
-// Click clicks the first element matching the CSS selector sel.
+// pressBound bounds the further tries of one press, the waits for its element
+// included, from the first try that lost the element's node.
+const pressBound = 10 * time.Second
+
+// nodeLost reports whether err is the DevTools error of a node id that is no
+// longer valid: the page moved or replaced the element after it was found.
+// Other DevTools errors share the code, so the message counts too.
+func nodeLost(err error) bool {
+	var e *cdproto.Error
+	return errors.As(err, &e) && e.Code == -32000 && e.Message == "Could not find node with given id"
+}
+
+// pressAgain runs try, which finds sel and presses it, and runs it again while
+// it ends with nodeLost, for at most bound after the first such error. That
+// error cannot follow a press: chromedp names the node only to scroll to it,
+// measure it or focus it (or to set a file input's file, its one call), and
+// sends the press by coordinates and the keys to the focus. Any other error
+// may follow one, so it is returned as it is.
+func pressAgain(ctx context.Context, sel string, bound time.Duration, try func(context.Context) error) error {
+	err := try(ctx)
+	if !nodeLost(err) {
+		return err
+	}
+	bctx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	lost := err
+	for tries := 2; ; tries++ {
+		err := try(bctx)
+		if nodeLost(err) {
+			lost = err
+			if bctx.Err() == nil {
+				continue
+			}
+		} else if !errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+		if ctx.Err() != nil || bctx.Err() == nil {
+			return err
+		}
+		return fmt.Errorf("browser: press %s: gave up after %d tries, %s after a redraw first took its node: %w", sel, tries, bound, lost)
+	}
+}
+
+// press runs the press act of the element matching sel, and again when a redraw
+// took the element's node (pressAgain).
+func (b *Browser) press(sel string, act chromedp.Action[chromedp.Void]) error {
+	return pressAgain(b.ctx, sel, pressBound, func(ctx context.Context) error { return chromedp.Do(ctx, act) })
+}
+
+// afterFound is the query option that calls b.found.
+func (b *Browser) afterFound() chromedp.QueryOption {
+	return chromedp.After(func(context.Context, *chromedp.Target, []*chromedp.Node) error {
+		if b.found != nil {
+			b.found()
+		}
+		return nil
+	})
+}
+
+// Click clicks the first element matching the CSS selector sel once it is
+// visible, with the mouse at its centre. When the page redraws the element
+// between finding and pressing it, Click finds it again and presses it, for at
+// most pressBound; it never presses twice.
 func (b *Browser) Click(sel string) error {
-	return chromedp.Do(b.ctx, chromedp.Click(chromedp.CSS(sel)))
+	return b.press(sel, chromedp.Click(chromedp.CSS(sel), b.afterFound()))
 }
 
 // MiddleClick clicks the first visible element matching sel with the middle
-// mouse button, as a user closing a tab does.
+// mouse button, as a user closing a tab does. It finds a redrawn element again
+// as Click does.
 func (b *Browser) MiddleClick(sel string) error { return b.clickWith(sel, chromedp.ButtonMiddle) }
 
 // RightClick clicks the first visible element matching sel with the right
-// mouse button, which opens a context menu.
+// mouse button, which opens a context menu. It finds a redrawn element again as
+// Click does.
 func (b *Browser) RightClick(sel string) error { return b.clickWith(sel, chromedp.ButtonRight) }
 
 func (b *Browser) clickWith(sel string, button chromedp.MouseOption) error {
-	return chromedp.Do(b.ctx, chromedp.QueryAfter(chromedp.CSS(sel), func(ctx context.Context, t *chromedp.Target, nodes []*chromedp.Node) (chromedp.Void, error) {
+	return b.press(sel, chromedp.QueryAfter(chromedp.CSS(sel), func(ctx context.Context, t *chromedp.Target, nodes []*chromedp.Node) (chromedp.Void, error) {
 		if len(nodes) == 0 {
 			return chromedp.Void{}, fmt.Errorf("no %s", sel)
 		}
 		return chromedp.MouseClickNode(nodes[0], button)(ctx, t)
-	}, chromedp.NodeVisible))
+	}, chromedp.NodeVisible, b.afterFound()))
 }
 
-// SendKeys focuses the first element matching sel and types text into it.
+// SendKeys focuses the first element matching sel once it is visible and types
+// text into it. When the page redraws the element between finding and focusing
+// it, which is before the first key, SendKeys finds it again as Click does; it
+// never types text twice.
 func (b *Browser) SendKeys(sel, text string) error {
-	return chromedp.Do(b.ctx, chromedp.SendKeys(chromedp.CSS(sel), text))
+	return b.press(sel, chromedp.SendKeys(chromedp.CSS(sel), text, b.afterFound()))
 }
 
 // The keys Press and SendKeys take, so a caller drives the keyboard without
