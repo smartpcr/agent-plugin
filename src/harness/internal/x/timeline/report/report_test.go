@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -47,12 +48,14 @@ func must[T any](v T, err error) T {
 
 // probe runs check when the runtime dispatches an attempt, before the model does.
 // A call whose controls the route limits refuses is refused. prepare runs at each
-// preparation, the first of which is a report's composition.
+// preparation: a report's composition makes the first, its call the second. cap
+// bounds the route's calls in flight.
 type probe struct {
 	inner   *tkmodel.Scripted
 	check   func(context.Context)
 	limits  *llm.Route
 	prepare func()
+	cap     int
 }
 
 func (p probe) Prepare(ctx context.Context, r vocab.RouteID, m string, cfg vocab.CallConfig) (llm.Call, error) {
@@ -93,7 +96,7 @@ func start(t *testing.T, path string, cfg report.Config, model probe) rig {
 	t.Helper()
 	root := cordis.New()
 	rt := llm.New(llm.WithInterception(root))
-	tkmodel.RegisterRoute(t, rt, llm.Route{ID: route, Adapter: model, Models: []llm.Model{{Name: "m1"}}})
+	tkmodel.RegisterRoute(t, rt, llm.Route{ID: route, Adapter: model, Models: []llm.Model{{Name: "m1"}}, MaxConcurrent: model.cap})
 	reg := views.New()
 	st := must(sqlite.Open(bg, path))
 	svc := session.NewService(root, st, session.Config{Folder: reg})
@@ -466,6 +469,108 @@ func TestNoReportWhileIdle(t *testing.T) {
 				clock.Settle()
 				if n := len(scripted.Attempts()); n != c.want {
 					t.Errorf("%d calls, want %d", n, c.want)
+				}
+				for _, h := range hs {
+					must(0, h.Close(bg))
+				}
+				g.stop()
+			})
+		})
+	}
+}
+
+// A turn that ends while a report is prepared sends none: during the composition
+// nothing is logged; once the request is logged, while its call is prepared or
+// waits for the route, it is settled cancelled. The next turn's report covers the
+// same work.
+//
+//dsh:test DH-T-XINSPECT-10
+func TestNoReportWhenTheTurnEndsBeforeDispatch(t *testing.T) {
+	request, attempt := timeline.ReportRequestType.Name(), timeline.ReportAttemptType.Name()
+	for name, c := range map[string]struct {
+		// endAt is the preparation the turns end in; 0 is the first call, which
+		// holds the route's only slot while the second session's call waits.
+		endAt          int64
+		sessions, sent int
+		// logged is what the sessions hold after the turns ended.
+		logged []string
+	}{
+		"while it is composed":          {endAt: 1, sessions: 1},
+		"while its call is prepared":    {endAt: 2, sessions: 1, logged: []string{request, attempt}},
+		"while its call waits its turn": {sessions: 2, sent: 1, logged: []string{request, request, attempt, attempt, timeline.ReportType.Name()}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := temphome.New(t).DB()
+			clock.Run(t, func(t *testing.T) {
+				var script []tkmodel.Script
+				for range c.sent + 1 {
+					script = append(script, tkmodel.Answer("One."))
+				}
+				scripted := tkmodel.NewScripted(t, script...)
+				var hs []session.Handle
+				var ended atomic.Bool
+				end := func() {
+					ended.Store(true)
+					for _, h := range hs {
+						must(h.CloseOpen(bg, surface.CauseInterrupted))
+					}
+				}
+				var prepared atomic.Int64
+				g := start(t, path, report.Config{Reports: true, RollupFactors: []int{}}, probe{inner: scripted, cap: 1,
+					prepare: func() {
+						if prepared.Add(1) == c.endAt {
+							end()
+						}
+					},
+					check: func(context.Context) {
+						if !ended.Load() {
+							time.Sleep(time.Second)
+							end()
+						}
+					}})
+				for range c.sessions {
+					h := must(g.svc.Create(bg, nil, session.CreateOptions{Scope: scope.Key{}}))
+					hs = append(hs, h)
+					work(h, 1, "go")
+				}
+				clock.Advance(15*time.Minute + 2*time.Second)
+				clock.Settle()
+				if n := len(scripted.Attempts()); n != c.sent {
+					t.Errorf("%d calls, want %d", n, c.sent)
+				}
+				var logged []string
+				unsent, cancelled := hs[0], 0
+				for _, h := range hs {
+					for _, r := range stored(path, h.ID()) {
+						logged = append(logged, r.Type)
+						if r.Type == attempt {
+							if a := decode[timeline.ReportAttempt](t, r); a.Outcome == timeline.OutcomeCancelled && a.ErrorClass == "idle" && a.Usage == nil {
+								unsent = h
+								cancelled++
+							}
+						}
+					}
+				}
+				slices.Sort(logged)
+				want := slices.Sorted(slices.Values(c.logged))
+				if !slices.Equal(logged, want) || len(c.logged) > 0 && cancelled != 1 {
+					t.Fatalf("the sessions hold %q with %d cancelled as idle, want %q", logged, cancelled, want)
+				}
+
+				// A report that was never asked for is overdue when the next turn starts.
+				work(unsent, 2, "more")
+				if cancelled > 0 {
+					clock.Advance(15 * time.Minute)
+				}
+				clock.Settle()
+				var last timeline.ReportRequest
+				for _, r := range stored(path, unsent.ID()) {
+					if r.Type == request {
+						last = decode[timeline.ReportRequest](t, r)
+					}
+				}
+				if !strings.Contains(last.Prompt, "Person: go") || !strings.Contains(last.Prompt, "Person: more") {
+					t.Errorf("the next report covers %q, want the work of both turns", last.Prompt)
 				}
 				for _, h := range hs {
 					must(0, h.Close(bg))

@@ -120,6 +120,81 @@ func TestXinspect2WitnessedOrdersByTheMillisecond(t *testing.T) {
 	}
 }
 
+// A run whose last report sums up earlier ones is witnessed as a whole: each
+// call is matched with the request of its own level, and one that matches none
+// is wrong whichever level it is of.
+func TestXinspect2WitnessedMatchesEveryLevel(t *testing.T) {
+	logged := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	base, rollup := "Write a report.\nBe brief.", "Write a report.\nBe brief.\nSum up the earlier reports."
+	var evs []protocol.Event
+	event := func(kind string, data any) {
+		b, err := json.Marshal(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		evs = append(evs, protocol.Event{Seq: int64(len(evs)), Type: kind, Time: logged.Format(time.RFC3339Nano), Data: b})
+	}
+	call := func(system, prompt string) proxyRequest {
+		b, err := json.Marshal(map[string]any{"system": system, "messages": []map[string]string{{"role": "user", "content": prompt}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return proxyRequest{At: logged.Add(time.Millisecond), Body: string(b)}
+	}
+	for i, q := range []xinspect2Request{{System: base, Prompt: "Period: 1"}, {System: base, Prompt: "Period: 2"}, {Level: 1, System: rollup, Prompt: "Period: 1 to 2"}} {
+		event("timeline/report-request", q)
+		event("timeline/report-attempt", xinspect2Attempt{RequestSeq: int64(2 * i), Outcome: "ok"})
+	}
+	one, two, sum := call(base, "Period: 1"), call(base, "Period: 2"), call(rollup, "Period: 1 to 2")
+	chat := call("You are an agent.", "Do this task.")
+	for _, c := range []struct {
+		name, want string
+		seen       int
+		qs         []proxyRequest
+	}{
+		{"every level", "", 3, []proxyRequest{chat, one, two, sum}},
+		{"the rollup is missing", "request 4 (ok) 0 times", 2, []proxyRequest{one, two}},
+		{"a base report is missing", "request 2 (ok) 0 times", 2, []proxyRequest{one, sum}},
+		{"a base report is sent twice", "request 0 (ok) 2 times", 4, []proxyRequest{one, one, two, sum}},
+		{"a base report is not logged", "not a logged request's", 4, []proxyRequest{one, two, sum, call(base, "Period: 9")}},
+		{"a rollup is not logged", "not a logged request's", 4, []proxyRequest{one, two, sum, call(rollup, "Period: 9")}},
+	} {
+		seen, wrong := xinspect2Witnessed(t, evs, c.qs)
+		if got := strings.Join(wrong, "; "); seen != c.seen || (got == "") != (c.want == "") || !strings.Contains(got, c.want) {
+			t.Errorf("%s: saw %d, %q, want %d, %q", c.name, seen, got, c.seen, c.want)
+		}
+	}
+}
+
+// The notice must be in the conversation's first request after the edit: one
+// that tells it later, and another caller's request that holds it, do not count.
+func TestXinspect2ToldReadsTheNextRequestOfTheConversation(t *testing.T) {
+	const notice = "The person asks you to pause task"
+	request := func(tools, content string) proxyRequest {
+		return proxyRequest{Body: `{"tools":[` + tools + `],"messages":[{"role":"user","content":[{"type":"text","text":"` + content + `"}]}]}`}
+	}
+	const tree = `{"name":"mcp__dsh__bash"},{"name":"mcp__dsh__timeline_tree"}`
+	told, untold := request(tree, "Go on. "+notice+" s5."), request(tree, "Go on.")
+	report, ping := request("", "Person: "+notice+" s5."), proxyRequest{Method: "GET"}
+	for _, c := range []struct {
+		name string
+		qs   []proxyRequest
+		want int
+		ok   bool
+	}{
+		{"in the next request", []proxyRequest{told, told}, 1, true},
+		{"after other traffic", []proxyRequest{ping, report, told}, 1, true},
+		{"only in a later request", []proxyRequest{untold, told}, 0, true},
+		{"only in a report before it", []proxyRequest{report, untold}, 0, true},
+		{"twice", []proxyRequest{request(tree, notice+". "+notice)}, 2, true},
+		{"no request of the conversation", []proxyRequest{ping, report}, 0, false},
+	} {
+		if n, err := xinspect2Told(c.qs, notice); n != c.want || (err == nil) != c.ok {
+			t.Errorf("%s: %d, %v, want %d", c.name, n, err, c.want)
+		}
+	}
+}
+
 // The task that is steered is the one the model added when asked, not another
 // pending one.
 func TestXinspect2NewIsTheAddedTask(t *testing.T) {

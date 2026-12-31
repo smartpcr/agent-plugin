@@ -34,7 +34,10 @@ const maxMaterial = 64 << 10
 // retry is the wait after a due report whose request could not be logged.
 const retry = time.Minute
 
-var errOnce = errors.New("timeline: one attempt per report request")
+var (
+	errOnce = errors.New("timeline: one attempt per report request")
+	errIdle = errors.New("timeline: the turn ended before the report was sent")
+)
 
 // Reporter runs the schedule of every root session while it is attached.
 type Reporter struct {
@@ -197,9 +200,11 @@ func (r *Reporter) run(w *worker) {
 }
 
 // report logs the request that is due once a call may run, sends what the log
-// holds and settles it; nothing when the turn ended during the wait. An
-// error means no request was logged; every logged request is settled here
-// unless the session is closed, and then by the next holder.
+// holds and settles it; nothing when the turn ended during the wait or the
+// composition. A turn that ends after the request was logged and before it is
+// sent settles it cancelled. An error means no request was logged; every logged
+// request is settled here unless the session is closed, and then by the next
+// holder.
 func (r *Reporter) report(w *worker) error {
 	select {
 	case r.sem <- struct{}{}:
@@ -223,12 +228,12 @@ func (r *Reporter) report(w *worker) error {
 	if err != nil {
 		return err
 	}
-	rec, err := w.sess.Append(w.ctx, d)
-	if err != nil {
+	seq, logged, err := r.log(w, d)
+	if err != nil || !logged {
 		return err
 	}
 	started := time.Now()
-	a := timeline.ReportAttempt{RequestSeq: rec.Seq}
+	a := timeline.ReportAttempt{RequestSeq: seq}
 	var body string
 	if _, err := w.sess.Flush(w.ctx); err != nil {
 		a.Outcome, a.ErrorClass = timeline.OutcomeFailed, "flush"
@@ -238,7 +243,7 @@ func (r *Reporter) report(w *worker) error {
 	a.DurationMs = time.Since(started).Milliseconds()
 	var rep *timeline.Report
 	if a.Outcome == timeline.OutcomeOK {
-		rep = &timeline.Report{RequestSeq: rec.Seq, Level: win.Level, Start: win.Start, End: win.End, Body: body, Sources: win.Sources}
+		rep = &timeline.Report{RequestSeq: seq, Level: win.Level, Start: win.Start, End: win.End, Body: body, Sources: win.Sources}
 	}
 	if err := r.settle(w.sess, a, rep); err != nil {
 		slog.Warn("a report was not settled", "component", Name, "session", w.sess.ID(), "err", err)
@@ -246,7 +251,28 @@ func (r *Reporter) report(w *worker) error {
 	return nil
 }
 
-// send makes the one attempt of the logged request a.RequestSeq.
+// log appends the request d while a turn is open: at the head the turn was seen
+// open at, so a turn that ends meanwhile leaves nothing logged.
+func (r *Reporter) log(w *worker, d event.Draft) (seq event.Seq, logged bool, err error) {
+	for {
+		head := w.sess.Len()
+		st, err := r.State(w.ctx, w.sess)
+		if err != nil || !st.Open {
+			return 0, false, err
+		}
+		rs, err := w.sess.AppendGroupAt(w.ctx, head, []event.Draft{d})
+		if errors.Is(err, session.ErrMoved) && w.ctx.Err() == nil {
+			continue
+		}
+		if err != nil {
+			return 0, false, err
+		}
+		return rs[0].Seq, true, nil
+	}
+}
+
+// send makes the one attempt of the logged request a.RequestSeq, unless the turn
+// has ended by the time the provider would be called.
 func (r *Reporter) send(w *worker, a *timeline.ReportAttempt) string {
 	req, err := w.sess.RequestFrom(a.RequestSeq)
 	if err != nil {
@@ -255,14 +281,25 @@ func (r *Reporter) send(w *worker, a *timeline.ReportAttempt) string {
 	}
 	ctx, cancel := context.WithTimeout(w.ctx, r.cfg.Timeout)
 	defer cancel()
+	idle := false
 	var got *llm.Attempt
-	_, err = r.rt.CompleteModel(ctx, "", req, llm.AttemptSinkFunc(func(at llm.Attempt) error {
+	_, err = r.rt.CompleteModel(llm.BeforeDispatch(ctx, func() error {
+		st, err := r.State(ctx, w.sess)
+		if err == nil && !st.Open {
+			idle, err = true, errIdle
+		}
+		return err
+	}), "", req, llm.AttemptSinkFunc(func(at llm.Attempt) error {
 		got = &at
 		if !at.Succeeded() {
 			return errOnce
 		}
 		return nil
 	}))
+	if idle {
+		a.Outcome, a.ErrorClass = timeline.OutcomeCancelled, "idle"
+		return ""
+	}
 	if got != nil {
 		a.Usage, a.ServedBy = got.Usage, got.ServedBy
 	}

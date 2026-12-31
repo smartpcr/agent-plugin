@@ -245,8 +245,8 @@ func TestTaskTreeSurvivesAKillAndReportsAreLogged(t *testing.T) {
 			if logged != 1 {
 				t.Errorf("(4) the log holds the notice %q %d times, want once", notice, logged)
 			}
-			if n := xinspect2Told(capture.since(t, sent), notice); n != 1 {
-				t.Errorf("(4) the next model request with the notice %q holds it %d times, want once", notice, n)
+			if n, err := xinspect2Told(capture.since(t, sent), notice); err != nil || n != 1 {
+				t.Errorf("(4) the next model request of the conversation holds the notice %q %d times (%v), want once", notice, n, err)
 			}
 		}
 		t.Logf("evidence: DH-E-XINSPECT-2 (4) task %q was given top priority and paused by the model on the owner's request; proxy record %s", task.ID, log)
@@ -388,8 +388,11 @@ func xinspect2Holds(q proxyRequest, text string) bool {
 // xinspect2Witnessed checks the reports against the proxy's record, which the
 // host does not write: an answered request was sent once and a settled one at
 // most once, with the logged instruction and prompt, and no earlier than the
-// millisecond its event was logged in, the resolution of an event's time. It
-// returns how many report calls the proxy saw and what is wrong with them.
+// millisecond its event was logged in, the resolution of an event's time. The
+// instruction differs by level, so a report call is one that holds the opening
+// line of any logged instruction; each is counted once, for the one request
+// whose whole instruction and prompt it holds. It returns how many report calls
+// the proxy saw and what is wrong with them.
 func xinspect2Witnessed(t *testing.T, evs []protocol.Event, qs []proxyRequest) (seen int, wrong []string) {
 	t.Helper()
 	outcome := map[int64]string{}
@@ -397,48 +400,73 @@ func xinspect2Witnessed(t *testing.T, evs []protocol.Event, qs []proxyRequest) (
 		a := xinspect2Decode[xinspect2Attempt](t, e)
 		outcome[a.RequestSeq] = a.Outcome
 	}
-	instruction, reports := "", 0
+	type request struct {
+		xinspect2Request
+		seq    int64
+		opens  string
+		logged time.Time
+		calls  int
+	}
+	var requests []*request
 	for _, e := range ofType(evs, "timeline/report-request") {
-		q := xinspect2Decode[xinspect2Request](t, e)
-		instruction = q.System
 		logged, err := time.Parse(time.RFC3339Nano, e.Time)
 		if err != nil {
 			t.Fatalf("the time of event %d: %v", e.Seq, err)
 		}
-		n := 0
-		for _, sent := range qs {
-			if !xinspect2Holds(sent, q.System) || !xinspect2Holds(sent, q.Prompt) {
-				continue
-			}
-			n++
-			if sent.At.Truncate(time.Millisecond).Before(logged) {
-				wrong = append(wrong, fmt.Sprintf("request %d was sent at %s, before it was logged at %s", e.Seq, sent.At, logged))
-			}
-		}
-		if n > 1 || n == 0 && outcome[e.Seq] == "ok" {
-			wrong = append(wrong, fmt.Sprintf("the proxy saw request %d (%s) %d times, want once", e.Seq, outcome[e.Seq], n))
-		}
-		reports += n
+		q := &request{xinspect2Request: xinspect2Decode[xinspect2Request](t, e), seq: e.Seq, logged: logged}
+		q.opens, _, _ = strings.Cut(strings.TrimSpace(q.System), "\n")
+		requests = append(requests, q)
 	}
 	for _, sent := range qs {
-		if instruction != "" && xinspect2Holds(sent, instruction) {
-			seen++
+		if !slices.ContainsFunc(requests, func(q *request) bool { return q.opens != "" && xinspect2Holds(sent, q.opens) }) {
+			continue
+		}
+		seen++
+		// One level's text may begin with another's: the longest is the call's.
+		var q *request
+		for _, r := range requests {
+			if xinspect2Holds(sent, r.System) && xinspect2Holds(sent, r.Prompt) && (q == nil || len(r.System)+len(r.Prompt) > len(q.System)+len(q.Prompt)) {
+				q = r
+			}
+		}
+		if q == nil {
+			wrong = append(wrong, fmt.Sprintf("the report call sent at %s is not a logged request's", sent.At))
+			continue
+		}
+		q.calls++
+		if sent.At.Truncate(time.Millisecond).Before(q.logged) {
+			wrong = append(wrong, fmt.Sprintf("request %d was sent at %s, before it was logged at %s", q.seq, sent.At, q.logged))
 		}
 	}
-	if seen != reports {
-		wrong = append(wrong, fmt.Sprintf("the proxy saw %d report calls, of which %d are a logged request's", seen, reports))
+	for _, q := range requests {
+		if q.calls > 1 || q.calls == 0 && outcome[q.seq] == "ok" {
+			wrong = append(wrong, fmt.Sprintf("the proxy saw request %d (%s) %d times, want once", q.seq, outcome[q.seq], q.calls))
+		}
 	}
 	return seen, wrong
 }
 
-// xinspect2Told is how often the first request of qs that holds notice holds it.
-func xinspect2Told(qs []proxyRequest, notice string) int {
+// xinspect2Told is how often the conversation's first model request in qs holds
+// notice. That request is the first that offers the model the task tree's tool:
+// a report, a title and the client's own traffic offer none, and a report's
+// material can hold the notice.
+func xinspect2Told(qs []proxyRequest, notice string) (int, error) {
 	for _, q := range qs {
-		if n := strings.Count(strings.Join(xmiscStrings(q.Body), "\n"), notice); n > 0 {
-			return n
+		var body struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		}
+		if json.Unmarshal([]byte(q.Body), &body) != nil || len(body.Tools) == 0 {
+			continue
+		}
+		for _, tool := range body.Tools {
+			if strings.HasSuffix(tool.Name, "timeline_tree") {
+				return strings.Count(strings.Join(xmiscStrings(q.Body), "\n"), notice), nil
+			}
 		}
 	}
-	return 0
+	return 0, fmt.Errorf("none of the %d requests offers the task tree's tool", len(qs))
 }
 
 // xinspect2Last is the last tree written in evs.
