@@ -18,6 +18,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/clock"
 	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/core"
@@ -413,33 +414,52 @@ func TestOnlyAPriorityChangeIntoOrOutOfTopIsTold(t *testing.T) {
 	}
 }
 
-// After the unload no goroutine of the component remains and the steps of a live
-// agent, whose tree is still unfinished, queue no more reminders.
+// goroutines are the stacks of the goroutines in the test's bubble once each of
+// them waits, and their number.
+func goroutines(t *testing.T) (int, string) {
+	t.Helper()
+	clock.Settle()
+	buf := make([]byte, 1<<20)
+	stacks := string(buf[:runtime.Stack(buf, true)])
+	n := strings.Count(stacks, "synctest bubble")
+	if n == 0 {
+		t.Fatalf("the stacks do not name the test's own bubble:\n%s", stacks)
+	}
+	return n, stacks
+}
+
+// After the unload no goroutine or timer of the component remains and the steps
+// of a live agent, whose tree is still unfinished, queue no more reminders.
 //
 //dsh:test DH-T-XINSPECT-9
 func TestTheUnloadEndsTheReminder(t *testing.T) {
-	read, other := step(timeline.ReadTool, "{}"), step(todo.ToolName, todos)
-	r := newRigOf(t, timeline.Config{ReminderSteps: 3}, fakemodel.Reply("ok"),
-		writeTree(timeline.Active), read, read, read, fakemodel.Reply("ok"),
-		other, other, other, fakemodel.Reply("ok"))
-	r.timeline.Dispose()
-	lead := r.agent("lead", 0, agent.Ref{})
-	r.turn(lead)
-	idle := runtime.NumGoroutine()
-	r.mount()
-	if got := r.turn(lead); len(got) != 1 {
-		t.Fatalf("while loaded the steps queued %q; want one reminder", got)
-	}
-	r.timeline.Dispose()
-	for end := time.Now().Add(5 * time.Second); runtime.NumGoroutine() > idle; time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(end) {
-			buf := make([]byte, 1<<16)
-			t.Fatalf("%d goroutines remain after the unload, want at most %d:\n%s", runtime.NumGoroutine(), idle, buf[:runtime.Stack(buf, true)])
+	clock.Run(t, func(t *testing.T) {
+		read, other := step(timeline.ReadTool, "{}"), step(todo.ToolName, todos)
+		r := newRigOf(t, timeline.Config{ReminderSteps: 3}, fakemodel.Reply("ok"),
+			writeTree(timeline.Active), read, read, read, fakemodel.Reply("ok"),
+			other, other, other, fakemodel.Reply("ok"))
+		r.timeline.Dispose()
+		lead := r.agent("lead", 0, agent.Ref{})
+		r.turn(lead)
+		idle, _ := goroutines(t)
+		r.mount()
+		if got := r.turn(lead); len(got) != 1 {
+			t.Fatalf("while loaded the steps queued %q; want one reminder", got)
 		}
-	}
-	if got := r.turn(lead); len(got) != 1 {
-		t.Errorf("after the unload the notices are %q; want no new one", got)
-	}
+		r.timeline.Dispose()
+		// Counted before the cleanup unloads the root, which could end a leftover.
+		if n, stacks := goroutines(t); n > idle {
+			t.Fatalf("%d goroutines remain after the unload, want at most %d:\n%s", n, idle, stacks)
+		}
+		// A timer has no goroutine until it fires: one left behind fires here.
+		clock.Advance(24 * time.Hour)
+		if got := r.notices(lead); len(got) != 1 {
+			t.Errorf("a day after the unload the notices are %q; want no new one", got)
+		}
+		if got := r.turn(lead); len(got) != 1 {
+			t.Errorf("after the unload the notices are %q; want no new one", got)
+		}
+	})
 }
 
 // noLog takes the batch's call events: the call belongs to no step of a session.
