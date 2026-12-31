@@ -618,7 +618,7 @@ func (s *uigState) states() {
 	s.must(err)
 	mod := filepath.Join(pcgRoot, "tools/harness-gate")
 	lay, err := json.Marshal(map[string]map[string]string{"Replace": {
-		filepath.Join(mod, "closure/uigstates/main.go"): filepath.Join(pcgRoot, uigData, "states/main.go")}})
+		filepath.Join(mod, "closure/uigstates/main.go"): filepath.Join(pcgRoot, uigData, "states.go.txt")}})
 	s.must(err)
 	records, overlay := filepath.Join(pcgTmp, "records.json"), filepath.Join(pcgTmp, "overlay.json")
 	s.write(records, in)
