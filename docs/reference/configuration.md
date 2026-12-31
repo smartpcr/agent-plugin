@@ -1262,6 +1262,34 @@ No fields.
 | `maxResultBytes` | integer |  |  |  |
 | `readUserTerminals` | boolean |  |  |  |
 
+## x.timeline.reports
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `reports` | boolean | yes |  |  |
+| `interval` | string |  |  |  |
+| `rollupFactors` | array or null |  |  |  |
+| `maxConcurrent` | integer |  |  |  |
+| `timeout` | string |  |  |  |
+| `maxResponseBytes` | integer |  |  |  |
+| `reportMaxTokens` | integer |  |  |  |
+| `route` | string |  |  |  |
+| `reasoningEffort` | string |  |  |  |
+| `language` | string |  |  |  |
+| `reportGuidance` | string |  |  |  |
+| `levelGuidance` | string |  |  |  |
+
+## x.timeline.tree
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `replaceTodo` | boolean or null |  |  |  |
+| `reminderSteps` | integer |  |  |  |
+| `maxTasks` | integer |  |  |  |
+| `maxTrees` | integer |  |  |  |
+| `maxDiscussions` | integer |  |  |  |
+| `taskGuidance` | string |  |  |  |
+
 ## x.voice-input
 
 | Field | Kind | Required | Live | Secret |

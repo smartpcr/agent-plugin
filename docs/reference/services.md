@@ -91,6 +91,7 @@ A service is a key a component provides to the tree; another component injects i
 | `storage.spill` | `storage.spill` |
 | `subagent.manager` | `subagent.manager` |
 | `team.board` | `team.board` |
+| `timeline` | `x.timeline.tree` |
 | `tools` | `tools.registry` |
 | `tools.prompt` | `tools.prompt` |
 | `tools.repeat-guard` | `tools.repeat-guard` |
@@ -327,6 +328,8 @@ Every component a layer may name, the config type it takes, the services it prov
 | `x.speech.command` | `command.Config` |  |  | all |
 | `x.speech.remote` | `remote.Config` |  |  | all |
 | `x.terminal.tools` | `termtools.Config` |  |  | all |
+| `x.timeline.reports` | `report.Config` |  |  | all |
+| `x.timeline.tree` | `timeline.Config` | `timeline` |  | all |
 | `x.voice-input` | `voiceinput.Config` |  |  | all |
 | `x.webhook` | `webhook.Config` | `x.webhook`, `x.webhook.ingress` |  | all |
 | `x.webhook.github` | `github.Config` |  |  | all |

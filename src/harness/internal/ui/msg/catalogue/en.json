@@ -268,6 +268,8 @@
   "feature-guide.autoreview.description": "Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs.",
   "feature-guide.ralph": "Fresh-agent loop",
   "feature-guide.ralph.description": "Lets the model work on one objective in rounds, each with a new child agent; only your own request starts a run, and a run can use hours of model time.",
+  "feature-guide.timeline": "Weighted task tree",
+  "feature-guide.timeline.description": "The model plans in one weighted task tree instead of the todo list, kept with the session. Timed reports have a switch of their own and stay off; each one is a model call.",
   "remoteimage.load": "Load image",
   "remoteimage.failed": "The image could not be loaded.",
   "remoteimage.refused": "Not a picture this page shows (PNG, JPEG, GIF or WebP, within the size limit).",

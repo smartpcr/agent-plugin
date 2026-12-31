@@ -95,6 +95,8 @@ var optional = []struct {
 	{"x.reasoning-translation", []string{"translate.service", "translate.model", "translate.view"}},
 	// DH-D-XMISC-6 (C234): the feature guide, a skill and no tool.
 	{"x.feature-guide", []string{"x.feature-guide"}},
+	// DH-D-XINSPECT-4, -5 (C225): the task tree, and the reports with their own switch.
+	{"x.timeline", []string{"x.timeline.tree", "x.timeline.reports"}},
 }
 
 func TestOptionalBundlesAreDefaultOff(t *testing.T) {

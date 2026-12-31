@@ -75,6 +75,16 @@ Generated from the event registry (event.Default) by `go -C src/harness generate
 | `system/message` | 1 | surface |  | `sha256:0a45a9cc3ab72f1b017f35613329a2dd89d875f94110b3a21ff27c26958bf4ed` |
 | `team/mode` | 1 | no-sources, detached |  | `sha256:db12e0b46f68672bc69462dd32de1f5b1cf742569f0f50455fb420607156b895` |
 | `team/task` | 1 | no-sources, detached |  | `sha256:b59cfa37a2ad40542380e1691140c0dd0523b0f35656ca2e186e5e7dc99be7fa` |
+| `timeline/annotation` | 1 | ignorable, no-sources, detached |  | `sha256:21e83ec63870972253974637ff14563b351cba3f491e48f257c5a906b295fc2c` |
+| `timeline/delivery` | 1 | ignorable, no-sources, detached |  | `sha256:48b594fecc46dcc155f3d7b93d481d466adc11514f420e606c193c599b2a7c10` |
+| `timeline/priority` | 1 | ignorable, no-sources, detached |  | `sha256:ad3bc33fc9551e3937134839ddae66672e1d0ca4fdb7f90e3982af2260d4cfb6` |
+| `timeline/remove` | 1 | ignorable, no-sources, detached |  | `sha256:9c0108e3fcf2f247ab75593a2791b2ac4a89cc4f0d4deecb4f935da4734991cc` |
+| `timeline/reply` | 1 | ignorable, no-sources, detached |  | `sha256:6f30895af4182e87917505f2181949fb5f9243826d3de3ff4f1e43c73cc58e82` |
+| `timeline/report` | 1 | ignorable, no-sources, detached |  | `sha256:3a1bc7896dc3876d358aac01c83a2d047b19b685f980695b1d6d12cf0f002627` |
+| `timeline/report-attempt` | 1 | ignorable, no-sources, detached |  | `sha256:492fe173a91fe34dc8c24dee6dd4fbcfd39ac4af457fa74bec778d8ea4a41395` |
+| `timeline/report-request` | 1 | ignorable, no-sources, detached |  | `sha256:eee44d7ce52c4408efa4798a637378f16f17ba8e61a4405862ac21b6c8ac2a8f` |
+| `timeline/select` | 1 | ignorable, no-sources, detached |  | `sha256:9c0108e3fcf2f247ab75593a2791b2ac4a89cc4f0d4deecb4f935da4734991cc` |
+| `timeline/tree` | 1 | ignorable, no-sources, detached |  | `sha256:6c0b8cdbaefca32116f7c71281c63092b94935fe7b70106c23f8eed854ecef35` |
 | `todo/write` | 1 |  |  | `sha256:1fa32b8f989bfff2edc57897f82d2a9564868b86d8bb67ac93d9c8f7e6516527` |
 | `tool/call` | 1 |  |  | `sha256:d255258e30899141861c2d8e8d0cd803d8a59af63d4c4998f7342a95f75e0b36` |
 | `tool/disclosed` | 1 |  |  | `sha256:38d6747c9bb763ffd730fd5010c06e69cf29ad9f30b7e5ac55dfb494baf7a0b2` |

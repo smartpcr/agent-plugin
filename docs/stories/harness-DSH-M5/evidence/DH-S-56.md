@@ -13,8 +13,8 @@ Evidence record of [impl.md DH-S-56](../../../harness/impl.md#dh-s-56), a build 
 | 56.3 | DH-D-XINSPECT-3 |  |  |
 | 56.4 | DH-D-UIWORK-2 |  |  |
 | 56.5 | DH-D-UIWORK-3 |  |  |
-| 56.6 | DH-D-XINSPECT-4 |  |  |
-| 56.7 | DH-D-XINSPECT-5 |  |  |
+| 56.6 | DH-D-XINSPECT-4 |  | `internal/x/timeline`: `timeline/tree` records, `Service.View/Edit/Export/Import`, five agent tools; bundle `x.timeline`. The panel, strip and routes are not built. |
+| 56.7 | DH-D-XINSPECT-5 |  | `internal/x/timeline/report`: off by default; the request is flushed before the model call and settled by one attempt. |
 | 56.8 | DH-D-XINSPECT-6 |  |  |
 | 56.9 | DH-D-XINSPECT-7 |  |  |
 | 56.10 | -- |  |  |
