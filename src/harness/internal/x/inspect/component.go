@@ -110,11 +110,11 @@ var TreeComponent = cordis.Define(TreeName, func(ctx *cordis.Context, cfg TreeCo
 		return err
 	}
 	_, err = routes.Handle(ctx,
-		page("debug.index", IndexPath, nil, func(rq *web.Request) web.Response {
+		page(web.Route{Name: "debug.index", Pattern: IndexPath, Kind: web.Page, Access: access.Owner(), Handle: func(rq *web.Request) web.Response {
 			v := indexPage{HTTP: hasRoute(routes, HTTPPath), Profile: hasRoute(routes, ProfilePath)}
 			return web.PageView(indexView, v, title(rq, msg.InspectTitle))
-		}),
-		page("debug.tree", TreePath, nil, func(rq *web.Request) web.Response {
+		}}),
+		page(web.Route{Name: "debug.tree", Pattern: TreePath, Kind: web.Page, Access: access.Owner(), Handle: func(rq *web.Request) web.Response {
 			_ = rq.Tab().Watch(TreeTopic, TreeKey) // a page's first request has no tab: its #debug-tree-watch does
 			if u := rq.URL(); u.Query().Get("watch") != "" {
 				return web.NoContent()
@@ -124,7 +124,7 @@ var TreeComponent = cordis.Define(TreeName, func(ctx *cordis.Context, cfg TreeCo
 				return answer(v)
 			}
 			return web.PageView(treeView, v, title(rq, msg.InspectTree))
-		}))
+		}}))
 	return err
 }, cordis.WithInject(web.Key.Name()))
 
@@ -182,7 +182,7 @@ type httpQuery struct {
 // the action that clears it.
 func Routes(rec *Recorder) []web.Route {
 	return []web.Route{
-		page("debug.http", HTTPPath, new(httpQuery), func(rq *web.Request) web.Response {
+		page(web.Route{Name: "debug.http", Pattern: HTTPPath, Kind: web.Page, Access: access.Owner(), Form: new(httpQuery), Handle: func(rq *web.Request) web.Response {
 			q, _ := rq.Form().(*httpQuery)
 			if q != nil && q.ID != 0 {
 				e, ok := rec.Get(q.ID)
@@ -199,7 +199,7 @@ func Routes(rec *Recorder) []web.Route {
 				return answer(v)
 			}
 			return web.PageView(httpView, v, title(rq, msg.InspectHTTP))
-		}),
+		}}),
 		{Name: "debug.http.clear", Method: http.MethodPost, Pattern: ClearPath, Kind: web.Action, Access: access.Owner(),
 			Handle: Owner(func(*web.Request) web.Response {
 				rec.Clear()
@@ -208,8 +208,11 @@ func Routes(rec *Recorder) []web.Route {
 	}
 }
 
-func page(name, path string, form any, h func(*web.Request) web.Response) web.Route {
-	return web.Route{Name: name, Method: http.MethodGet, Pattern: path, Kind: web.Page, Access: access.Owner(), Form: form, Handle: Owner(h)}
+// page is r as an owner-only GET. Its callers write the whole literal, name and
+// kind on one line, because ui/usage's test finds the module's pages by it.
+func page(r web.Route) web.Route {
+	r.Method, r.Access, r.Handle = http.MethodGet, access.Owner(), Owner(r.Handle)
+	return r
 }
 
 // Owner is h for the owner alone; every other principal is answered 403, whatever

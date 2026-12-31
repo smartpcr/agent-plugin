@@ -1,4 +1,4 @@
-# zh: 48 namespaces, 1123 keys
+# zh: 48 namespaces, 1125 keys
 
 [attention] 3
 attention.approval
@@ -103,7 +103,7 @@ docks.tasks
 docks.tasks.none
 docks.title
 
-[feature-guide] 24
+[feature-guide] 26
 feature-guide.autoreview
 feature-guide.autoreview.description
 feature-guide.browser
