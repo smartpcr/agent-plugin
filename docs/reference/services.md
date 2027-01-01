@@ -109,6 +109,7 @@ A service is a key a component provides to the tree; another component injects i
 | `ui.shell` | `ui.shell` |
 | `ui.side` | `ui.side` |
 | `ui.theme` | `ui.theme` |
+| `ui.trajectory.values` | `ui.trajectory.values` |
 | `ui.transcript` | `ui.transcript` |
 | `update.Status` | `update.check` |
 | `watch` | `util.watch` |
@@ -294,6 +295,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `ui.theme` | `theme.Config` | `ui.theme` |  | all |
 | `ui.toolcard` |  |  |  | all |
 | `ui.trajectory` |  |  |  | all |
+| `ui.trajectory.values` | `values.Config` | `ui.trajectory.values` |  | all |
 | `ui.transcript` | `transcript.Config` | `ui.transcript` |  | all |
 | `ui.usage` |  |  |  | all |
 | `ui.workflow-run` |  |  |  | all |
@@ -322,6 +324,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `x.forge.ui` | `forgeui.Config` |  |  | all |
 | `x.hooks` | `hooks.Config` | `x.hooks` |  | all |
 | `x.inspect.http` | `inspect.HTTPConfig` |  |  | all |
+| `x.inspect.log` | `inspect.LogConfig` |  |  | all |
 | `x.inspect.profile` | `profile.Config` |  |  | all |
 | `x.inspect.tree` | `inspect.TreeConfig` |  |  | all |
 | `x.oar` | `oar.Config` |  |  | all |
@@ -331,6 +334,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `x.speech` | `core.Config` | `x.speech` |  | all |
 | `x.speech.command` | `command.Config` |  |  | all |
 | `x.speech.remote` | `remote.Config` |  |  | all |
+| `x.stats` | `struct {}` |  |  | all |
 | `x.terminal.tools` | `termtools.Config` |  |  | all |
 | `x.timeline.reports` | `report.Config` |  |  | all |
 | `x.timeline.tree` | `timeline.Config` | `timeline` |  | all |

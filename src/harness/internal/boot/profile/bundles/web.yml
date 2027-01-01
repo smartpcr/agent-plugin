@@ -250,6 +250,14 @@
     # one record's text paged in the inspector; a link in the session header.
     - id: ui.trajectory
       name: ui.trajectory
+    # The typed values of its tool records (DH-D-UIWORK-3): in memory only, while
+    # the session's agent lives and there is room; the oldest make way.
+    - id: ui.trajectory.values
+      name: ui.trajectory.values
+      config:
+        maxResultsPerSession: 1000
+        maxValueBytes: 1048576
+        maxBytesPerSession: 67108864
     # The side panel (DH-D-UISIDE-4): features register tab kinds, a person's
     # tabs per session are kept in kv ui-side, ?side=<tab> draws one in #aside.
     - id: ui.side

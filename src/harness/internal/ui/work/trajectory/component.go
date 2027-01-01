@@ -22,8 +22,10 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/chat/fileactions"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/mask"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory/values"
 )
 
 // Name is the component's catalogue name.
@@ -34,9 +36,10 @@ const HeaderOrder = 60
 
 // The route names.
 const (
-	RouteOpen   = "trajectory.open"
-	RouteRows   = "trajectory.rows"
-	RouteRecord = "trajectory.record"
+	RouteOpen     = "trajectory.open"
+	RouteRows     = "trajectory.rows"
+	RouteRecord   = "trajectory.record"
+	RouteOverview = "trajectory.overview"
 )
 
 // InspectorPageBytes is the most of a record's text one inspector page shows;
@@ -92,11 +95,12 @@ type chunk struct {
 }
 
 type pageData struct {
-	Session session.ID
-	Rows, Q string
-	Kind    string
-	Kinds   []string
-	Chunk   chunk
+	Session  session.ID
+	Overview string
+	Rows, Q  string
+	Kind     string
+	Kinds    []string
+	Chunk    chunk
 }
 
 type inspector struct {
@@ -105,6 +109,11 @@ type inspector struct {
 	Text            string
 	Earlier, Later  string
 	Back            string
+	// Value is the address of the typed value of a record that can have one. Typed
+	// says this is that value, and Absent why there is none.
+	Value  string
+	Typed  bool
+	Absent msg.Key
 }
 
 var (
@@ -112,6 +121,8 @@ var (
 		KindSystem: msg.WorkTrajKindSystem, KindContext: msg.WorkTrajKindContext, KindCompaction: msg.WorkTrajKindCompaction}
 	stateKeys = map[string]msg.Key{StateRunning: msg.WorkTrajRunning, StateDone: msg.WorkTrajDone,
 		StateFailed: msg.WorkTrajFailed, StateInterrupted: msg.WorkTrajInterrupted}
+	absentKeys = map[values.Availability]msg.Key{values.Evicted: msg.WorkTrajValueEvicted,
+		values.NotLive: msg.WorkTrajValueNotLive, values.TooLarge: msg.WorkTrajValueTooLarge}
 )
 
 func excerpt(s string) string {
@@ -154,9 +165,11 @@ var (
 		"kind":    func(k string) msg.Key { return kindKeys[k] },
 		"state":   func(s string) msg.Key { return stateKeys[s] },
 		"excerpt": excerpt,
-	}).Parse(rowTpl + chunkTpl +
+		"lane":    lane,
+	}).Parse(rowTpl + chunkTpl + overviewTpl +
 		`{{define "work/trajectory/page"}}<section class="traj" id="traj" data-session="{{.Session}}" aria-label="{{t "work.trajectory.title"}}">` +
 		`<h2 class="traj-heading">{{t "work.trajectory.title"}}</h2>` +
+		`{{template "work/trajectory/overview-pending" .Overview}}` +
 		`<form class="traj-search" role="search" method="get" action="{{.Rows}}" hx-get="{{.Rows}}" hx-target="#traj-rows" hx-swap="innerHTML">` +
 		`<input type="search" name="q" value="{{.Q}}" aria-label="{{t "work.trajectory.query"}}" placeholder="{{t "work.trajectory.query"}}"> ` +
 		`<select name="kind" aria-label="{{t "work.trajectory.kind"}}"><option value="">{{t "work.trajectory.kind.all"}}</option>` +
@@ -169,16 +182,20 @@ var (
 		// so a frame lands out of sight rather than failing for want of one.
 		`<div class="traj-stream" hidden><section id="transcript"></section><div id="transcript-live"></div><div id="stream-cursor"></div></div>{{end}}` +
 		`{{define "work/trajectory/inspector"}}<article class="traj-inspector" data-record="{{.ID}}">` +
-		`<h3><span class="traj-kind">{{t (kind .Kind)}}</span>{{if .Title}} <span class="traj-title">{{.Title}}</span>{{end}}</h3>` +
+		`<h3><span class="traj-kind">{{t (kind .Kind)}}</span>{{if .Title}} <span class="traj-title">{{.Title}}</span>{{end}}{{if .Typed}} {{t "work.trajectory.value"}}{{end}}</h3>` +
+		`{{with .Value}}<a class="traj-value" href="{{.}}" hx-get="{{.}}" hx-target="#traj-open" hx-swap="innerHTML">{{t "work.trajectory.value.show"}}</a>{{end}}` +
+		`{{if .Typed}}<a class="traj-back" href="{{.Back}}" hx-get="{{.Back}}" hx-target="#traj-open" hx-swap="innerHTML">{{t "work.trajectory.inspect"}}</a>{{end}}` +
+		`{{if .Absent}}<p class="traj-absent" role="status">{{t .Absent}}</p>{{else}}` +
 		`<p class="traj-range">{{t "work.trajectory.range" .From .To .Total}}</p>` +
 		`{{if .Earlier}}<a class="traj-page-earlier" href="{{.Earlier}}" hx-get="{{.Earlier}}" hx-target="#traj-open" hx-swap="innerHTML">{{t "work.trajectory.page-earlier"}}</a>{{end}}` +
 		`<pre class="traj-body">{{.Text}}</pre>` +
-		`{{if .Later}}<a class="traj-page-later" href="{{.Later}}" hx-get="{{.Later}}" hx-target="#traj-open" hx-swap="innerHTML">{{t "work.trajectory.page-later"}}</a>{{end}}` +
+		`{{if .Later}}<a class="traj-page-later" href="{{.Later}}" hx-get="{{.Later}}" hx-target="#traj-open" hx-swap="innerHTML">{{t "work.trajectory.page-later"}}</a>{{end}}{{end}}` +
 		`</article>{{end}}` +
 		`{{define "work/trajectory/link"}}<a class="traj-link" href="{{.}}" data-route="trajectory.open">{{t "work.trajectory.title"}}</a>{{end}}`))
 	pageView      = ui.Register[pageData]("work/trajectory/page", set)
 	chunkView     = ui.Register[chunk]("work/trajectory/chunk", set)
 	inspectorView = ui.Register[inspector]("work/trajectory/inspector", set)
+	overviewView  = ui.Register[overviewData]("work/trajectory/overview", set)
 	linkView      = ui.Register[string]("work/trajectory/link", set)
 )
 
@@ -270,7 +287,8 @@ func fail(rq *web.Request, log func(string, ...any), err error) web.Response {
 // Routes are trajectory.open (the page: the tail, or the window that holds
 // ?record=, ?turn= or ?at=), trajectory.rows (the window ?before= or ?after=
 // a position, or the records that match ?q= and ?kind=, newest first) and
-// trajectory.record (one record's text, a page from byte ?from=), each under
+// trajectory.record (one record's text, or with ?part=value the typed value its
+// call returned, a page from byte ?from=) and trajectory.overview, each under
 // the session's access rule: whoever may read the session may read its
 // trajectory.
 func Routes(r Reader, log func(string, ...any)) []web.Route {
@@ -325,7 +343,7 @@ func Routes(r Reader, log func(string, ...any)) []web.Route {
 				if err != nil {
 					return fail(rq, log, err)
 				}
-				d := pageData{Session: sid, Rows: Path(sid) + "/rows", Q: v.Get("q"), Kind: kind, Kinds: Kinds, Chunk: ch}
+				d := pageData{Session: sid, Overview: overviewPath(sid), Rows: Path(sid) + "/rows", Q: v.Get("q"), Kind: kind, Kinds: Kinds, Chunk: ch}
 				// The page's stream goes on from the head it was drawn at: replayed
 				// from the log's start, its transcript frames have no target here.
 				return web.PageView(pageView, d, ui.Page{Title: rq.Env().T(msg.WorkTrajTitle), Session: string(sid), Cursor: uint64(head.Head)})
@@ -397,8 +415,9 @@ func Routes(r Reader, log func(string, ...any)) []web.Route {
 				if !ok {
 					return &web.Problem{Status: http.StatusNotFound, Detail: "no such record"}
 				}
-				return web.View(inspectorView, Inspect(sid, rec, from))
+				return r.inspect(rq, sid, rec, from)
 			}},
+		r.overviewRoute(rule, log),
 	}
 }
 
@@ -430,6 +449,43 @@ func Inspect(sid session.ID, rec Record, from int) inspector {
 	return in
 }
 
+// inspect is part ?part= of rec: its text, or the typed value it returned. A call
+// that runs, failed or was read without its result has no value to offer.
+func (r Reader) inspect(rq *web.Request, sid session.ID, rec Record, from int) web.Response {
+	u := rq.URL()
+	part := u.Query().Get("part")
+	if part != "" && part != "value" {
+		return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest, Detail: "part is value"}
+	}
+	var st *values.Store
+	if r.Values != nil && rec.Kind == KindTool && rec.State == StateDone {
+		st, _ = r.Values()
+	}
+	if part == "" {
+		in := Inspect(sid, rec, from)
+		if st != nil {
+			in.Value = inspectPath(sid, rec.ID) + "?part=value"
+		}
+		return web.View(inspectorView, in)
+	}
+	if st == nil {
+		return &web.Problem{Status: http.StatusNotFound, Detail: "the record has no typed value"}
+	}
+	raw, how := st.Get(sid, rec.Last)
+	rec.Text = ""
+	if how == values.Live {
+		rec.Text = compact(mask.New(r.Mask).JSON(string(raw)))
+	}
+	in := Inspect(sid, rec, from)
+	in.Typed, in.Back, in.Absent = true, inspectPath(sid, rec.ID), absentKeys[how]
+	for _, l := range []*string{&in.Earlier, &in.Later} {
+		if *l != "" {
+			*l += "&part=value"
+		}
+	}
+	return web.View(inspectorView, in)
+}
+
 // HeaderLink is the session header's link to its trajectory.
 func HeaderLink() shell.Contribution {
 	return shell.Contribution{Region: shell.RegionHeader, ID: Name, Order: HeaderOrder,
@@ -446,7 +502,7 @@ func HeaderLink() shell.Contribution {
 // released values masked, and the header link on a session page.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
 	src := &source{ctx: ctx}
-	r := Reader{Query: src.query, Mask: src.mask}
+	r := Reader{Query: src.query, Mask: src.mask, Values: func() (*values.Store, bool) { return values.Key.Lookup(ctx) }}
 	sh, err := shell.Key.Get(ctx)
 	if err != nil {
 		return err

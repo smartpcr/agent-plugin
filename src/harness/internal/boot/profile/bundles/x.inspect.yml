@@ -1,11 +1,12 @@
-# x.inspect: the owner's inspector (X3, DH-D-XINSPECT-1 and -2, C221 and C222), an
+# x.inspect: the owner's inspector (X3, DH-D-XINSPECT-1 to -3, C221 to C223), an
 # optional bundle (DH-ADR-BUNDLE-1): one group, disabled by default, that no shipped
 # profile stacks. A layer that stacks it and sets `disabled: false` on x.inspect
 # gives the owner pages under /debug: the component tree, and the outbound HTTP
 # exchanges with every credential masked before one is stored; bodies keeps a masked
 # prefix of each body too. The profiles have a switch of their own, `enabled: true`
 # in the config of x.inspect:profile, and are refused on a host other machines can
-# reach.
+# reach. Each session page links to the session's log, event by event, and to its
+# statistics, the time and tokens of every step.
 - insert:
     - id: x.inspect
       group: true
@@ -27,3 +28,9 @@
           config:
             enabled: false
             maxSeconds: 60
+        - id: log
+          name: x.inspect.log
+          config:
+            logPageSize: 200
+        - id: stats
+          name: x.stats

@@ -649,35 +649,50 @@ const (
 // position, duration, usage and failed-attempt labels, the paging and search
 // controls and the inspector's range and paging.
 const (
-	WorkTrajTitle          Key = "work.trajectory.title"
-	WorkTrajKindUser       Key = "work.trajectory.kind.user"
-	WorkTrajKindAssistant  Key = "work.trajectory.kind.assistant"
-	WorkTrajKindTool       Key = "work.trajectory.kind.tool"
-	WorkTrajKindSystem     Key = "work.trajectory.kind.system"
-	WorkTrajKindContext    Key = "work.trajectory.kind.context"
-	WorkTrajKindCompaction Key = "work.trajectory.kind.compaction"
-	WorkTrajKind           Key = "work.trajectory.kind"
-	WorkTrajKindAll        Key = "work.trajectory.kind.all"
-	WorkTrajRunning        Key = "work.trajectory.state.running"
-	WorkTrajDone           Key = "work.trajectory.state.done"
-	WorkTrajFailed         Key = "work.trajectory.state.failed"
-	WorkTrajInterrupted    Key = "work.trajectory.state.interrupted"
-	WorkTrajStep           Key = "work.trajectory.step"
-	WorkTrajDuration       Key = "work.trajectory.duration"
-	WorkTrajTokens         Key = "work.trajectory.tokens"
-	WorkTrajFailedAttempts Key = "work.trajectory.failed-attempts"
-	WorkTrajInspect        Key = "work.trajectory.inspect"
-	WorkTrajEarlier        Key = "work.trajectory.earlier"
-	WorkTrajNewer          Key = "work.trajectory.newer"
-	WorkTrajQuery          Key = "work.trajectory.query"
-	WorkTrajSearch         Key = "work.trajectory.search"
-	WorkTrajHits           Key = "work.trajectory.hits"
-	WorkTrajCut            Key = "work.trajectory.cut"
-	WorkTrajSearchMore     Key = "work.trajectory.search-more"
-	WorkTrajEmpty          Key = "work.trajectory.empty"
-	WorkTrajRange          Key = "work.trajectory.range"
-	WorkTrajPageEarlier    Key = "work.trajectory.page-earlier"
-	WorkTrajPageLater      Key = "work.trajectory.page-later"
+	WorkTrajTitle           Key = "work.trajectory.title"
+	WorkTrajKindUser        Key = "work.trajectory.kind.user"
+	WorkTrajKindAssistant   Key = "work.trajectory.kind.assistant"
+	WorkTrajKindTool        Key = "work.trajectory.kind.tool"
+	WorkTrajKindSystem      Key = "work.trajectory.kind.system"
+	WorkTrajKindContext     Key = "work.trajectory.kind.context"
+	WorkTrajKindCompaction  Key = "work.trajectory.kind.compaction"
+	WorkTrajKind            Key = "work.trajectory.kind"
+	WorkTrajKindAll         Key = "work.trajectory.kind.all"
+	WorkTrajRunning         Key = "work.trajectory.state.running"
+	WorkTrajDone            Key = "work.trajectory.state.done"
+	WorkTrajFailed          Key = "work.trajectory.state.failed"
+	WorkTrajInterrupted     Key = "work.trajectory.state.interrupted"
+	WorkTrajTurn            Key = "work.trajectory.turn"
+	WorkTrajStep            Key = "work.trajectory.step"
+	WorkTrajDuration        Key = "work.trajectory.duration"
+	WorkTrajTokens          Key = "work.trajectory.tokens"
+	WorkTrajFailedAttempts  Key = "work.trajectory.failed-attempts"
+	WorkTrajInspect         Key = "work.trajectory.inspect"
+	WorkTrajEarlier         Key = "work.trajectory.earlier"
+	WorkTrajNewer           Key = "work.trajectory.newer"
+	WorkTrajQuery           Key = "work.trajectory.query"
+	WorkTrajSearch          Key = "work.trajectory.search"
+	WorkTrajHits            Key = "work.trajectory.hits"
+	WorkTrajCut             Key = "work.trajectory.cut"
+	WorkTrajSearchMore      Key = "work.trajectory.search-more"
+	WorkTrajEmpty           Key = "work.trajectory.empty"
+	WorkTrajRange           Key = "work.trajectory.range"
+	WorkTrajPageEarlier     Key = "work.trajectory.page-earlier"
+	WorkTrajPageLater       Key = "work.trajectory.page-later"
+	WorkTrajOverview        Key = "work.trajectory.overview"
+	WorkTrajOverviewPending Key = "work.trajectory.overview.pending"
+	WorkTrajRequests        Key = "work.trajectory.requests"
+	WorkTrajBuckets         Key = "work.trajectory.buckets"
+	WorkTrajTimes           Key = "work.trajectory.times"
+	WorkTrajEarlierPart     Key = "work.trajectory.overview.earlier"
+	WorkTrajLaterPart       Key = "work.trajectory.overview.later"
+	WorkTrajZoomIn          Key = "work.trajectory.overview.in"
+	WorkTrajZoomOut         Key = "work.trajectory.overview.out"
+	WorkTrajValue           Key = "work.trajectory.value"
+	WorkTrajValueShow       Key = "work.trajectory.value.show"
+	WorkTrajValueEvicted    Key = "work.trajectory.value.evicted"
+	WorkTrajValueNotLive    Key = "work.trajectory.value.not-live"
+	WorkTrajValueTooLarge   Key = "work.trajectory.value.too-large"
 )
 
 // The Shared tasks board and the team's message timeline (DH-D-UIWORK-5).
@@ -1444,27 +1459,65 @@ const (
 
 // The owner's inspector (x/inspect, DH-D-XINSPECT-1).
 const (
-	InspectTitle          Key = "inspect.title"
-	InspectTree           Key = "inspect.tree"
-	InspectTreeInjects    Key = "inspect.tree.injects"
-	InspectTreeProvides   Key = "inspect.tree.provides"
-	InspectTreeEffects    Key = "inspect.tree.effects"
-	InspectTreeTruncated  Key = "inspect.tree.truncated"
-	InspectHTTP           Key = "inspect.http"
-	InspectHTTPNone       Key = "inspect.http.none"
-	InspectHTTPPending    Key = "inspect.http.pending"
-	InspectHTTPDropped    Key = "inspect.http.dropped"
-	InspectHTTPClear      Key = "inspect.http.clear"
-	InspectHTTPRequest    Key = "inspect.http.request"
-	InspectHTTPResponse   Key = "inspect.http.response"
-	InspectHTTPTruncated  Key = "inspect.http.truncated"
-	InspectProfile        Key = "inspect.profile"
-	InspectProfileKind    Key = "inspect.profile.kind"
-	InspectProfileSeconds Key = "inspect.profile.seconds"
-	InspectProfileTake    Key = "inspect.profile.take"
+	InspectTitle           Key = "inspect.title"
+	InspectTree            Key = "inspect.tree"
+	InspectTreeInjects     Key = "inspect.tree.injects"
+	InspectTreeProvides    Key = "inspect.tree.provides"
+	InspectTreeEffects     Key = "inspect.tree.effects"
+	InspectTreeTruncated   Key = "inspect.tree.truncated"
+	InspectHTTP            Key = "inspect.http"
+	InspectHTTPNone        Key = "inspect.http.none"
+	InspectHTTPPending     Key = "inspect.http.pending"
+	InspectHTTPDropped     Key = "inspect.http.dropped"
+	InspectHTTPClear       Key = "inspect.http.clear"
+	InspectHTTPRequest     Key = "inspect.http.request"
+	InspectHTTPResponse    Key = "inspect.http.response"
+	InspectHTTPTruncated   Key = "inspect.http.truncated"
+	InspectProfile         Key = "inspect.profile"
+	InspectProfileKind     Key = "inspect.profile.kind"
+	InspectProfileSeconds  Key = "inspect.profile.seconds"
+	InspectProfileTake     Key = "inspect.profile.take"
+	InspectPending         Key = "inspect.pending"
+	InspectLog             Key = "inspect.log"
+	InspectLogType         Key = "inspect.log.type"
+	InspectLogClass        Key = "inspect.log.class"
+	InspectLogAll          Key = "inspect.log.all"
+	InspectLogSeq          Key = "inspect.log.seq"
+	InspectLogShow         Key = "inspect.log.show"
+	InspectLogEarlier      Key = "inspect.log.earlier"
+	InspectLogNewer        Key = "inspect.log.newer"
+	InspectLogEmpty        Key = "inspect.log.empty"
+	InspectLogFolds        Key = "inspect.log.folds"
+	InspectLogCold         Key = "inspect.log.cold"
+	InspectStats           Key = "inspect.stats"
+	InspectStatsTurn       Key = "inspect.stats.turn"
+	InspectStatsStep       Key = "inspect.stats.step"
+	InspectStatsTrigger    Key = "inspect.stats.trigger"
+	InspectStatsFirst      Key = "inspect.stats.first"
+	InspectStatsModel      Key = "inspect.stats.model"
+	InspectStatsTools      Key = "inspect.stats.tools"
+	InspectStatsInput      Key = "inspect.stats.input"
+	InspectStatsCacheRead  Key = "inspect.stats.cache-read"
+	InspectStatsCacheWrite Key = "inspect.stats.cache-write"
+	InspectStatsOutput     Key = "inspect.stats.output"
+	InspectStatsAttempts   Key = "inspect.stats.attempts"
+	InspectStatsCalls      Key = "inspect.stats.calls"
+	InspectStatsTotal      Key = "inspect.stats.total"
+	InspectStatsOutside    Key = "inspect.stats.outside"
+	InspectStatsDelegated  Key = "inspect.stats.delegated"
+	InspectStatsReports    Key = "inspect.stats.reports"
+	InspectStatsEmpty      Key = "inspect.stats.empty"
 )
 
 var keys = []Key{
+	InspectPending, InspectLog, InspectLogType, InspectLogClass, InspectLogAll, InspectLogSeq,
+	InspectLogShow, InspectLogEarlier, InspectLogNewer, InspectLogEmpty, InspectLogFolds, InspectLogCold,
+	InspectStats, InspectStatsTurn, InspectStatsStep, InspectStatsTrigger, InspectStatsFirst, InspectStatsModel,
+	InspectStatsTools, InspectStatsInput, InspectStatsCacheRead, InspectStatsCacheWrite, InspectStatsOutput, InspectStatsAttempts,
+	InspectStatsCalls, InspectStatsTotal, InspectStatsOutside, InspectStatsDelegated, InspectStatsReports, InspectStatsEmpty,
+	WorkTrajOverview, WorkTrajOverviewPending, WorkTrajRequests, WorkTrajBuckets, WorkTrajTimes, WorkTrajEarlierPart,
+	WorkTrajLaterPart, WorkTrajZoomIn, WorkTrajZoomOut, WorkTrajValue, WorkTrajValueShow, WorkTrajValueEvicted,
+	WorkTrajValueNotLive, WorkTrajValueTooLarge,
 	InspectTitle, InspectTree, InspectTreeInjects, InspectTreeProvides, InspectTreeEffects, InspectTreeTruncated,
 	InspectHTTP, InspectHTTPNone, InspectHTTPPending, InspectHTTPDropped, InspectHTTPClear, InspectHTTPRequest, InspectHTTPResponse, InspectHTTPTruncated,
 	InspectProfile, InspectProfileKind, InspectProfileSeconds, InspectProfileTake, FeatureGuideInspect, FeatureGuideInspectDesc,
@@ -1556,7 +1609,7 @@ var keys = []Key{
 	WorkJobsOutputEarlier, WorkJobsOutputLater, WorkJobsOutputEmpty,
 	WorkTrajTitle, WorkTrajKindUser, WorkTrajKindAssistant, WorkTrajKindTool, WorkTrajKindSystem, WorkTrajKindContext,
 	WorkTrajKindCompaction, WorkTrajKind, WorkTrajKindAll, WorkTrajRunning, WorkTrajDone, WorkTrajFailed, WorkTrajInterrupted,
-	WorkTrajStep, WorkTrajDuration, WorkTrajTokens, WorkTrajFailedAttempts, WorkTrajInspect, WorkTrajEarlier, WorkTrajNewer,
+	WorkTrajTurn, WorkTrajStep, WorkTrajDuration, WorkTrajTokens, WorkTrajFailedAttempts, WorkTrajInspect, WorkTrajEarlier, WorkTrajNewer,
 	WorkTrajQuery, WorkTrajSearch, WorkTrajHits, WorkTrajCut, WorkTrajSearchMore, WorkTrajEmpty, WorkTrajRange, WorkTrajPageEarlier,
 	WorkTrajPageLater,
 	WorkTreeTitle, WorkTreeRunningCount, WorkTreeRuns, WorkTreeCleanupFailed, WorkTreeStop, WorkTreeStateRunning, WorkTreeStateCompleted, WorkTreeStateAborted, WorkTreeStateError, WorkTreeStateStartFailed, WorkTreeStateMaxTokens, WorkTreeStateInterrupted,

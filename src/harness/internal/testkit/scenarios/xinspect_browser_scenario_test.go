@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -227,6 +229,71 @@ func xiRemote(t *testing.T, c *chromium, link string) {
 	}
 }
 
+// xiUsage is the usage a provider reported, by kind of token.
+type xiUsage struct {
+	Input      int `json:"input"`
+	CacheRead  int `json:"cache_read"`
+	CacheWrite int `json:"cache_write"`
+	Output     int `json:"output"`
+}
+
+// xiExport is the seqs of session sid's export, in its order, and the sum of the usage
+// its settled model attempts carry.
+func xiExport(t *testing.T, s *scenario.S, env []string, sid string) ([]int64, xiUsage) {
+	t.Helper()
+	file := filepath.Join(s.TempDir(), "session-a.dshx")
+	if got := runDsh(t, cli4Wait, env, s.Bin, "--home", s.Home, "session", "export", sid, "--out", file, "--json"); got.code != 0 {
+		t.Fatalf("(5) the export exited %d\n%s%s", got.code, got.stdout, got.stderr)
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seqs []int64
+	var sum xiUsage
+	for _, l := range exportLines(t, string(b)) {
+		seq, ok := l["seq"].(float64)
+		if !ok {
+			continue
+		}
+		seqs = append(seqs, int64(seq))
+		if l["type"] != "assistant/message" && l["type"] != "assistant/attempt" {
+			continue
+		}
+		var p struct {
+			Usage xiUsage `json:"usage"`
+		}
+		data, _ := l["data"].(string)
+		if err := json.Unmarshal([]byte(data), &p); err != nil {
+			t.Fatalf("(5) event %v of the export: %v", seq, err)
+		}
+		sum.Input += p.Usage.Input
+		sum.CacheRead += p.Usage.CacheRead
+		sum.CacheWrite += p.Usage.CacheWrite
+		sum.Output += p.Usage.Output
+	}
+	return seqs, sum
+}
+
+// xiLogSeqs are the seqs the log page at url and the pages after it show.
+func xiLogSeqs(t *testing.T, b *browser.Browser, url string) []int64 {
+	t.Helper()
+	var seqs []int64
+	for next := url; next != ""; {
+		if err := b.Navigate(next); err != nil {
+			t.Fatal(err)
+		}
+		uisetAwait(t, b, time.Minute, "(5) the events of "+next, `document.querySelector('#log-rows tr[data-seq]')`)
+		page := uisetEval[[]int64](t, b, `[...document.querySelectorAll('#log-rows tr[data-seq]')].map(r => +r.dataset.seq)`)
+		if n := len(seqs); n > 0 && page[0] <= seqs[n-1] {
+			t.Fatalf("(5) the page %s starts at event %d after event %d", next, page[0], seqs[n-1])
+		}
+		seqs = append(seqs, page...)
+		next = uisetEval[string](t, b, `document.querySelector('#log-newer')?.href ?? ''`)
+	}
+	return seqs
+}
+
 // TestInspectorShowsARealSessionInTheBrowser is the DH-E-XINSPECT-1 scenario
 // (areas/x-inspector-timeline.md; impl.md steps 56.1 to 56.3, plan P-283). Authored
 // in Stage 9.1, executed only in Stage 11.6 (58.15).
@@ -237,18 +304,18 @@ func xiRemote(t *testing.T, c *chromium, link string) {
 // the tree page and disables one optional entry in the user layer; (3) has one short
 // turn in session B, on a keyed route to a server of this scenario, and opens the
 // page of outbound requests; (4) downloads a five-second CPU profile and opens it
-// with go tool pprof; (6) restarts the host on a network address of this machine,
+// with go tool pprof; (5) exports session A, at rest, and opens its log page, read
+// through all its pages, and its statistics page; (6) restarts the host on a network address of this machine,
 // with a certificate this scenario made, and asks for a profile in a second browser
 // that accepts that one certificate;
 // Then (2) the entry's row leaves the tree without a reload; (3) session B's request
 // is listed with the server's address, its status and its time, the server received
 // it with the key unchanged, and the key is in the source of neither the page nor
 // the detail, which shows ***; session A's request is not listed; (4) the tool reads
-// the profile; (6) the profile is refused with inspect/local-only, while the tree
+// the profile; (5) the log shows every seq of the export once and in order, and the
+// totals row is, for each kind of token, the sum of the usage of the model attempts
+// in the export; (6) the profile is refused with inspect/local-only, while the tree
 // and the requests still answer the owner.
-//
-// Step (5), the log and statistics pages of session A, is Stage 9.2's: it adds the
-// step to this test with those pages (impl.md 56.3).
 //
 // Inputs: DSH_SCENARIO_CLAUDE_CODE_MODEL, a model of the signed-in route, and
 // DSH_SCENARIO_PREFLIGHT_LAYER, a headless layer over {route} that registers it, for
@@ -338,6 +405,21 @@ func TestInspectorShowsARealSessionInTheBrowser(t *testing.T) {
 		}
 		if out, err := exec.CommandContext(t.Context(), "go", "tool", "pprof", "-top", file).CombinedOutput(); err != nil || !strings.Contains(string(out), "Type: cpu") {
 			t.Errorf("(4) go tool pprof: %v\n%s", err, out)
+		}
+
+		// (5)
+		seqs, usage := xiExport(t, s, env, sid)
+		if got := xiLogSeqs(t, b, r.origin+"/sessions/"+sid+"/log"); !slices.Equal(got, seqs) {
+			t.Errorf("(5) the log pages show the events %v, want those of the export %v", got, seqs)
+		}
+		if err := b.Navigate(r.origin + "/sessions/" + sid + "/stats"); err != nil {
+			t.Fatal(err)
+		}
+		uisetAwait(t, b, time.Minute, "(5) the totals row", `document.querySelector('#stats-total')`)
+		total := uisetEval[xiUsage](t, b, `(() => { const d = document.querySelector('#stats-total').dataset;
+			return {input: +d.input, cache_read: +d.cacheRead, cache_write: +d.cacheWrite, output: +d.output}; })()`)
+		if total != usage || usage == (xiUsage{}) {
+			t.Errorf("(5) the totals row is %+v, want the export's %+v", total, usage)
 		}
 
 		// (6)

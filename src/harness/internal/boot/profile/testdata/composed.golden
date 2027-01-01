@@ -558,6 +558,15 @@
     "name": "ui.trajectory"
   },
   {
+    "id": "ui.trajectory.values",
+    "name": "ui.trajectory.values",
+    "config": {
+      "maxResultsPerSession": 1000,
+      "maxValueBytes": 1048576,
+      "maxBytesPerSession": 67108864
+    }
+  },
+  {
     "id": "ui.side",
     "name": "ui.side"
   },
