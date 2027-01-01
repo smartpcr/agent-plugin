@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"regexp"
+	"slices"
 	"sync/atomic"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -99,11 +100,45 @@ func (im *importer) vacant(ctx context.Context, r row, c *converted) (*converted
 	if ctx.Err() != nil {
 		return nil, err
 	}
-	return nil, notStored(c, err)
+	return nil, notStored(r, c, err)
 }
 
-func notStored(c *converted, err error) error {
+// notStored is err, which kept the conversation of r out of the home: a skip when
+// it is about this conversation, and otherwise an error that ends the import,
+// since the home would fail the next conversation too.
+func notStored(r row, c *converted, err error) error {
+	if !refused(err) {
+		return fmt.Errorf("store conversation %s: %w", r.id, err)
+	}
 	return &skipError{c.title, herr.Newf(ReasonNotStored, "the session was not stored: %v", err)}
+}
+
+// refusal is why this importer does not store a conversation.
+type refusal string
+
+func (r refusal) Error() string { return string(r) }
+
+// refusals are the store's codes for a log or an export it does not take.
+var refusals = []store.Code{sqlite.CodeInvalidExport, sqlite.CodeExportTooLarge, sqlite.CodeConstraint, store.CodeInvalidBatch}
+
+// refused reports whether err is about the conversation and not about the home.
+// An error it does not know is the home's. A damaged object under the digest of
+// an image is the conversation's: the blob store never replaces it, so ending
+// there would keep every later import from the older conversations.
+func refused(err error) bool {
+	if _, ok := errors.AsType[refusal](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[*event.UnknownTypeError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[*event.NewerPayloadError](err); ok {
+		return true
+	}
+	if e, ok := errors.AsType[*store.Error](err); ok {
+		return slices.Contains(refusals, e.Code)
+	}
+	return herr.Has(err, blob.ReasonCorrupt)
 }
 
 // remainder is what an import left out.
@@ -270,7 +305,8 @@ var errAlreadyImported = errors.New("the conversation is already imported")
 
 // store writes c as a session of ws: its images, then its events and its
 // membership in one transaction. A session that cannot join ws is not stored and
-// ends the import, since the next one could not join it either.
+// ends the import, since the next one could not join it either; so does a home
+// that cannot be written (notStored).
 func (im *importer) store(ctx context.Context, ar *archive, r row, c *converted, ws workspace.Workspace, fresh bool) (session.ID, error) {
 	id := sessionID(r.key())
 	if fresh {
@@ -296,7 +332,7 @@ func (im *importer) store(ctx context.Context, ar *archive, r row, c *converted,
 	case joinErr != nil:
 		return "", fmt.Errorf("add conversation %s to the workspace: %w", r.id, err)
 	}
-	return "", notStored(c, err)
+	return "", notStored(r, c, err)
 }
 
 // conflict is why the home already has a session id: it is this conversation
@@ -309,7 +345,7 @@ func (im *importer) conflict(ctx context.Context, key, id string) error {
 	case held[key] == id:
 		return errAlreadyImported
 	}
-	return fmt.Errorf("its id %s belongs to a session of another origin or one being deleted", id)
+	return refusal(fmt.Sprintf("its id %s belongs to a session of another origin or one being deleted", id))
 }
 
 // storeImages reads each image again rather than keeping it from the conversion:
@@ -322,7 +358,7 @@ func (im *importer) storeImages(ctx context.Context, ar *archive, images []cited
 			return err
 		}
 		if !ok || imageRef(img) != c.ref {
-			return fmt.Errorf("the image %q changed during the import", c.entry)
+			return refusal(fmt.Sprintf("the image %q changed during the import", c.entry))
 		}
 		if _, err := im.deps.Blobs.Put(ctx, blob.KindImage, bytes.NewReader(img.Data), 0); err != nil {
 			return err

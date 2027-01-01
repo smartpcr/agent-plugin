@@ -6,8 +6,9 @@
 // file that then holds more than it declared stops being read there. An export of
 // another version, without a usable index, with a name used twice or over a limit
 // is refused whole. After that a conversation stands alone (DH-ADR-XINSPECT-7):
-// one that cannot be mapped or stored is skipped with a reason and the next older
-// one takes its place.
+// one that cannot be mapped, or that the store refuses, is skipped with a reason
+// and the next older one takes its place. A home that cannot be written (a full
+// disk, a lock another process holds) ends the import with that error instead.
 //
 // Each session is written by the store's export importer in one transaction with
 // its membership of the workspace, after its images, so an import that is cut off
@@ -62,7 +63,8 @@ const (
 	ReasonMissingEntry herr.Reason = "chatimport/missing-entry"
 	// ReasonMalformed is a conversation file that cannot be mapped.
 	ReasonMalformed herr.Reason = "chatimport/malformed"
-	// ReasonNotStored is a conversation the store refused.
+	// ReasonNotStored is a conversation the store refused for what it holds or
+	// for its id, not one a failing home could not take.
 	ReasonNotStored herr.Reason = "chatimport/not-stored"
 )
 

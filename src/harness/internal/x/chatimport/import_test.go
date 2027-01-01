@@ -22,6 +22,7 @@ import (
 	"testing/fstest"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
@@ -419,12 +420,15 @@ func TestSecondImportIsBusy(t *testing.T) {
 type faulty struct {
 	*sqlite.Store
 	*workspace.Registry
-	importErr, attachErr error
+	importErr func() error
+	attachErr error
 }
 
 func (f faulty) Import(ctx context.Context, r io.Reader, o sqlite.ImportOptions) (store.Header, error) {
 	if f.importErr != nil {
-		return store.Header{}, f.importErr
+		if err := f.importErr(); err != nil {
+			return store.Header{}, err
+		}
 	}
 	return f.Store.Import(ctx, r, o)
 }
@@ -436,20 +440,59 @@ func (f faulty) AttachTx(ctx context.Context, tx *sql.Tx, id string, s session.I
 	return f.Registry.AttachTx(ctx, tx, id, s)
 }
 
+// A conversation the store refuses is skipped; a store that fails ends the import
+// with its error, and the result lists what was stored before it.
+//
+//dsh:test DH-T-XINSPECT-13
 func TestStoreFailures(t *testing.T) {
-	src := exportOf("a", chat("a", question))
+	src := exportOf("a", chat("a", question), "b", chat("b", question), "c", chat("c", question))
 	run := func(t *testing.T, f faulty) (*place, Result, error) {
 		p := newPlace(t)
 		f.Store, f.Registry = p.store, p.reg
 		res, err := New(Config{}, Deps{Store: f, Blobs: p.blobs, Workspaces: f}).Run(t.Context(), src, p.options(), nil)
 		return p, res, err
 	}
-	t.Run("a refused session is skipped", func(t *testing.T) {
-		_, res, err := run(t, faulty{importErr: errors.New("disk full")})
-		if err != nil || len(res.Skipped) != 1 || res.Skipped[0].Reason != ReasonNotStored {
-			t.Errorf("Run = %+v, %v", res, err)
-		}
-	})
+	// second fails the second import with err.
+	second := func(err error) (func() error, *int) {
+		n := new(int)
+		return func() error {
+			if *n++; *n == 2 {
+				return err
+			}
+			return nil
+		}, n
+	}
+	for name, refusal := range map[string]error{
+		"an export":           store.Errorf(sqlite.CodeInvalidExport, "no"),
+		"too large an export": store.Errorf(sqlite.CodeExportTooLarge, "no"),
+		"a log":               fmt.Errorf("import: %w", store.Errorf(store.CodeInvalidBatch, "no")),
+		"an event type":       fmt.Errorf("import: %w", &event.UnknownTypeError{}),
+	} {
+		t.Run("a refused session is skipped: "+name, func(t *testing.T) {
+			fail, _ := second(refusal)
+			_, res, err := run(t, faulty{importErr: fail})
+			if err != nil || len(res.Sessions) != 2 || len(res.Skipped) != 1 || res.Skipped[0].Conversation != "b" || res.Skipped[0].Reason != ReasonNotStored {
+				t.Errorf("Run = %+v, %v", res, err)
+			}
+		})
+	}
+	for name, failure := range map[string]error{
+		"a full disk":      &store.Error{Code: sqlite.CodeFull},
+		"a held lock":      &store.Error{Code: sqlite.CodeBusy},
+		"a closed store":   store.ErrClosed,
+		"an unknown error": errors.New("boom"),
+	} {
+		t.Run("a failing store ends the import: "+name, func(t *testing.T) {
+			fail, tried := second(failure)
+			_, res, err := run(t, faulty{importErr: fail})
+			if !errors.Is(err, failure) || len(res.Sessions) != 1 || len(res.Skipped) != 0 || res.OmittedByLimit != 2 {
+				t.Errorf("Run = %+v, %v", res, err)
+			}
+			if *tried != 2 {
+				t.Errorf("%d conversations were tried", *tried)
+			}
+		})
+	}
 	t.Run("a session that cannot join the workspace is not stored", func(t *testing.T) {
 		boom := errors.New("no such workspace")
 		p, res, err := run(t, faulty{attachErr: boom})
@@ -458,6 +501,47 @@ func TestStoreFailures(t *testing.T) {
 		}
 		if got := p.sessions(t); got != "" {
 			t.Errorf("left behind:\n%s", got)
+		}
+	})
+}
+
+// A home that cannot take an image ends the import; one whose object of that
+// image is damaged costs only the conversation that cites it.
+//
+//dsh:test DH-T-XINSPECT-13
+func TestImageStoreFailures(t *testing.T) {
+	const entry = "chat_sessions/a_files/dot.png"
+	dot := pixel(t, color.NRGBA{R: 1, A: 255})
+	src := exportOf("a", chat("a", imageQuestion(entry)), "b", chat("b", question))
+	src[entry] = &fstest.MapFile{Data: dot}
+	setup := func(t *testing.T) (p *place, object string) {
+		p = newPlace(t)
+		must(p.blobs.Put(t.Context(), blob.KindImage, bytes.NewReader(dot), 0))
+		object, _ = p.blobs.Path(imageRef(attachments.AdmittedImage{Data: dot}))
+		if err := os.Chmod(object, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p, object
+	}
+	t.Run("no directory for images", func(t *testing.T) {
+		p, object := setup(t)
+		dir := filepath.Dir(filepath.Dir(object))
+		if err := errors.Join(os.RemoveAll(dir), os.WriteFile(dir, nil, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		res, err := p.importer(Config{}).Run(t.Context(), src, p.options(), nil)
+		if reasonOf(err) != home.ReasonNotDirectory || len(res.Sessions)+len(res.Skipped) != 0 {
+			t.Errorf("Run = %+v, %v", res, err)
+		}
+	})
+	t.Run("a damaged object", func(t *testing.T) {
+		p, object := setup(t)
+		if err := os.WriteFile(object, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res, err := p.importer(Config{}).Run(t.Context(), src, p.options(), nil)
+		if err != nil || len(res.Sessions) != 1 || len(res.Skipped) != 1 || res.Skipped[0].Conversation != "a" || res.Skipped[0].Reason != ReasonNotStored {
+			t.Errorf("Run = %+v, %v", res, err)
 		}
 	})
 }
@@ -639,6 +723,12 @@ func (c *changing) Open(name string) (fs.File, error) {
 	return c.MapFS.Open(name)
 }
 
+// imageQuestion is question with the image entry of the export attached.
+func imageQuestion(entry string) string {
+	return strings.Replace(question, `"fragments":[`,
+		`"fragments":[{"type":"FILE","files":[{"file_name":"dot.png","file_size":1,"is_image":true,"export_path":"`+entry+`"}]},`, 1)
+}
+
 func pixel(t *testing.T, c color.Color) []byte {
 	t.Helper()
 	img := image.NewNRGBA(image.Rect(0, 0, 1, 1))
@@ -660,8 +750,7 @@ func TestImageChangedDuringImport(t *testing.T) {
 	if len(was) != len(then) {
 		t.Fatalf("the images are %d and %d bytes", len(was), len(then))
 	}
-	src := &changing{name: entry, then: then, MapFS: exportOf("b", chat("b", question), "a", chat("a", strings.Replace(question, `"fragments":[`,
-		`"fragments":[{"type":"FILE","files":[{"file_name":"dot.png","file_size":1,"is_image":true,"export_path":"`+entry+`"}]},`, 1)))}
+	src := &changing{name: entry, then: then, MapFS: exportOf("b", chat("b", question), "a", chat("a", imageQuestion(entry)))}
 	src.MapFS[entry] = &fstest.MapFile{Data: was}
 	p := newPlace(t)
 	res, err := p.importer(Config{}).Run(t.Context(), src, p.options(), nil)
