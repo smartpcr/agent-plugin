@@ -499,11 +499,22 @@ func TestUploadIsCutAtTheLimit(t *testing.T) {
 //
 //dsh:test DH-T-XINSPECT-13
 func TestBrokenUpload(t *testing.T) {
-	for cut, name := range map[int]string{200: "inside the file", 10: "inside the last boundary"} {
-		t.Run(name, func(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		cut  int    // bytes missing at the end
+		then string // what ends the body instead
+	}{
+		{"inside the file", 200, ""},
+		{"inside the last boundary", 10, ""},
+		{"before the end of the last boundary", 4, ""},
+		{"inside the end of the last boundary", 3, ""},
+		{"after another boundary", 4, "\r\n"},
+		{"inside the next part's header", 4, "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"b.zip\"\r\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			s := serve(t, newForm(t, faulty{}), 0)
 			kind, form := body(t, s.workspace(), zipField(zipBytes(t, os.DirFS(fixture))))
-			broken := func() (int, string) { return s.post(t, kind, strings.NewReader(form[:len(form)-cut])) }
+			broken := func() (int, string) { return s.post(t, kind, strings.NewReader(form[:len(form)-c.cut]+c.then)) }
 			code, reason := broken()
 			if code != http.StatusBadRequest || s.reads.Load() == 0 {
 				t.Errorf("the broken upload = %d %q after %d reads", code, reason, s.reads.Load())
@@ -525,8 +536,33 @@ func TestBrokenUpload(t *testing.T) {
 			if got := s.stored(t); got != 0 {
 				t.Errorf("the broken uploads left %d sessions", got)
 			}
+			s.free(t)
 		})
 	}
+}
+
+// A ZIP that Go opens and refuses at once is closed, so its copy goes.
+//
+//dsh:test DH-T-XINSPECT-13
+func TestInsecurePathInTheExport(t *testing.T) {
+	t.Setenv("GODEBUG", "zipinsecurepath=0")
+	var b bytes.Buffer
+	w := zip.NewWriter(&b)
+	if _, err := w.Create("../outside.json"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s := serve(t, newForm(t, faulty{}), 0)
+	kind, form := body(t, s.workspace(), zipField(b.Bytes()))
+	if code, reason := s.post(t, kind, strings.NewReader(form)); code != http.StatusOK {
+		t.Fatalf("the upload = %d %q", code, reason)
+	}
+	if op := s.end(t); reasonOf(op.Err) != ReasonBadArchive || op.CopyLeft {
+		t.Errorf("the import ended as %+v", op)
+	}
+	s.free(t)
 }
 
 // A form that is refused starts no import and leaves nothing; only a form whose
@@ -553,6 +589,7 @@ func TestRefusedForms(t *testing.T) {
 		{"a second file", []field{ws, file, file}, 0, http.StatusBadRequest, true},
 		{"cut inside the file", []field{ws, file}, 200, http.StatusBadRequest, true},
 		{"cut inside the last boundary", []field{ws, file}, 10, http.StatusBadRequest, true},
+		{"cut before the end of the last boundary", []field{ws, file}, 4, http.StatusBadRequest, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s.reads.Store(0)

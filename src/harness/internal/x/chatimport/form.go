@@ -105,7 +105,9 @@ func (f *uploadForm) read(rq *web.Request, u *upload) (opts Options, refusal, er
 	tokenLeft := rq.Header(web.HeaderToken) != ""
 	for first := true; ; first = false {
 		part, err := rq.Multipart().NextPart()
-		if errors.Is(err, io.EOF) {
+		// Exactly io.EOF: a form that breaks off ends with another error, which can
+		// wrap it.
+		if err == io.EOF {
 			if u.file == nil {
 				return opts, errBadForm, nil
 			}

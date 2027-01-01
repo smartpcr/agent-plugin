@@ -153,6 +153,7 @@ type Request struct {
 	form      any
 	requestID string
 	multipart *multipart.Reader
+	parts     *formReader // what multipart reads
 	body      *bodyReader
 	access    access.Service
 	decision  access.Decision
@@ -288,7 +289,8 @@ func (rq *Request) Multipart() *multipart.Reader { return rq.multipart }
 // body could not be read; a reason of the handler's own to refuse is kept by the
 // handler, which answers it. A second call gives the first one's answer. The
 // refusal is the 413 of a body over the route's limit, a 503 when the handler's
-// time has passed or the route is being removed, or the 400 of a broken body.
+// time has passed or the route is being removed, or the 400 of a broken body, a
+// form without its closing boundary among them.
 func (rq *Request) ReadBody(read func() error) *Problem {
 	if !rq.bodyRead {
 		// A panic in read leaves a refusal behind.
@@ -311,7 +313,7 @@ func (rq *Request) readBody(read func() error) *Problem {
 		return &Problem{Status: http.StatusServiceUnavailable, Key: msgRouteChanged, RetryAfter: 1}
 	case cause != nil:
 		return bodyProblem(cause)
-	case err != nil:
+	case err != nil || rq.parts.unclosed():
 		return bodyProblem(err)
 	}
 	return rest
@@ -452,6 +454,10 @@ func (r *Routes) admit(w http.ResponseWriter, rq *Request, e *entry) *Problem {
 		}
 		token = values.Get(TokenField)
 	case Upload:
+		if rq.body != nil {
+			rq.parts = newFormReader(rq.body, req.Header.Get("Content-Type"))
+			req.Body = rq.parts
+		}
 		mr, err := req.MultipartReader()
 		if err != nil {
 			return &Problem{Status: http.StatusBadRequest, Code: CodeBadRequest, Key: msgUploadNotMultipart}
@@ -510,6 +516,46 @@ func (r *Routes) tokenValid(peer listen.Peer, token string) bool {
 	}
 	want := peer.FormToken()
 	return want != "" && subtle.ConstantTimeCompare([]byte(token), []byte(want)) == 1
+}
+
+// formReader is an Upload's body as its multipart reader reads it, unchanged. It
+// notes whether the body ended before the form's closing boundary, for ReadBody:
+// multipart.Reader gives its plain io.EOF not only for that boundary but also for
+// a body that stops after another one or inside a part's header.
+type formReader struct {
+	io.ReadCloser
+	end    []byte // the closing boundary, at the start of a line; empty: not known
+	tail   []byte // the last bytes read, fewer than end has
+	closed bool   // the closing boundary was read
+	ended  bool   // the body was read to its end
+}
+
+// unclosed reports whether the whole body was read and its form is not closed.
+func (f *formReader) unclosed() bool { return f != nil && f.ended && !f.closed }
+
+func newFormReader(body io.ReadCloser, contentType string) *formReader {
+	f := &formReader{ReadCloser: body, tail: []byte("\n")}
+	// MultipartReader takes some headers that ParseMediaType refuses, such as one
+	// with a repeated parameter; their form never counts as closed.
+	if _, params, err := mime.ParseMediaType(contentType); err == nil && params["boundary"] != "" {
+		f.end = []byte("\n--" + params["boundary"] + "--")
+	}
+	return f
+}
+
+func (f *formReader) Read(p []byte) (int, error) {
+	n, err := f.ReadCloser.Read(p)
+	if !f.closed && n > 0 && len(f.end) > 0 {
+		// An end that began in an earlier read is looked for across the two.
+		seam := append(f.tail, p[:min(n, len(f.end)-1)]...)
+		f.closed = bytes.Contains(seam, f.end) || bytes.Contains(p[:n], f.end)
+		if n >= len(f.end)-1 {
+			seam = append(seam[:0], p[n-(len(f.end)-1):n]...)
+		}
+		f.tail = seam[max(0, len(seam)-(len(f.end)-1)):]
+	}
+	f.ended = f.ended || err == io.EOF
+	return n, err
 }
 
 // firstToken reads an Upload's first part, which must be the _token field.

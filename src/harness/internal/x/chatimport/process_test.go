@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -237,9 +238,8 @@ func export(t *testing.T, prefix string, n, messages int) []byte {
 	return b.Bytes()
 }
 
-// stored is every session of the home, and how many events each has, by the
-// conversation it came from.
-func stored(t *testing.T, l home.Layout) map[string]store.Seq {
+// inStore runs read on the home's sessions.
+func inStore(t *testing.T, l home.Layout, read func(st *sqlite.Store)) {
 	t.Helper()
 	st := must(sqlite.OpenHome(t.Context(), l))
 	defer func() {
@@ -247,20 +247,92 @@ func stored(t *testing.T, l home.Layout) map[string]store.Seq {
 			t.Error(err)
 		}
 	}()
-	out := map[string]store.Seq{}
-	for q := (store.Query{Limit: store.MaxPage}); ; {
-		page := must(st.List(t.Context(), q))
-		for _, s := range page.Summaries {
-			_, from, err := st.Provenance(t.Context(), s.Header.ID)
-			if err != nil {
-				t.Fatal(err)
+	read(st)
+}
+
+// stored is every session of the home by the conversation it came from. Two
+// sessions of one conversation fail the test.
+func stored(t *testing.T, l home.Layout) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	inStore(t, l, func(st *sqlite.Store) {
+		for q := (store.Query{Limit: store.MaxPage}); ; {
+			page := must(st.List(t.Context(), q))
+			for _, s := range page.Summaries {
+				id := s.Header.ID
+				_, from, err := st.Provenance(t.Context(), id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if other, ok := out[from]; ok {
+					t.Errorf("%s is stored twice, as %s and %s", from, other, id)
+				}
+				out[from] = id
 			}
-			out[from] = s.NextSeq
+			if q.Cursor = page.Next; q.Cursor == "" {
+				return
+			}
 		}
-		if q.Cursor = page.Next; q.Cursor == "" {
-			return out
+	})
+	return out
+}
+
+// conversations is what export(t, prefix, n, messages) must become: by
+// conversation, the type and the text of every event, in order.
+func conversations(prefix string, n, messages int) map[string][]string {
+	out := map[string][]string{}
+	for i := range n {
+		id := fmt.Sprintf("%s-%d", prefix, i)
+		var events []string
+		for m := 1; m <= messages; m += 2 {
+			events = append(events, "turn/start ")
+			if m == 1 {
+				events = append(events, "system/message ")
+			}
+			events = append(events,
+				fmt.Sprintf("user/message message %d of %s", m, id),
+				"step/start ",
+				fmt.Sprintf("assistant/message message %d of %s", m+1, id),
+				"step/end ", "turn/end ")
 		}
+		out["deepseek-chat/"+id+"@2025-01-01T01:00:00Z"] = append(events, "session/title About "+id)
 	}
+	return out
+}
+
+// whole fails the test unless every session holds every event of its
+// conversation in want, read from the log itself.
+func whole(t *testing.T, l home.Layout, sessions map[string]string, want map[string][]string) {
+	t.Helper()
+	inStore(t, l, func(st *sqlite.Store) {
+		for from, id := range sessions {
+			r := must(st.OpenRead(t.Context(), id))
+			records := must(r.Read(t.Context(), 0, 0, store.ReadOptions{}))
+			if err := r.Close(t.Context()); err != nil {
+				t.Error(err)
+			}
+			var events []string
+			for i, rec := range records {
+				var p struct {
+					Title   string
+					Message struct {
+						Blocks []struct{ Text struct{ Text string } }
+					}
+				}
+				if err := json.Unmarshal([]byte(rec.Payload), &p); err != nil || rec.Seq != store.Seq(i) {
+					t.Fatalf("%s: event %d has sequence %d: %v", from, i, rec.Seq, err)
+				}
+				text := p.Title
+				for _, b := range p.Message.Blocks {
+					text += b.Text.Text
+				}
+				events = append(events, rec.Type+" "+text)
+			}
+			if !slices.Equal(events, want[from]) {
+				t.Fatalf("%s is not the whole conversation: %d events, want %d\n%q\nwant\n%q", from, len(events), len(want[from]), events, want[from])
+			}
+		}
+	})
 }
 
 // staged is the files in the staging folder.
@@ -296,7 +368,8 @@ func TestTwoHostsImportOnOneHome(t *testing.T) {
 	during := func(what string) {
 		t.Helper()
 		left := staged(t, l)
-		if state, done, total := first.status(t); state != "importing" {
+		state, done, total := first.status(t)
+		if state != "importing" {
 			t.Fatalf("the first import was %s (%d of %d) before %s: the export is too small for this machine", state, done, total, what)
 		}
 		for name := range files {
@@ -304,6 +377,7 @@ func TestTwoHostsImportOnOneHome(t *testing.T) {
 				t.Fatalf("the file of the running import was gone after %s", what)
 			}
 		}
+		t.Logf("after %s the first import has done %d of %d", what, done, total)
 	}
 	abandon := func(name string) {
 		t.Helper()
@@ -315,20 +389,33 @@ func TestTwoHostsImportOnOneHome(t *testing.T) {
 	}
 
 	abandon("before-start.zip")
-	retention := temphome.Layer(t, t.TempDir(), "retention.yml", "- insert:\n    - id: retention\n      name: storage.retention\n")
-	// The retention round comes a few seconds after the start's sweep, so the file
-	// for it is there as soon as that sweep is seen.
-	h := spawnWeb(t, l, []string{"--layer", retention}, "DSH_TESTHOOK_RETENTION_FIRST=4s")
-	await(t, "the sweep at the second host's start", func() bool { return !staged(t, l)["before-start.zip"] || h.Await(0) })
-	abandon("before-retention.zip")
-	during("the second host's start")
-	second := signIn(t, h)
-	await(t, "the retention sweep", func() bool { return !staged(t, l)["before-retention.zip"] })
-	during("the retention sweep")
-
+	rounds := t.TempDir()
+	retention := temphome.Layer(t, t.TempDir(), "retention.yml", "- insert:\n    - id: retention\n      name: storage.retention\n"+
+		"    - id: rounds\n      name: storage.testkit-retention-round\n      config:\n        dir: "+strconv.Quote(rounds)+"\n")
+	second := signIn(t, spawnWeb(t, l, []string{"--layer", retention}))
+	// The page is there only after the start's sweep, so that sweep cannot be the
+	// one that removes the next file.
 	if state, _, _ := second.status(t); state != "" {
 		t.Errorf("the second host shows an import it does not run: %s", state)
 	}
+	if staged(t, l)["before-start.zip"] {
+		t.Error("the second host's start left the file of a dead host")
+	}
+	during("the second host's start")
+	abandon("before-retention.zip")
+	// A round that ran before the form joined the collector removes nothing, so
+	// another is asked for until the file is gone.
+	await(t, "the retention sweep", func() bool {
+		if !staged(t, l)["before-retention.zip"] {
+			return true
+		}
+		if err := os.WriteFile(filepath.Join(rounds, "arm"), nil, 0o600); err != nil {
+			t.Logf("arm a retention round: %v", err)
+		}
+		return false
+	})
+	during("the retention sweep")
+
 	second.upload(t, workspace, export(t, "second", 3, 4))
 	if page := second.finish(t); !strings.Contains(page, "Conversations imported: 3<") {
 		t.Errorf("the second host's result:\n%s", page)
@@ -355,8 +442,8 @@ func TestKilledImportIsCompletedByTheNext(t *testing.T) {
 	l := newHome(t)
 	h := startWeb(t, l)
 	workspace := h.addWorkspace(t)
-	whole := export(t, "c", many, 40)
-	h.upload(t, workspace, whole)
+	upload, want := export(t, "c", many, 40), conversations("c", many, 40)
+	h.upload(t, workspace, upload)
 	state, done, total := "", 0, 0
 	await(t, "the first stored conversation", func() bool {
 		state, done, total = h.status(t)
@@ -375,6 +462,8 @@ func TestKilledImportIsCompletedByTheNext(t *testing.T) {
 	if len(before) == 0 || len(before) >= many {
 		t.Fatalf("the killed host had stored %d of %d conversations", len(before), many)
 	}
+	// Every session the killed host lists is complete, before anything repairs it.
+	whole(t, l, before, want)
 	if files := staged(t, l); len(files) != 1 {
 		t.Fatalf("the killed host left %v in the staging folder, want its upload", files)
 	}
@@ -386,7 +475,7 @@ func TestKilledImportIsCompletedByTheNext(t *testing.T) {
 	if now := stored(t, l); !maps.Equal(now, before) {
 		t.Errorf("the restart changed the sessions: %d, were %d", len(now), len(before))
 	}
-	h.upload(t, workspace, whole)
+	h.upload(t, workspace, upload)
 	page := h.finish(t)
 	for _, want := range []string{fmt.Sprintf("Conversations imported: %d<", many-len(before)), fmt.Sprintf("Conversations already imported before: %d<", len(before))} {
 		if !strings.Contains(page, want) {
@@ -394,20 +483,20 @@ func TestKilledImportIsCompletedByTheNext(t *testing.T) {
 		}
 	}
 	after := stored(t, l)
+	for from, id := range before {
+		if after[from] != id {
+			t.Errorf("%s was session %s before the second upload and is %q", from, id, after[from])
+		}
+	}
+	for from := range want {
+		if after[from] == "" {
+			t.Errorf("%s is still missing", from)
+		}
+	}
 	if len(after) != many {
 		t.Errorf("the home holds %d sessions, want %d", len(after), many)
 	}
-	// Every conversation has as many messages, so a session cut short is shorter.
-	sizes := map[store.Seq]int{}
-	for from, n := range after {
-		sizes[n]++
-		if was, ok := before[from]; ok && was != n {
-			t.Errorf("%s had %d events before the restart and has %d", from, was, n)
-		}
-	}
-	if len(sizes) != 1 {
-		t.Errorf("the sessions are not all of one length (events: sessions): %v", sizes)
-	}
+	whole(t, l, after, want)
 	if files := staged(t, l); len(files) != 0 {
 		t.Errorf("the staging folder holds %v after the import", files)
 	}

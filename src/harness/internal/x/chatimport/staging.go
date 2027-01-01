@@ -198,6 +198,9 @@ func (u *uploadReader) Read(p []byte) (int, error) {
 // open is the stored export.
 func (f *staged) open() (*zip.ReadCloser, error) {
 	z, err := zip.OpenReader(f.path)
+	if err != nil && z != nil { // zip.ErrInsecurePath comes with an open reader
+		_ = z.Close()
+	}
 	if _, disk := errors.AsType[*fs.PathError](err); disk {
 		return nil, fmt.Errorf("open the staging file: %w", pathless(err))
 	}
