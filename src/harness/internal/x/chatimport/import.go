@@ -51,11 +51,48 @@ func (im *importer) Plan(ctx context.Context, src fs.FS, o Options) (Plan, error
 }
 
 func (im *importer) Run(ctx context.Context, src fs.FS, o Options, progress func(done, total int)) (Result, error) {
-	res := Result{Sessions: []session.ID{}, Skipped: []Skip{}}
-	if !im.busy.CompareAndSwap(false, true) {
-		return res, herr.New(ReasonBusy, "another chat import is running")
+	slot, err := im.Reserve()
+	if err != nil {
+		return noResult(), err
 	}
-	defer im.busy.Store(false)
+	defer slot.Release()
+	return slot.Run(ctx, src, o, progress)
+}
+
+func noResult() Result { return Result{Sessions: []session.ID{}, Skipped: []Skip{}} }
+
+// Slot is the import slot of one importer, held from Reserve until Release.
+type Slot struct {
+	im       *importer
+	released atomic.Bool
+}
+
+func (im *importer) Reserve() (*Slot, error) {
+	if !im.busy.CompareAndSwap(false, true) {
+		return nil, herr.New(ReasonBusy, "another chat import is running")
+	}
+	return &Slot{im: im}, nil
+}
+
+// Release frees the slot. Only the first call does anything, so a late one never
+// frees the slot of the next holder.
+func (s *Slot) Release() {
+	if s.released.CompareAndSwap(false, true) {
+		s.im.busy.Store(false)
+	}
+}
+
+// Run is Importer.Run in the slot, which stays held. The holder runs one import
+// at a time.
+func (s *Slot) Run(ctx context.Context, src fs.FS, o Options, progress func(done, total int)) (Result, error) {
+	if s.released.Load() {
+		return noResult(), herr.New(ReasonBusy, "the import slot was released")
+	}
+	return s.im.run(ctx, src, o, progress)
+}
+
+func (im *importer) run(ctx context.Context, src fs.FS, o Options, progress func(done, total int)) (Result, error) {
+	res := noResult()
 	ws, err := im.deps.Workspaces.Get(ctx, o.Workspace)
 	if err != nil {
 		return res, err
