@@ -287,6 +287,17 @@ func TestImportWithACopyLeft(t *testing.T) {
 	f.free(t)
 }
 
+// A panic while the staged file is opened fails the import too.
+//
+//dsh:test DH-T-XINSPECT-13
+func TestPanicWhileOpeningFailsTheImport(t *testing.T) {
+	f := newForm(t, faulty{})
+	if _, err := f.run(&upload{}, Options{}); err == nil { // it has no staged file, so opening it panics
+		t.Error("the import did not fail")
+	}
+	f.log.want(t, f.staging, 1)
+}
+
 // panicky is a store that panics inside an import and keeps what it read from.
 type panicky struct {
 	Store

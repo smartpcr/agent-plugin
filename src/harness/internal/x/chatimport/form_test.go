@@ -391,6 +391,25 @@ func TestErrorsOnThePageQuoteNothing(t *testing.T) {
 	}
 }
 
+// Markup in the title of a skipped conversation is text on the page.
+//
+//dsh:test DH-T-XINSPECT-14
+func TestSkippedTitleIsEscaped(t *testing.T) {
+	s := serve(t, newForm(t, faulty{}), 0)
+	empty := strings.Replace(chat("a"), "About a", "<b>bold</b>", 1)
+	kind, form := body(t, s.workspace(), zipField(zipBytes(t, exportOf("a", empty))))
+	if code, _ := s.post(t, kind, strings.NewReader(form)); code != http.StatusOK {
+		t.Fatalf("the upload = %d", code)
+	}
+	op, page := s.end(t), s.page(t)
+	if op.State != StateDone || len(op.Result.Skipped) != 1 {
+		t.Fatalf("the import ended as %+v", op)
+	}
+	if !strings.Contains(page, "<li>&lt;b&gt;bold&lt;/b&gt;: ") || strings.Contains(page, "<b>") {
+		t.Errorf("the title is not escaped: %s", page)
+	}
+}
+
 // An import that fails lists exactly the sessions it stored to a later request of
 // the page and names its error, without the text of the store's message.
 //

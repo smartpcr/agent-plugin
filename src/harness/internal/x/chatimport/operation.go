@@ -193,10 +193,6 @@ func (o *operations) end(slot *Slot, result func(*Operation)) {
 // import, not the host.
 func (o *operations) run(u *upload, opts Options) (res Result, err error) {
 	res = noResult()
-	z, err := u.file.open()
-	if err != nil {
-		return res, err
-	}
 	defer func() {
 		if v := recover(); v != nil {
 			// The value may quote the export, so only its type is logged.
@@ -204,6 +200,10 @@ func (o *operations) run(u *upload, opts Options) (res Result, err error) {
 			err = errors.New("the import failed unexpectedly")
 		}
 	}()
+	z, err := u.file.open()
+	if err != nil {
+		return res, err
+	}
 	defer func() {
 		if err := z.Close(); err != nil {
 			o.log("chat import: closing the staging file: %v", pathless(err))

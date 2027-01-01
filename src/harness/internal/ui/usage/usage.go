@@ -56,6 +56,7 @@ var views = map[string]string{
 	"schedule.new":           "schedules",
 	"schedule.read":          "schedules",
 	"trajectory.open":        "trajectory",
+	"chatimport.status":      "import",
 	"debug.index":            "inspector",
 	"debug.tree":             "inspector",
 	"debug.http":             "inspector",

@@ -14,7 +14,7 @@ Optional features in this installation:
 
 - x.autoreview (off): 自动审查工具调用. 新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。
 - x.browser (partly): 网页浏览器. 让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。
-- x.chat-import (off): 聊天记录导入. 让你通过网页应用中的一个页面导入从 DeepSeek 网站导出的聊天记录。导入运行期间，文件的副本保存在 harness 主目录的 chat-import-staging 文件夹中。
+- x.chat-import (off): 聊天记录导入. 让你通过网页应用中的一个页面导入从聊天网站导出的聊天记录。导入运行期间，文件的副本保存在 harness 主目录的 chat-import-staging 文件夹中。
 - x.computermcp (off): 电脑操作. 让模型通过你安装的 MCP 服务器查看并操作桌面。
 - x.feature-guide (on): 可选功能指南. 让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。
 - x.forge (off): 拉取请求状态. 显示会话所处理的拉取请求或合并请求的状态、检查和评审，通过你自己的 gh 或 glab 读取，并提供会话 Git 工作树的控件。它不会更改代码托管平台上的任何内容。
