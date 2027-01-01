@@ -88,6 +88,7 @@ ui.subagents	ui.subagents
 ui.team	ui.team
 ui.schedule	ui.schedule
 ui.trajectory	ui.trajectory
+ui.trajectory.values	ui.trajectory.values
 ui.side	ui.side
 terminal.service	terminal.service
 host.userterm	host.userterm

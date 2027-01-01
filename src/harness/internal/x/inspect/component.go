@@ -69,6 +69,7 @@ func Items() []catalog.Item {
 	return []catalog.Item{
 		{Name: TreeName, Component: TreeComponent, Config: reflect.TypeFor[TreeConfig]()},
 		{Name: HTTPName, Component: HTTPComponent, Config: reflect.TypeFor[HTTPConfig]()},
+		{Name: LogName, Component: LogComponent, Config: reflect.TypeFor[LogConfig]()},
 	}
 }
 
@@ -208,10 +209,10 @@ func Routes(rec *Recorder) []web.Route {
 	}
 }
 
-// page is r as an owner-only GET. Its callers write the whole literal, name and
+// page is r as a GET answered to the owner alone. Its callers write the whole literal, name and
 // kind on one line, because ui/usage's test finds the module's pages by it.
 func page(r web.Route) web.Route {
-	r.Method, r.Access, r.Handle = http.MethodGet, access.Owner(), Owner(r.Handle)
+	r.Method, r.Handle = http.MethodGet, Owner(r.Handle)
 	return r
 }
 

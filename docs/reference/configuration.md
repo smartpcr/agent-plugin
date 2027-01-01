@@ -956,6 +956,14 @@ No fields.
 |---|---|---|---|---|
 | `default` | string |  |  |  |
 
+## ui.trajectory.values
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `maxResultsPerSession` | integer |  |  |  |
+| `maxValueBytes` | integer |  |  |  |
+| `maxBytesPerSession` | integer |  |  |  |
+
 ## ui.transcript
 
 | Field | Kind | Required | Live | Secret |
@@ -1189,6 +1197,12 @@ No fields.
 | `bodies` | boolean |  |  |  |
 | `maxBodyBytes` | integer |  |  |  |
 
+## x.inspect.log
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `logPageSize` | integer |  |  |  |
+
 ## x.inspect.profile
 
 | Field | Kind | Required | Live | Secret |
@@ -1282,6 +1296,10 @@ No fields.
 | `credential` | string |  |  |  |
 | `languages` | array or null |  |  |  |
 | `timeout` | string |  |  |  |
+
+## x.stats
+
+No fields.
 
 ## x.terminal.tools
 

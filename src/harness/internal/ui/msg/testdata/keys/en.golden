@@ -1,4 +1,4 @@
-# en: 49 namespaces, 1167 keys
+# en: 49 namespaces, 1212 keys
 
 [attention] 3
 attention.approval
@@ -255,7 +255,7 @@ grant.none
 grant.revoke
 grant.strip
 
-[inspect] 18
+[inspect] 48
 inspect.http
 inspect.http.clear
 inspect.http.dropped
@@ -264,10 +264,40 @@ inspect.http.pending
 inspect.http.request
 inspect.http.response
 inspect.http.truncated
+inspect.log
+inspect.log.all
+inspect.log.class
+inspect.log.cold
+inspect.log.earlier
+inspect.log.empty
+inspect.log.folds
+inspect.log.newer
+inspect.log.seq
+inspect.log.show
+inspect.log.type
+inspect.pending
 inspect.profile
 inspect.profile.kind
 inspect.profile.seconds
 inspect.profile.take
+inspect.stats
+inspect.stats.attempts
+inspect.stats.cache-read
+inspect.stats.cache-write
+inspect.stats.calls
+inspect.stats.delegated
+inspect.stats.empty
+inspect.stats.first
+inspect.stats.input
+inspect.stats.model
+inspect.stats.output
+inspect.stats.outside
+inspect.stats.reports
+inspect.stats.step
+inspect.stats.tools
+inspect.stats.total
+inspect.stats.trigger
+inspect.stats.turn
 inspect.title
 inspect.tree
 inspect.tree.effects
@@ -1052,7 +1082,7 @@ web.status.500
 web.status.503
 web.upload.not-multipart
 
-[work] 170
+[work] 185
 work.board.advisory
 work.board.blocked
 work.board.confirm
@@ -1182,6 +1212,7 @@ work.schedules.target.new_once
 work.schedules.target.session
 work.schedules.title
 work.schedules.unavailable
+work.trajectory.buckets
 work.trajectory.cut
 work.trajectory.duration
 work.trajectory.earlier
@@ -1198,10 +1229,17 @@ work.trajectory.kind.system
 work.trajectory.kind.tool
 work.trajectory.kind.user
 work.trajectory.newer
+work.trajectory.overview
+work.trajectory.overview.earlier
+work.trajectory.overview.in
+work.trajectory.overview.later
+work.trajectory.overview.out
+work.trajectory.overview.pending
 work.trajectory.page-earlier
 work.trajectory.page-later
 work.trajectory.query
 work.trajectory.range
+work.trajectory.requests
 work.trajectory.search
 work.trajectory.search-more
 work.trajectory.state.done
@@ -1209,8 +1247,15 @@ work.trajectory.state.failed
 work.trajectory.state.interrupted
 work.trajectory.state.running
 work.trajectory.step
+work.trajectory.times
 work.trajectory.title
 work.trajectory.tokens
+work.trajectory.turn
+work.trajectory.value
+work.trajectory.value.evicted
+work.trajectory.value.not-live
+work.trajectory.value.show
+work.trajectory.value.too-large
 work.tree.cleanup-failed
 work.tree.running-count
 work.tree.runs

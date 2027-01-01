@@ -8,6 +8,8 @@
 package mask
 
 import (
+	"bytes"
+	"encoding/json"
 	"regexp"
 	"strings"
 	"unicode"
@@ -126,4 +128,40 @@ func (m Masker) Text(text string) string {
 	}
 	b.WriteString(m.Known(text[at:]))
 	return b.String()
+}
+
+// JSON is raw with every string in it masked, or raw masked as text when it is
+// not JSON. A value is masked decoded: an escape would hide it from the mask.
+func (m Masker) JSON(raw string) string {
+	d := json.NewDecoder(strings.NewReader(raw))
+	d.UseNumber()
+	var v any
+	if d.Decode(&v) != nil {
+		return m.Text(raw)
+	}
+	var walk func(any) any
+	walk = func(v any) any {
+		switch v := v.(type) {
+		case string:
+			return m.Text(v)
+		case []any:
+			for i := range v {
+				v[i] = walk(v[i])
+			}
+		case map[string]any:
+			out := make(map[string]any, len(v))
+			for k, e := range v {
+				out[m.Text(k)] = walk(e)
+			}
+			return out
+		}
+		return v
+	}
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	if e.Encode(walk(v)) != nil {
+		return ""
+	}
+	return strings.TrimSpace(b.String())
 }

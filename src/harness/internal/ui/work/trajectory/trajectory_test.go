@@ -58,14 +58,17 @@ func must[T any](t *testing.T) func(T, error) T {
 }
 
 // open is an empty session s1 and a writer of its log.
-func open(t *testing.T) (*query.Service, func(event.Draft, error)) {
+func open(t *testing.T) (*query.Service, func(event.Draft, error)) { return openAt(t, nil) }
+
+// openAt is open with the log's times read from clock.
+func openAt(t *testing.T, clock func() int64) (*query.Service, func(event.Draft, error)) {
 	t.Helper()
 	r := cordis.New()
 	r.Loggers().ClearExporters()
 	t.Cleanup(r.Dispose)
 	st := must[*sqlite.Store](t)(sqlite.OpenHome(t.Context(), temphome.New(t)))
 	t.Cleanup(func() { _ = st.Close(t.Context()) })
-	h, err := session.NewService(r, st, session.Config{}).Create(t.Context(), nil, session.CreateOptions{Header: session.Header{ID: "s1", Cwd: t.TempDir()}})
+	h, err := session.NewService(r, st, session.Config{Clock: clock}).Create(t.Context(), nil, session.CreateOptions{Header: session.Header{ID: "s1", Cwd: t.TempDir()}})
 	if err != nil {
 		t.Fatal(err)
 	}

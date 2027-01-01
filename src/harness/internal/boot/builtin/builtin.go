@@ -138,6 +138,7 @@ import (
 	workrun "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/run"
 	worksched "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/schedules"
 	worktraj "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory"
+	trajvalues "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory/values"
 	worktree "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/tree"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/update"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
@@ -176,6 +177,7 @@ import (
 	inspectprofile "github.com/smartpcr/agent-plugin/src/harness/internal/x/inspect/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/recall"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare"
+	xstats "github.com/smartpcr/agent-plugin/src/harness/internal/x/stats"
 	xworktree "github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree"
 	worktreetools "github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree/tools"
 )
@@ -311,6 +313,7 @@ func UI() []catalog.Item {
 		{Name: workboard.Name, Component: workboard.Component},
 		{Name: worksched.Name, Component: worksched.Component},
 		{Name: worktraj.Name, Component: worktraj.Component},
+		{Name: trajvalues.Name, Component: trajvalues.Component, Config: reflect.TypeFor[trajvalues.Config](), Provides: []string{trajvalues.Key.Name()}},
 		{Name: side.Name, Component: side.Component, Provides: []string{side.Key.Name()}},
 		{Name: term.Name, Component: term.Component},
 		usage.Item(),
@@ -540,9 +543,9 @@ func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computer
 //   - x.forge.registry, x.forge.github, x.forge.gitlab, x.forge.bind and x.forge.ui
 //     (C209 to C212), the status of a session's change requests read through the
 //     user's own gh or glab, inserted by bundles/x.forge.yml;
-//   - x.inspect.tree, x.inspect.http (DH-D-XINSPECT-1, C221) and x.inspect.profile
-//     (DH-D-XINSPECT-2, C222), the owner's inspector, inserted by
-//     bundles/x.inspect.yml;
+//   - x.inspect.tree, x.inspect.http (DH-D-XINSPECT-1, C221), x.inspect.profile
+//     (DH-D-XINSPECT-2, C222), x.inspect.log and x.stats (DH-D-XINSPECT-3, C223),
+//     the owner's inspector, inserted by bundles/x.inspect.yml;
 //   - x.recall.tools (DH-D-XINSPECT-6, C226), the model's search over the earlier
 //     sessions of its workspace, inserted by bundles/x.session-recall.yml;
 //   - x.timeline.tree and x.timeline.reports (DH-D-XINSPECT-4, -5, C225), the
@@ -566,6 +569,7 @@ func X() []catalog.Item {
 		{Name: forgebind.Name, Component: forgebind.Component, Config: reflect.TypeFor[forgebind.Config](), Provides: []string{forgebind.Key.Name()}},
 		forgeui.Item(),
 		inspectprofile.Item(),
+		xstats.Item(),
 		recall.Item(),
 	}, append(append(xinspect.Items(), loops()...), timelines()...)...)
 }
