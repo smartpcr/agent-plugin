@@ -4,8 +4,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory/values"
 )
 
@@ -49,4 +53,42 @@ func TestBounds(t *testing.T) {
 	if _, err := values.New(values.Config{MaxValueBytes: -1}); err == nil {
 		t.Error("a negative bound is accepted")
 	}
+}
+
+// The component keeps no value of a nested call, a script's or a plugin's, and none
+// evicts the value of an outer call; a plugin's call outside any other is kept.
+func TestNestedCallsTakeNoRoom(t *testing.T) {
+	root := cordis.New()
+	t.Cleanup(root.Dispose)
+	f, err := root.Use(values.Component, values.Config{MaxResultsPerSession: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	s, ok := values.Key.Lookup(root)
+	if !ok {
+		t.Fatal("the component provides no store")
+	}
+	settle := func(seq event.Seq, origin tools.Origin, parent, value string) {
+		c := tools.NewCall("c", "t", []byte("{}"), origin, parent, agent.Ref{Session: "a", Incarnation: 1}, nil, nil)
+		tools.Settled.Notify(root, scope.Key{}, tools.NewSettlement(c, tools.Result{CallID: "c", Name: "t", Value: value, Seq: seq}, "{}"))
+	}
+	check := func(seq event.Seq, want values.Availability, json string) {
+		t.Helper()
+		if v, got := s.Get("a", seq); got != want || string(v) != json {
+			t.Errorf("value %d is %s %s, want %s %s", seq, got, v, want, json)
+		}
+	}
+	settle(1, tools.OriginModel, "", "outer")
+	settle(2, tools.OriginScript, "outer", "script")
+	settle(3, tools.OriginPlugin, "outer", "plugin")
+	check(1, values.Live, `"outer"`)
+	check(2, values.NotLive, "")
+	check(3, values.NotLive, "")
+
+	settle(4, tools.OriginPlugin, "", "own")
+	check(4, values.Live, `"own"`)
+	check(1, values.Evicted, "")
 }

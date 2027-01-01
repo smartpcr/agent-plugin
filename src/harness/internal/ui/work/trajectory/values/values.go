@@ -156,16 +156,24 @@ func (s *Store) Drop(sid session.ID) {
 // Key is the store of the tree's live values.
 var Key = cordis.NewServiceKey[*Store]("ui.trajectory.values")
 
+// nested reports whether c is a nested call, by the pipeline's rule: a script's
+// through the tool endpoint, or a plugin's while it serves a call.
+func nested(c tools.Call) bool {
+	return (c.Origin() == tools.OriginScript || c.Origin() == tools.OriginPlugin) && c.Parent() != ""
+}
+
 // Component is ui.trajectory.values: it keeps the value of every settled call that
-// did not fail, until the session's agent is disposed or the component unloads.
+// did not fail, until the session's agent is disposed or the component unloads. A
+// nested call's is not kept: the trajectory has no record to open it from, and it
+// would take the room of a value that has one.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	s, err := New(cfg)
 	if err != nil {
 		return err
 	}
 	if _, err := tools.Settled.On(ctx, func(_ *cordis.Context, n tools.Settlement) error {
-		if r := n.Result(); !r.IsError {
-			s.Put(n.Call().Agent().Session, r.Seq, r.Value)
+		if c, r := n.Call(), n.Result(); !r.IsError && !nested(c) {
+			s.Put(c.Agent().Session, r.Seq, r.Value)
 		}
 		return nil
 	}); err != nil {

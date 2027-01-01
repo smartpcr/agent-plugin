@@ -347,7 +347,7 @@ Numbers marked * are unmeasured starting points. The eight packages have no `UP-
 ### DH-D-UIWORK-3 The typed value a tool returned can be inspected while its session is live
 
 - **Result and why it matters.** A tool author sees the value before shaping, without the log growing.
-- **How it is implemented.** The `values` component of [UIWORK-4](#dh-adr-uiwork-4): a `tools.Settled` listener, a per-session ordered map with three bounds, cleanup effects; the `value` part of the record route renders the JSON as a tree through `render.Code`, or one of `evicted`, `not kept (too large)`, `only for a live session`.
+- **How it is implemented.** The `values` component of [UIWORK-4](#dh-adr-uiwork-4): a `tools.Settled` listener that skips nested calls (the trajectory has no record to open their values from, and they would evict values that have one), a per-session ordered map with three bounds, cleanup effects; the `value` part of the record route renders the JSON as a tree through `render.Code`, or one of `evicted`, `not kept (too large)`, `only for a live session`.
 - **Components and files.** `internal/ui/work/trajectory/values`. **Depends on.** [DH-D-UIWORK-1](#dh-d-uiwork-1). [DH-D-TOOLS-2](tools.md#dh-d-tools-2) (`tools.Settled` carrying the outcome's value and the result `seq`), [DH-D-AGENT-6](agent-loop.md#dh-d-agent-6) (a disposal notice per agent).
 - **Outcome.** [DH-O-12](../design.md#dh-o-12), [DH-O-14](../design.md#dh-o-14). **Priority.** P2. **Done when.** DH-T-UIWORK-8 passes.
 
