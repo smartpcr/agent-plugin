@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,6 +24,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
@@ -266,6 +270,60 @@ func TestLogFiltersAndEventDetail(t *testing.T) {
 	}
 }
 
+// While the projections catch up, both pages ask again for the page they were asked
+// for, and show it once they have; the follower of rows already drawn waits.
+func TestPendingPagesKeepTheirSelection(t *testing.T) {
+	st := open(t).st
+	q := query.New(st)
+	src := inspect.Source{Query: func() (*query.Service, store.Store, bool) { return q, st, true }}
+	r := &rig{t: t, routes: web.New(web.Config{}, web.Options{Origin: func() string { return "http://dsh.test" },
+		Peer: func(*http.Request) (listen.Peer, bool) { return peer{access.OwnerPrincipal()}, true }})}
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	t.Cleanup(root.Dispose)
+	f, err := root.Apply("pages", func(ctx *cordis.Context) error {
+		_, err := r.routes.Handle(ctx, append(stats.Routes(src, nil, t.Errorf), inspect.LogRoutes(src, 10, nil, t.Errorf, nil)...)...)
+		return err
+	})
+	if err == nil {
+		err = f.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, retry := inspect.LogPath(recorded), regexp.MustCompile(`<p role="status"[^>]* hx-get="([^"]+)"`)
+	for _, c := range []struct{ path, want string }{
+		{log, `data-seq="0"`},
+		{log + "?from=100", `data-seq="100"`},
+		{log + "?class=log-only&seq=200&type=tool%2Fcall", `<option selected>tool/call</option>`},
+		{log + "?class=current&from=5&type=assistant%2Fmessage", `data-seq="214"`},
+		{inspect.StatsPath(recorded), `<details data-turn="1"`},
+		{inspect.StatsPath(recorded) + "?before=1", "No step has run yet."},
+	} {
+		q = query.New(st)
+		_, asked := r.get(c.path, "text/html")
+		q = query.New(st, query.WithMaxCatchUp(1))
+		code, body := r.get(c.path, "text/html")
+		m := retry.FindStringSubmatch(body)
+		if code != http.StatusOK || m == nil {
+			t.Fatalf("%s while behind = %d\n%s", c.path, code, body)
+		}
+		q = query.New(st)
+		if code, body := r.get(html.UnescapeString(m[1]), "text/html"); code != http.StatusOK || body != asked || !strings.Contains(body, c.want) {
+			t.Errorf("%s asks again for %s, which shows %d without %s\n%s", c.path, m[1], code, c.want, body)
+		}
+	}
+
+	q = query.New(st, query.WithMaxCatchUp(1))
+	req := httptest.NewRequest(http.MethodGet, "http://dsh.test"+log+"?from=217", nil)
+	req.Header.Set("HX-Request", "true")
+	req.Header.Set("HX-Target", "log-follow")
+	rec := httptest.NewRecorder()
+	if r.routes.ServeHTTP(rec, req); rec.Code != http.StatusNoContent {
+		t.Errorf("the follower is answered %d while behind, want 204\n%s", rec.Code, rec.Body)
+	}
+}
+
 // script folds drafts logged at the given milliseconds.
 type script struct {
 	t    *testing.T
@@ -327,10 +385,8 @@ func (s *script) result(ms int64, id string) {
 func fold[S any](recs []event.Record, d views.Definition[S]) S {
 	s := d.Init(session.Header{})
 	for _, r := range recs {
-		for _, typ := range d.Types {
-			if typ == r.Type {
-				s, _ = d.Apply(s, event.Of(r))
-			}
+		if len(d.Types) == 0 || slices.Contains(d.Types, r.Type) {
+			s, _ = d.Apply(s, event.Of(r))
 		}
 	}
 	return s
@@ -378,6 +434,9 @@ func TestFoldCases(t *testing.T) {
 	}
 	if got.Open || got.Running != 0 || len(got.Calls) != 0 {
 		t.Errorf("a cancelled turn leaves %+v", got)
+	}
+	if st := fold(s.recs, views.StatsView()); got.Totals().ModelMillis != st.ModelMillis {
+		t.Errorf("the model time is %d ms, the stats projection has %d", got.Totals().ModelMillis, st.ModelMillis)
 	}
 	usage, total := fold(s.recs, meter.UsageView()), got.Totals()
 	if total.Usage != usage.Billed || total.Attempts != usage.Attempts {

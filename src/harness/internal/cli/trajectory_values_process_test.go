@@ -82,6 +82,10 @@ func TestTypedValuesAreNeverDurable(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i := range calls {
 		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("typed-step-%d.txt", i)), nil, 0o600); err != nil {
 			t.Fatal(err)
@@ -109,20 +113,30 @@ func TestTypedValuesAreNeverDurable(t *testing.T) {
 	if !strings.Contains(before[0], "Newer results took its place.") {
 		r.errorf("the oldest value is not evicted:\n%s", before[0])
 	}
-	var values [][]byte
-	for i, page := range before[1:] {
-		m := valueBody.FindStringSubmatch(page)
+	if valueBody.MatchString(before[0]) {
+		r.errorf("the evicted value is shown:\n%s", before[0])
+	}
+	// What each call returned, made here from the files alone: the evicted value is
+	// shown nowhere to be copied from. The two live ones prove the form is the host's.
+	values := make([][]byte, len(calls))
+	for i := range values {
+		file := filepath.Join(real, fmt.Sprintf("typed-step-%d.txt", i))
+		if values[i], err = json.Marshal(map[string]any{"parts": []any{map[string]any{"text": map[string]any{"text": file}}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 1; i < len(before); i++ {
+		m := valueBody.FindStringSubmatch(before[i])
 		if m == nil {
-			r.fatalf("value %d is not live:\n%s", i+1, page)
+			r.fatalf("value %d is not live:\n%s", i, before[i])
 		}
 		var v bytes.Buffer
 		if err := json.Compact(&v, []byte(html.UnescapeString(m[1]))); err != nil {
-			r.fatalf("value %d is no JSON: %v\n%s", i+1, err, m[1])
+			r.fatalf("value %d is no JSON: %v\n%s", i, err, m[1])
 		}
-		if !strings.Contains(v.String(), fmt.Sprintf("typed-step-%d", i+1)) {
-			r.errorf("value %d is of another call: %s", i+1, v.String())
+		if !bytes.Equal(v.Bytes(), values[i]) {
+			r.fatalf("value %d is %s, want %s", i, v.String(), values[i])
 		}
-		values = append(values, v.Bytes())
 	}
 
 	if err := r.host.end(); err != nil {
@@ -140,7 +154,7 @@ func TestTypedValuesAreNeverDurable(t *testing.T) {
 	}
 	r.gone()
 
-	logged := false
+	logged := make([]bool, len(calls))
 	if err := filepath.WalkDir(r.home, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || !d.Type().IsRegular() {
 			return err
@@ -149,18 +163,27 @@ func TestTypedValuesAreNeverDurable(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		logged = logged || path == home.New(r.home).DB() && bytes.Contains(b, []byte("typed-step-2"))
 		for i, v := range values {
-			if bytes.Contains(b, v) {
-				r.errorf("%s holds typed value %d", path, i+1)
+			if path == home.New(r.home).DB() && bytes.Contains(b, fmt.Appendf(nil, "typed-step-%d", i)) {
+				logged[i] = true
+			}
+			quoted, err := json.Marshal(string(v))
+			if err != nil {
+				return err
+			}
+			// As it is, and as a string inside another JSON text.
+			if bytes.Contains(b, v) || bytes.Contains(b, quoted[1:len(quoted)-1]) {
+				r.errorf("%s holds typed value %d", path, i)
 			}
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if !logged {
-		t.Error("the store's file does not hold the third call: the search of the home proves nothing")
+	for i, ok := range logged {
+		if !ok {
+			t.Errorf("the store's file does not hold call %d: the search of the home proves nothing", i)
+		}
 	}
 }
 

@@ -170,6 +170,7 @@ type LogPage struct {
 	Type, Class    string   `json:"-"`
 	Types, Classes []string `json:"-"`
 	Path           string   `json:"-"`
+	Retry          string   `json:"-"` // this page as it was asked for
 	Earlier, Newer string   `json:"-"`
 	Stats, Traject string   `json:"-"`
 }
@@ -236,9 +237,22 @@ func (r reader) page(ctx context.Context, sid session.ID, q logQuery) (LogPage, 
 	}
 	p := LogPage{Session: sid, From: q.from, Type: q.typ, Class: q.class, Path: LogPath(sid), Events: []Event{},
 		Classes: []string{folds.ClassCurrent, folds.ClassShadowed, folds.ClassLogOnly}, Traject: trajectory.Path(sid)}
+	link := func(at string, seq event.Seq) string {
+		v := url.Values{at: {strconv.FormatInt(int64(seq), 10)}}
+		if q.typ != "" {
+			v.Set("type", q.typ)
+		}
+		if q.class != "" {
+			v.Set("class", q.class)
+		}
+		return p.Path + "?" + v.Encode()
+	}
 	o, err := qs.Observe(ctx, sid, query.Window{Limit: 1})
 	if errors.Is(err, folds.ErrBehind) {
-		p.Pending = true
+		p.Pending, p.Retry = true, link("from", q.from)
+		if q.jump {
+			p.Retry = link("seq", q.seq)
+		}
 		return p, nil
 	}
 	if err != nil {
@@ -266,20 +280,10 @@ func (r reader) page(ctx context.Context, sid session.ID, q logQuery) (LogPage, 
 	if end := first + len(shown); end < len(match) {
 		p.More, p.Next = true, match[end].Seq
 	}
-	link := func(from event.Seq) string {
-		v := url.Values{"from": {strconv.FormatInt(int64(from), 10)}}
-		if q.typ != "" {
-			v.Set("type", q.typ)
-		}
-		if q.class != "" {
-			v.Set("class", q.class)
-		}
-		return p.Path + "?" + v.Encode()
-	}
 	if first > 0 {
-		p.Earlier = link(match[max(0, first-r.size)].Seq)
+		p.Earlier = link("from", match[max(0, first-r.size)].Seq)
 	}
-	p.Newer = link(p.Next)
+	p.Newer = link("from", p.Next)
 	if len(shown) > 0 {
 		rd, err := st.OpenRead(ctx, string(sid))
 		if err != nil {
@@ -411,6 +415,10 @@ func LogRoutes(src Source, size int, standing func(context.Context, session.ID) 
 			}
 			if wantsJSON(rq) {
 				return answer(p)
+			}
+			// The rows' follower takes rows alone: given this page it would be gone.
+			if p.Pending && rq.Header("HX-Target") == "log-follow" {
+				return web.NoContent()
 			}
 			if stats != nil && stats() {
 				p.Stats = StatsPath(sid)

@@ -5,6 +5,7 @@
 package trajectory
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -118,9 +119,26 @@ func text(m vocab.Message) string {
 // secrets in every text (nil: none). A window that starts inside a step folds
 // what it holds: a result whose call it did not read is a tool record alone.
 func Fold(recs []store.Record, known func(string) string) []Record {
+	out, _ := fold(recs, known)
+	return out
+}
+
+// timed is r over the time t of its model request.
+func (r *Record) timed(t *event.Timing) {
+	if t == nil || t.End < t.Start {
+		return
+	}
+	r.Start, r.Dur, r.HasDur = t.Start, t.End-t.Start, true
+	if t.FirstToken > t.Start && t.FirstToken <= t.End {
+		r.First = t.FirstToken
+	}
+}
+
+// fold is Fold and the model requests that gave no message, which are rows of no
+// window: the answer of their step counts the failed ones, the overview their time.
+func fold(recs []store.Record, known func(string) string) (out, attempts []Record) {
 	masker := mask.New(known)
 	var (
-		out                []Record
 		turn, step, failed int
 		calls              = map[string]int{}
 	)
@@ -185,9 +203,18 @@ func Fold(recs []store.Record, known func(string) string) []Record {
 		case event.RequestHeader.Name():
 			add(rec, KindContext, rec.Type, compact(rec.Payload))
 		case event.AssistantAttempt.Name():
-			if p, err := event.AssistantAttempt.Decode(rec); err == nil && p.Failure != nil {
-				failed++
+			p, err := event.AssistantAttempt.Decode(rec)
+			if err != nil {
+				continue
 			}
+			r := Record{ID: attemptID + strconv.FormatInt(int64(rec.Seq), 10), Kind: KindAssistant, Seq: rec.Seq, Last: rec.Seq,
+				Turn: turn, Step: step, State: StateInterrupted, Start: rec.Time}
+			if p.Failure != nil {
+				failed++
+				r.State = StateFailed
+			}
+			r.timed(p.Timing)
+			attempts = append(attempts, r)
 		case event.AssistantMessage.Name():
 			p, err := event.AssistantMessage.Decode(rec)
 			if err != nil {
@@ -195,12 +222,7 @@ func Fold(recs []store.Record, known func(string) string) []Record {
 			}
 			r := add(rec, KindAssistant, "", text(p.Message))
 			r.Usage, r.Failed = p.Usage, failed
-			if p.Timing != nil && p.Timing.End >= p.Timing.Start {
-				r.Start, r.Dur, r.HasDur = p.Timing.Start, p.Timing.End-p.Timing.Start, true
-				if p.Timing.FirstToken > p.Timing.Start && p.Timing.FirstToken <= p.Timing.End {
-					r.First = p.Timing.FirstToken
-				}
-			}
+			r.timed(p.Timing)
 		case event.ToolCall.Name():
 			p, err := event.ToolCall.Decode(rec)
 			if err != nil {
@@ -258,19 +280,20 @@ func Fold(recs []store.Record, known func(string) string) []Record {
 			}
 		}
 	}
-	return out
+	return out, attempts
 }
 
+// attemptID begins the ID of a model request that gave no message.
+const attemptID = "attempt:"
+
+// compact is p laid out for reading, or p when it is not JSON. It is never decoded: a
+// decoded integer above 2^53 would be rounded.
 func compact(p string) string {
-	var v any
-	if json.Unmarshal([]byte(p), &v) != nil {
+	var b bytes.Buffer
+	if json.Indent(&b, []byte(p), "", "  ") != nil {
 		return p
 	}
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return p
-	}
-	return string(b)
+	return b.String()
 }
 
 // Window is one read of the trajectory: its records, the first event read
@@ -294,6 +317,8 @@ type Window struct {
 	More    bool
 	Turns   int
 	Cut     bool
+
+	attempts []Record
 }
 
 // Closed are the window's records of steps that will not change.
@@ -508,9 +533,10 @@ func (r Reader) window(evs []store.Record, from, next event.Seq, o query.Observa
 			}
 		}
 	}
-	w.Records = Fold(evs[:open], r.Mask)
+	w.Records, w.attempts = fold(evs[:open], r.Mask)
 	w.Open = len(w.Records)
-	w.Records = append(w.Records, Fold(evs[open:], r.Mask)...)
+	live, tried := fold(evs[open:], r.Mask)
+	w.Records, w.attempts = append(w.Records, live...), append(w.attempts, tried...)
 	return w
 }
 

@@ -1,15 +1,21 @@
 package trajectory_test
 
 import (
+	"fmt"
+	"html"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory"
@@ -17,7 +23,9 @@ import (
 )
 
 // recorded is the session fixture of the statistics page, as s1.
-func recorded(t *testing.T) *query.Service {
+func recorded(t *testing.T) *query.Service { return query.New(recordedStore(t)) }
+
+func recordedStore(t *testing.T) *sqlite.Store {
 	t.Helper()
 	st := must[*sqlite.Store](t)(sqlite.OpenHome(t.Context(), temphome.New(t)))
 	t.Cleanup(func() { _ = st.Close(t.Context()) })
@@ -26,7 +34,7 @@ func recorded(t *testing.T) *query.Service {
 	if _, err := st.Import(t.Context(), f, sqlite.ImportOptions{NewID: "s1"}); err != nil {
 		t.Fatal(err)
 	}
-	return query.New(st)
+	return st
 }
 
 // Scenario "Overview render": the overview of the recorded session, and the strip of
@@ -97,11 +105,12 @@ func TestInspectorShowsTheTypedValue(t *testing.T) {
 	r.Values = func() (*values.Store, bool) { return st, true }
 	get := serve(t, r)
 	st.Put(session.ID("s1"), calls[0].Last, "first")
-	st.Put(session.ID("s1"), calls[1].Last, map[string]any{"token": "hunter2", "lines": 3})
+	// 2^53+1 is the first integer a float64 cannot hold.
+	st.Put(session.ID("s1"), calls[1].Last, map[string]any{"token": "hunter2", "lines": int64(9007199254740993)})
 	if _, body := get(path(calls[1])); !strings.Contains(body, "part=value") {
 		t.Errorf("no value is offered:\n%s", body)
 	}
-	if code, body := get(path(calls[1]) + "?part=value"); code != http.StatusOK || !strings.Contains(body, "lines") || strings.Contains(body, "hunter2") {
+	if code, body := get(path(calls[1]) + "?part=value"); code != http.StatusOK || !strings.Contains(body, "&#34;lines&#34;: 9007199254740993") || strings.Contains(body, "hunter2") {
 		t.Errorf("the live value = %d\n%s", code, body)
 	}
 	if code, body := get(path(calls[0]) + "?part=value"); code != http.StatusOK || !strings.Contains(body, "Newer results took its place.") || strings.Contains(body, "first") {
@@ -113,5 +122,147 @@ func TestInspectorShowsTheTypedValue(t *testing.T) {
 	}
 	if code, _ := get(path(calls[2]) + "?part=value"); code != http.StatusNotFound {
 		t.Errorf("a failed call's value = %d, want 404", code)
+	}
+}
+
+// refreshOf is the address the strip in body asks for again.
+func refreshOf(t *testing.T, body string) string {
+	t.Helper()
+	m := regexp.MustCompile(`^<div id="traj-overview"[^>]* hx-get="([^"]+)" hx-trigger="every 5s"`).FindStringSubmatch(body)
+	if m == nil {
+		t.Fatalf("the strip does not ask for itself again:\n%s", body)
+	}
+	return html.UnescapeString(m[1])
+}
+
+func answer(t *testing.T, input int, tm event.Timing) (event.Draft, error) {
+	m := must[vocab.Message](t)(vocab.NewMessage(vocab.RoleAssistant, vocab.TextBlock("ok")))
+	return event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: m, Usage: &vocab.Usage{Input: input, Total: input}, Timing: &tm})
+}
+
+// The model time holds every request the log timed, as the stats projection counts
+// it: a failed try before its retry, and a step whose only requests gave no message.
+func TestOverviewTimesRequestsWithoutAMessage(t *testing.T) {
+	var now int64
+	q, put := openAt(t, func() int64 { return now })
+	attempt := func(tm *event.Timing, f *vocab.Failure) {
+		t.Helper()
+		put(event.AssistantAttempt.Draft(event.AssistantAttemptPayload{Timing: tm, Failure: f}))
+	}
+	busy := &vocab.Failure{Message: "busy"}
+	now = 1000
+	put(event.TurnStartType.Draft(event.TurnStart{Turn: 1}))
+	put(event.StepStartType.Draft(event.StepStart{Turn: 1, Step: 1}))
+	now = 1020
+	attempt(&event.Timing{Start: 1012, End: 1020}, busy)
+	now = 1060
+	put(answer(t, 1, event.Timing{Start: 1030, FirstToken: 1040, End: 1060}))
+	put(event.StepEndType.Draft(event.StepEnd{Turn: 1, Step: 1}))
+	put(event.StepStartType.Draft(event.StepStart{Turn: 1, Step: 2}))
+	now = 1080
+	attempt(&event.Timing{Start: 1070, End: 1075}, busy)
+	attempt(nil, busy)
+	attempt(&event.Timing{Start: 1077, End: 1080}, nil)
+	put(event.StepEndType.Draft(event.StepEnd{Turn: 1, Step: 2}))
+	put(event.TurnEndType.Draft(event.TurnEnd{Turn: 1, Reason: event.Reason{Kind: event.ReasonAborted}}))
+
+	r := reader(q, 0)
+	o := must[trajectory.Overview](t)(r.Overview(t.Context(), "s1", 0, 0))
+	st := must[views.Stats](t)(query.View(t.Context(), q, "s1", views.StatsView()))
+	if o.Model != 8+30+5+3 || o.Model != st.ModelMillis {
+		t.Errorf("the overview has %d ms of model time, the stats projection %d, want 46", o.Model, st.ModelMillis)
+	}
+	var drawn []string
+	for _, m := range o.Marks {
+		drawn = append(drawn, fmt.Sprintf("%s %d %s %d-%d", m.ID, m.Step, m.State, m.From, m.To))
+	}
+	if got, want := strings.Join(drawn, "\n"), "attempt:2 1 failed 1012-1020\nassistant:3 1 done 1030-1060\n"+
+		"attempt:6 2 failed 1070-1075\nattempt:7 2 failed 1080-1080\nattempt:8 2 interrupted 1077-1080"; got != want {
+		t.Errorf("the marks are\n%s\nwant\n%s", got, want)
+	}
+	if first := must[trajectory.Overview](t)(r.Overview(t.Context(), "s1", 1012, 1020)); first.Model != 8 {
+		t.Errorf("the failed try alone took %d ms, want 8", first.Model)
+	}
+	get := serve(t, r)
+	_, strip := get("/sessions/s1/trajectory/overview")
+	if !strings.Contains(strip, `<a href="/sessions/s1/trajectory?at=2">`) {
+		t.Errorf("the failed try does not link to its step:\n%s", strip)
+	}
+	if code, page := get("/sessions/s1/trajectory?at=2"); code != http.StatusOK || strings.Count(page, `data-record="`) != 1 {
+		t.Errorf("the page at the failed try = %d, want the answer as its one row\n%s", code, page)
+	}
+}
+
+// A session at rest may go on: the strip and the totals of the whole, and the totals
+// over a part, are drawn again once the log has grown, and not before.
+func TestOverviewGoesOnWithTheSession(t *testing.T) {
+	now := int64(1000)
+	q, put := openAt(t, func() int64 { return now })
+	get := serve(t, reader(q, 0))
+	turn := func(n, input int) {
+		t.Helper()
+		start := now
+		put(event.TurnStartType.Draft(event.TurnStart{Turn: n}))
+		put(event.StepStartType.Draft(event.StepStart{Turn: n, Step: 1}))
+		now += 100
+		put(answer(t, input, event.Timing{Start: start, End: now}))
+		put(event.StepEndType.Draft(event.StepEnd{Turn: n, Step: 1}))
+		put(event.TurnEndType.Draft(event.TurnEnd{Turn: n, Reason: event.Reason{Kind: event.ReasonCompleted}}))
+	}
+	const path = "/sessions/s1/trajectory/overview"
+	_, empty := get(path)
+	turn(1, 11)
+	code, whole := get(refreshOf(t, empty))
+	if code != http.StatusOK || !strings.Contains(whole, "1 model requests · 11 input") {
+		t.Fatalf("the first turn = %d\n%s", code, whole)
+	}
+	_, part := get(path + "?from=1000&to=1100")
+	for _, body := range []string{whole, part} {
+		if code, body := get(refreshOf(t, body)); code != http.StatusNoContent || body != "" {
+			t.Errorf("a session at rest is drawn again: %d\n%s", code, body)
+		}
+	}
+
+	turn(2, 22)
+	code, again := get(refreshOf(t, whole))
+	if code != http.StatusOK || !strings.Contains(again, "2 model requests · 33 input") || !strings.Contains(again, `data-turn="2"`) || !strings.Contains(again, `data-to="1200"`) {
+		t.Errorf("the whole after the second turn = %d\n%s", code, again)
+	}
+	code, again = get(refreshOf(t, part))
+	if code != http.StatusOK || !strings.Contains(again, "2 model requests · 33 input") || !strings.Contains(again, `data-from="1000" data-to="1100"`) {
+		t.Errorf("the part after the second turn = %d\n%s", code, again)
+	}
+	if code, body := get(refreshOf(t, again)); code != http.StatusNoContent {
+		t.Errorf("at rest again = %d\n%s", code, body)
+	}
+	if code, _ := get(path + "?seen=x"); code != http.StatusBadRequest {
+		t.Errorf("?seen=x = %d, want 400", code)
+	}
+}
+
+// While the projections catch up the strip asks again for the part it was asked for,
+// and draws that part once they have.
+func TestOverviewKeepsItsPartWhileBehind(t *testing.T) {
+	st := recordedStore(t)
+	q := query.New(st, query.WithMaxCatchUp(1))
+	r := reader(nil, 0)
+	r.Query = func() (*query.Service, bool) { return q, true }
+	get := serve(t, r)
+	const path = "/sessions/s1/trajectory/overview"
+	for sel, want := range map[string]string{
+		"":                                     `data-from="1767225600000" data-to="1767225602520"`,
+		"?from=1767225602220&to=1767225602420": `data-from="1767225602220" data-to="1767225602420"`,
+		"?from=1767225602220":                  `data-from="1767225602220" data-to="1767225602520"`,
+		"?to=1767225602420":                    `data-from="1767225600000" data-to="1767225602420"`,
+	} {
+		q = query.New(st, query.WithMaxCatchUp(1))
+		code, body := get(path + sel)
+		if code != http.StatusOK || !strings.Contains(body, "being counted") || refreshOf(t, body) != path+sel {
+			t.Fatalf("%q while behind = %d, asks again for %s\n%s", sel, code, refreshOf(t, body), body)
+		}
+		q = query.New(st)
+		if code, body := get(refreshOf(t, body)); code != http.StatusOK || !strings.Contains(body, want) || !strings.Contains(body, "2 model requests") {
+			t.Errorf("%q once current = %d, want %s\n%s", sel, code, want, body)
+		}
 	}
 }

@@ -86,7 +86,7 @@ var views = template.Must(ui.Template("x/inspect").Funcs(template.FuncMap{
 
 		`{{define "x/inspect/log"}}<section class="debug" id="session-log" data-session="{{.Session}}" data-head="{{.Head}}" aria-labelledby="session-log-title"><h1 id="session-log-title">{{t "inspect.log"}}</h1>` +
 		`<p><a href="{{.Traject}}">{{t "work.trajectory.title"}}</a>{{with .Stats}} <a href="{{.}}">{{t "inspect.stats"}}</a>{{end}}</p>` +
-		`{{if .Pending}}<p role="status" id="session-log-pending" hx-get="{{.Path}}" hx-trigger="every 5s" hx-select="#session-log" hx-target="#session-log" hx-swap="outerHTML">{{t "inspect.pending"}}</p>{{else}}` +
+		`{{if .Pending}}<p role="status" id="session-log-pending" hx-get="{{.Retry}}" hx-trigger="every 5s" hx-select="#session-log" hx-target="#session-log" hx-swap="outerHTML">{{t "inspect.pending"}}</p>{{else}}` +
 		`<form method="get" action="{{.Path}}" role="search"><label for="log-type">{{t "inspect.log.type"}}</label> <select id="log-type" name="type"><option value="">{{t "inspect.log.all"}}</option>{{range .Types}}<option{{if eq . $.Type}} selected{{end}}>{{.}}</option>{{end}}</select> ` +
 		`<label for="log-class">{{t "inspect.log.class"}}</label> <select id="log-class" name="class"><option value="">{{t "inspect.log.all"}}</option>{{range .Classes}}<option{{if eq . $.Class}} selected{{end}}>{{.}}</option>{{end}}</select> ` +
 		`<label for="log-seq">{{t "inspect.log.seq"}}</label> <input id="log-seq" name="seq" type="number" min="0"> <button type="submit" class="k-button">{{t "inspect.log.show"}}</button></form>` +
