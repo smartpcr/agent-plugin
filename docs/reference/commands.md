@@ -926,6 +926,7 @@ Import sessions written by another program
 
 Commands:
   upstream  Import the format-4 sessions of an upstream directory
+  chat      Import the conversations of a chat export of the vendor's website
 
 Options:
   -h, --help  Show this help
@@ -960,6 +961,37 @@ Options:
 Examples:
   dsh import upstream ~/.upstream/sessions --dry-run
   dsh import upstream ~/.upstream/sessions --json
+```
+
+## dsh import chat
+
+```text
+Usage: dsh import chat [options] <export>
+
+Import the conversations of a chat export of the vendor's website
+
+Stores each conversation of the export, a ZIP or the directory it was extracted
+to, as a session of a workspace that can be continued: the branch the website
+shows, one turn per question, with its images. The newest 1,000 conversations
+are taken. One an earlier import stored is left as it is, unless the website
+changed it since. A conversation that cannot be imported is listed with its
+reason and the next older one takes its place; an export of another version or
+over a limit (512 MiB in all, 256 MiB a file) is refused whole. --dry-run lists
+what would be imported and writes nothing; it does not check the workspace.
+
+Arguments:
+  export  The export's ZIP file or directory
+
+Options:
+      --workspace <id>  The workspace the sessions join; required without --dry-run
+      --dry-run         List what would be imported, writing nothing
+      --copy            Import conversations the home already holds once more
+      --json            Print the result as one JSON value
+  -h, --help            Show this help
+
+Examples:
+  dsh import chat export.zip --dry-run
+  dsh import chat export.zip --workspace ws_0123456789abcdef
 ```
 
 ## dsh config

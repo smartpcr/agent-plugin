@@ -38,7 +38,7 @@ const (
 type Reason struct {
 	Kind    string         `json:"kind"`
 	By      string         `json:"by,omitempty"`     // blocked: who blocked
-	Detail  string         `json:"reason,omitempty"` // blocked: why
+	Detail  string         `json:"reason,omitempty"` // blocked: why; error: the code of one that is no model failure
 	Cause   string         `json:"cause,omitempty"`  // aborted: the cancel cause
 	Failure *vocab.Failure `json:"failure,omitempty"`
 	Limit   string         `json:"limit,omitempty"` // budget: which limit

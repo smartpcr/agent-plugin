@@ -214,7 +214,7 @@ A status is what the script is told; it does not say that the call is in the ses
 | `dsh mcp list`, `probe <name>`, `login <name>`, `logout <name>`, `restart <name>` (host client); `dsh connector skills install <name> --from <path>` (it fetches nothing; recommended default, not confirmed by the owner), `verify` | A15 | External tool servers and connector skills ([mcp-lsp-web-connector.md](mcp-lsp-web-connector.md)) | P1 |
 | `dsh crash list`, `show [id]`, `prune` | A18 | The fatal reports under `<home>/crash/` | P1 |
 | `dsh reap` (`--yes`) | A09 | Lists and ends child processes a dead host left behind ([execution.md §10](execution.md)); a new host never does this by itself | P1 |
-| `dsh debug http`, `dsh debug profile`, `dsh debug tree`; `dsh session import-chat <zip-or-directory>` | X3 | The diagnostics and chat-import commands of [x-inspector-timeline.md §6.2](x-inspector-timeline.md), present only where its optional bundles are compiled in | P2 |
+| `dsh debug http`, `dsh debug profile`, `dsh debug tree`; `dsh import chat <zip-or-directory>` | X3 | The diagnostics and chat-import commands of [x-inspector-timeline.md §6.2](x-inspector-timeline.md), present only where its optional bundles are compiled in; `dsh import chat` is in every build | P2 |
 | `dsh doctor` | each area registers a check | One table: sandbox backend, keychain, WAL support of the home's filesystem, LibreOffice, the computer-use provider (A16's three status values) | P1 |
 | `dsh catalog tools\|events\|config\|services\|persisted\|errors` | each registry's owner | The generated catalogs of [DH-O-14](../design.md#dh-o-14) | P1 |
 | `dsh protocol schema` | A20 | The SDK protocol's schema document | P1 |

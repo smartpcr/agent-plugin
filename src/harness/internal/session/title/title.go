@@ -92,6 +92,9 @@ type GeneratorConfig struct {
 // EffortLowest is the default ReasoningEffort.
 const EffortLowest = "lowest"
 
+// DefaultMaxTitleBytes is the default MaxTitleBytes.
+const DefaultMaxTitleBytes = 80
+
 func (c Config) withDefaults() Config {
 	if c.FallbackMaxWords <= 0 {
 		c.FallbackMaxWords = 5
@@ -100,7 +103,7 @@ func (c Config) withDefaults() Config {
 		c.FallbackMaxBytes = 40
 	}
 	if c.MaxTitleBytes <= 0 {
-		c.MaxTitleBytes = 80
+		c.MaxTitleBytes = DefaultMaxTitleBytes
 	}
 	if c.Provider == "" {
 		c.Provider = FirstPromptID

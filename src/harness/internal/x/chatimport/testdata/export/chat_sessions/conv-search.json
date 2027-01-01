@@ -1,0 +1,132 @@
+{
+ "id": "conv-search",
+ "title": "  Tides\nin Lisbon ",
+ "current_message_id": 5,
+ "inserted_at": "2025-03-01T09:00:00Z",
+ "messages": [
+  {
+   "id": 1,
+   "parent_id": null,
+   "role": "USER",
+   "status": "FINISHED",
+   "inserted_at": "2025-03-01T09:00:00Z",
+   "fragments": [
+    {
+     "type": "REQUEST",
+     "content": "When is high tide in Lisbon?"
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "parent_id": 1,
+   "role": "ASSISTANT",
+   "status": "FINISHED",
+   "inserted_at": "2025-03-01T09:00:05Z",
+   "fragments": [
+    {
+     "type": "RESPONSE",
+     "content": "An earlier answer the person regenerated."
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "parent_id": 1,
+   "role": "ASSISTANT",
+   "status": "FINISHED",
+   "inserted_at": "2025-03-01T09:00:20Z",
+   "fragments": [
+    {
+     "type": "THINK",
+     "content": "Look for a tide table.",
+     "elapsed_secs": 1.5
+    },
+    {
+     "type": "TOOL_SEARCH",
+     "queries": [
+      "lisbon tide table",
+      "high tide [today]"
+     ],
+     "status": "FINISHED",
+     "results": [
+      {
+       "url": "https://tides.example/lisbon?d=1",
+       "title": "Tide *table*",
+       "snippet": "High 14:02",
+       "published_at": null
+      },
+      {
+       "url": "javascript:alert(1)",
+       "title": "Not a page"
+      },
+      {
+       "url": "https://harbour.example/"
+      }
+     ]
+    },
+    {
+     "type": "TOOL_OPEN",
+     "status": "FINISHED",
+     "url": "https://tides.example/lisbon",
+     "title": "Lisbon"
+    },
+    {
+     "type": "TOOL_SEARCH",
+     "queries": [
+      "never finished"
+     ],
+     "status": "WIP",
+     "results": []
+    },
+    {
+     "type": "TIP",
+     "content": "a type the import leaves out"
+    },
+    {
+     "type": "RESPONSE",
+     "content": "High tide is at 14:02."
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "parent_id": 3,
+   "role": "USER",
+   "status": "FINISHED",
+   "inserted_at": "2025-03-01T09:01:00Z",
+   "fragments": [
+    {
+     "type": "REQUEST",
+     "content": "And tomorrow?"
+    }
+   ]
+  },
+  {
+   "id": 5,
+   "parent_id": 4,
+   "role": "ASSISTANT",
+   "status": "FINISHED",
+   "inserted_at": "2025-03-01T09:00:59Z",
+   "fragments": [
+    {
+     "type": "RESPONSE",
+     "content": "At 14:49."
+    }
+   ]
+  },
+  {
+   "id": 6,
+   "parent_id": 4,
+   "role": "ASSISTANT",
+   "status": "FINISHED",
+   "inserted_at": "2025-03-01T09:02:00Z",
+   "fragments": [
+    {
+     "type": "RESPONSE",
+     "content": "A newer branch the person left."
+    }
+   ]
+  }
+ ]
+}

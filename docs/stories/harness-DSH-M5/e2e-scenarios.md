@@ -2807,7 +2807,7 @@ Under D-M5-3 the model is reached through the signed-in Claude Code route.
   @DH-E-XINSPECT-4 @batch:56.10 @impl-plan:9.6 @proof:service:vendor-chat-export @venue:guarded @run:counted @cred:signed-in-route
   Given the archive at DSH_VENDOR_CHAT_EXPORT with a conversation holding an image, one with a web search and one with a regenerated reply
   And a web host on a scratch home with the chat-import bundle on and Chrome
-  When "dsh session import-chat --dry-run" runs on the archive
+  When "dsh import chat --dry-run" runs on the archive
   Then a plan is printed and the home is unchanged
   When it is imported through the web form into a workspace
   Then the dialog reports the count and titles and dates match the website
