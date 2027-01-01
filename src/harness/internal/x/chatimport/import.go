@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"regexp"
 	"slices"
+	"sync"
 	"sync/atomic"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -61,10 +62,14 @@ func (im *importer) Run(ctx context.Context, src fs.FS, o Options, progress func
 
 func noResult() Result { return Result{Sessions: []session.ID{}, Skipped: []Skip{}} }
 
-// Slot is the import slot of one importer, held from Reserve until Release.
+// Slot is the import slot of one importer, held from Reserve until Release. It
+// runs one import at a time.
 type Slot struct {
-	im       *importer
-	released atomic.Bool
+	im *importer
+
+	mu       sync.Mutex
+	running  bool
+	released bool
 }
 
 func (im *importer) Reserve() (*Slot, error) {
@@ -74,28 +79,55 @@ func (im *importer) Reserve() (*Slot, error) {
 	return &Slot{im: im}, nil
 }
 
-// Release frees the slot. Only the first call does anything, so a late one never
-// frees the slot of the next holder.
+// Release frees the slot, during a run at the end of that run. Only the first
+// call does anything, so a late one never frees the slot of the next holder.
 func (s *Slot) Release() {
-	if s.released.CompareAndSwap(false, true) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.released {
+		s.released = true
+		s.freeIfOver()
+	}
+}
+
+// freeIfOver frees the importer once the slot is released and runs nothing.
+func (s *Slot) freeIfOver() {
+	if s.released && !s.running {
 		s.im.busy.Store(false)
 	}
 }
 
-// Run is Importer.Run in the slot, which stays held. The holder runs one import
-// at a time.
+// Run is Importer.Run in the slot, which stays held. During another run of the
+// slot, and after its release, it is ReasonBusy.
 func (s *Slot) Run(ctx context.Context, src fs.FS, o Options, progress func(done, total int)) (Result, error) {
-	if s.released.Load() {
-		return noResult(), herr.New(ReasonBusy, "the import slot was released")
-	}
-	return s.im.run(ctx, src, o, progress)
+	res := noResult()
+	err := s.runInto(ctx, &res, src, o, progress)
+	return res, err
 }
 
-func (im *importer) run(ctx context.Context, src fs.FS, o Options, progress func(done, total int)) (Result, error) {
-	res := noResult()
+// runInto is Run with the result kept in res as it grows, so that one that
+// panics leaves the sessions it stored there.
+func (s *Slot) runInto(ctx context.Context, res *Result, src fs.FS, o Options, progress func(done, total int)) error {
+	s.mu.Lock()
+	refused := s.released || s.running
+	s.running = s.running || !refused
+	s.mu.Unlock()
+	if refused {
+		return herr.New(ReasonBusy, "the import slot is in use or was released")
+	}
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.running = false
+		s.freeIfOver()
+	}()
+	return s.im.run(ctx, res, src, o, progress)
+}
+
+func (im *importer) run(ctx context.Context, res *Result, src fs.FS, o Options, progress func(done, total int)) error {
 	ws, err := im.deps.Workspaces.Get(ctx, o.Workspace)
 	if err != nil {
-		return res, err
+		return err
 	}
 	rest, err := im.each(ctx, src, o, func(ar *archive, r row, c *converted) error {
 		if c == nil {
@@ -113,7 +145,7 @@ func (im *importer) run(ctx context.Context, src fs.FS, o Options, progress func
 		return err
 	}, progress)
 	res.Skipped, res.OmittedByLimit = rest.skipped, rest.omitted
-	return res, err
+	return err
 }
 
 // sessionID is the id of the session that stores the conversation of key.

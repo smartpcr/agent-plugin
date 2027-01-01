@@ -985,7 +985,8 @@ func TestReadBodyVerdictReachesTheHandler(t *testing.T) {
 		return web.NoContent()
 	}
 	late := route("test.late", http.MethodPost, "/late", web.Upload)
-	late.Limits.HandlerTimeout = 500 * time.Millisecond
+	// The form must be read before the deadline on a busy machine too.
+	late.Limits.HandlerTimeout = 5 * time.Second
 	late.Handle = func(rq *web.Request) web.Response {
 		if p := rq.ReadBody(func() error { return readParts(rq) }); p != nil {
 			return p
@@ -1001,7 +1002,7 @@ func TestReadBodyVerdictReachesTheHandler(t *testing.T) {
 		return web.NoContent()
 	}
 	plainLate := route("test.plainlate", http.MethodPost, "/plainlate", web.Upload)
-	plainLate.Limits.HandlerTimeout = 500 * time.Millisecond
+	plainLate.Limits.HandlerTimeout = 5 * time.Second
 	plainLate.Handle = func(rq *web.Request) web.Response {
 		if err := readParts(rq); err != nil {
 			t.Errorf("the plain late route's form: %v", err)

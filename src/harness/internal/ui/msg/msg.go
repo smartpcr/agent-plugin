@@ -376,6 +376,35 @@ const (
 	FeatureGuideSessionRecallDesc        Key = "feature-guide.session-recall.description"
 	FeatureGuideTimeline                 Key = "feature-guide.timeline"
 	FeatureGuideTimelineDesc             Key = "feature-guide.timeline.description"
+	FeatureGuideChatImport               Key = "feature-guide.chat-import"
+	FeatureGuideChatImportDesc           Key = "feature-guide.chat-import.description"
+)
+
+// The import page of x.chatimport (C227).
+const (
+	ChatImportTitle         Key = "x.chatimport.title"
+	ChatImportOpen          Key = "x.chatimport.open"
+	ChatImportHelp          Key = "x.chatimport.help"
+	ChatImportWorkspace     Key = "x.chatimport.workspace"
+	ChatImportWorkspaceNone Key = "x.chatimport.workspace.none"
+	ChatImportFile          Key = "x.chatimport.file"
+	ChatImportSubmit        Key = "x.chatimport.submit"
+	ChatImportNone          Key = "x.chatimport.none"
+	ChatImportUploading     Key = "x.chatimport.uploading"
+	ChatImportImporting     Key = "x.chatimport.importing"
+	ChatImportRefresh       Key = "x.chatimport.refresh"
+	ChatImportDone          Key = "x.chatimport.done"
+	ChatImportFailed        Key = "x.chatimport.failed"
+	ChatImportSessions      Key = "x.chatimport.sessions"
+	ChatImportAlready       Key = "x.chatimport.already"
+	ChatImportSkipped       Key = "x.chatimport.skipped"
+	ChatImportOmitted       Key = "x.chatimport.omitted"
+	ChatImportCopyLeft      Key = "x.chatimport.copy-left"
+	ChatImportBusy          Key = "x.chatimport.busy"
+	ChatImportTooLarge      Key = "x.chatimport.too-large"
+	ChatImportNoWorkspace   Key = "x.chatimport.no-workspace"
+	ChatImportBadForm       Key = "x.chatimport.bad-form"
+	ChatImportStopping      Key = "x.chatimport.stopping"
 )
 
 // The task tree strip, panel and reports of x.timeline.ui (C225).
@@ -1577,6 +1606,11 @@ var keys = []Key{
 	FeatureGuideAutoreview, FeatureGuideAutoreviewDesc, FeatureGuideRalph, FeatureGuideRalphDesc,
 	FeatureGuideSessionRecall, FeatureGuideSessionRecallDesc,
 	FeatureGuideTimeline, FeatureGuideTimelineDesc,
+	FeatureGuideChatImport, FeatureGuideChatImportDesc,
+	ChatImportTitle, ChatImportOpen, ChatImportHelp, ChatImportWorkspace, ChatImportWorkspaceNone, ChatImportFile,
+	ChatImportSubmit, ChatImportNone, ChatImportUploading, ChatImportImporting, ChatImportRefresh, ChatImportDone,
+	ChatImportFailed, ChatImportSessions, ChatImportAlready, ChatImportSkipped, ChatImportOmitted, ChatImportCopyLeft,
+	ChatImportBusy, ChatImportTooLarge, ChatImportNoWorkspace, ChatImportBadForm, ChatImportStopping,
 	FeedbackSessionOpen, FeedbackSessionText, FeedbackAttach, FeedbackSubmit, FeedbackExport, FeedbackNotSent, FeedbackSent, FeedbackNoUpload, FeedbackPending, FeedbackUploading, FeedbackUploadEnded, FeedbackUploadReplaced, FeedbackUploadUnrecorded,
 	FeedbackUp, FeedbackDown, FeedbackClear, FeedbackNote, FeedbackRemark, FeedbackSave, FeedbackCategoryGeneral,
 	FeedbackCategoryBug, FeedbackCategoryIdea, FeedbackTooLong, FeedbackTextLength, FeedbackKept, FeedbackQueued, FeedbackChanged,

@@ -1,4 +1,4 @@
-# zh: 49 namespaces, 1212 keys
+# zh: 50 namespaces, 1237 keys
 
 [attention] 3
 attention.approval
@@ -103,11 +103,13 @@ docks.tasks
 docks.tasks.none
 docks.title
 
-[feature-guide] 28
+[feature-guide] 30
 feature-guide.autoreview
 feature-guide.autoreview.description
 feature-guide.browser
 feature-guide.browser.description
+feature-guide.chat-import
+feature-guide.chat-import.description
 feature-guide.computermcp
 feature-guide.computermcp.description
 feature-guide.feature-guide
@@ -1309,3 +1311,28 @@ workspaces.stop-archive
 workspaces.stop-body
 workspaces.stop-title
 workspaces.undo
+
+[x] 23
+x.chatimport.already
+x.chatimport.bad-form
+x.chatimport.busy
+x.chatimport.copy-left
+x.chatimport.done
+x.chatimport.failed
+x.chatimport.file
+x.chatimport.help
+x.chatimport.importing
+x.chatimport.no-workspace
+x.chatimport.none
+x.chatimport.omitted
+x.chatimport.open
+x.chatimport.refresh
+x.chatimport.sessions
+x.chatimport.skipped
+x.chatimport.stopping
+x.chatimport.submit
+x.chatimport.title
+x.chatimport.too-large
+x.chatimport.uploading
+x.chatimport.workspace
+x.chatimport.workspace.none

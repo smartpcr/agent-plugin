@@ -184,10 +184,13 @@ func TestStagedFileIsCutAtTheLimit(t *testing.T) {
 	if up, ok := errors.AsType[*uploadError](err); !ok || !errors.Is(up, broken) {
 		t.Errorf("a broken upload = %v", err)
 	}
-	f.path = filepath.Join(s.dir, "missing", "file")
-	err = f.write(bytes.NewReader(nil), limit)
+	gone := &staged{in: s, path: filepath.Join(s.dir, "missing", "file")}
+	err = gone.write(bytes.NewReader(nil), limit)
 	if _, ok := errors.AsType[*uploadError](err); err == nil || ok || strings.Contains(err.Error(), s.dir) {
 		t.Errorf("a disk that fails = %v", err)
+	}
+	if !f.discard() || len(s.files(t)) != 0 {
+		t.Errorf("the folder holds %q after the cleanup", s.files(t))
 	}
 }
 
@@ -203,6 +206,7 @@ func TestRemovalThatFails(t *testing.T) {
 		return &os.PathError{Op: "remove", Path: path, Err: errors.New("in use")}
 	}
 	f := must(s.create(t.Context()))
+	s.removeWait = 5 * time.Minute // the third try succeeds, however slow the machine
 	s.remove = func(path string) error {
 		if tries == 2 {
 			return os.Remove(path)

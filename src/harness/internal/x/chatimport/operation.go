@@ -209,7 +209,8 @@ func (o *operations) run(u *upload, opts Options) (res Result, err error) {
 			o.log("chat import: closing the staging file: %v", pathless(err))
 		}
 	}()
-	return u.slot.Run(o.ctx, z, opts, func(done, total int) {
+	err = u.slot.runInto(o.ctx, &res, z, opts, func(done, total int) {
 		o.set(func(op *Operation) { op.Done, op.Total = done, total })
 	})
+	return res, err
 }

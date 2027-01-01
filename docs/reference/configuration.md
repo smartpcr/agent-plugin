@@ -1102,6 +1102,14 @@ No fields.
 | `callTimeout` | string |  |  |  |
 | `allowPrivateAddresses` | boolean |  |  |  |
 
+## x.chatimport
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `maxSessions` | integer |  |  |  |
+| `maxArchiveBytes` | integer |  |  |  |
+| `maxEntryBytes` | integer |  |  |  |
+
 ## x.computer.mcp
 
 | Field | Kind | Required | Live | Secret |

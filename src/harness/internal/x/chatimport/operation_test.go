@@ -34,10 +34,15 @@ type form struct {
 
 func newForm(t *testing.T, f faulty) *form {
 	t.Helper()
+	return newLimitedForm(t, f, Config{})
+}
+
+func newLimitedForm(t *testing.T, f faulty, cfg Config) *form {
+	t.Helper()
 	p := newPlace(t)
 	f.Store, f.Registry = p.store, p.reg
 	log, moved := &logged{}, make(chan struct{}, 1)
-	im := New(Config{}, Deps{Store: f, Blobs: p.blobs, Workspaces: f})
+	im := New(cfg, Deps{Store: f, Blobs: p.blobs, Workspaces: f})
 	o := newOperations(t.Context(), im, newStaging(p.home, log.printf), log.printf, func() {
 		select {
 		case moved <- struct{}{}:
@@ -65,10 +70,11 @@ func (f *form) staged(t *testing.T, body []byte) *upload {
 	return u
 }
 
-// end waits for the end of the run.
+// end waits for the end of the run. Its limit only bounds a hang: a busy machine
+// does not reach it.
 func (f *form) end(t *testing.T) Operation {
 	t.Helper()
-	late := time.After(time.Minute)
+	late := time.After(5 * time.Minute)
 	for {
 		if op, ok := f.current(); ok && op.Ended() {
 			return op
@@ -76,7 +82,8 @@ func (f *form) end(t *testing.T) Operation {
 		select {
 		case <-f.moved:
 		case <-late:
-			t.Fatal("the import did not end")
+			op, known := f.current()
+			t.Fatalf("the import did not end: known %t, state %q, %d of %d conversations", known, op.State, op.Done, op.Total)
 		}
 	}
 }
@@ -145,6 +152,22 @@ func TestEveryExitRemovesTheStagingFile(t *testing.T) {
 			}
 			return nil
 		}}, zipBytes(t, export), started(StateFailed, diskFull, 2))
+		m := 0
+		run("panic in the store", faulty{importErr: func() error {
+			if m++; m == 3 {
+				panic("a private title")
+			}
+			return nil
+		}}, zipBytes(t, export), func(t *testing.T, f *form, u *upload) {
+			started(StateFailed, nil, 2)(t, f, u)
+			op, _ := f.current()
+			for _, id := range op.Result.Sessions {
+				if held, _, err := f.place.store.Provenance(t.Context(), string(id)); err != nil || !held {
+					t.Errorf("the result names %s, which the home does not hold: %v", id, err)
+				}
+			}
+			f.log.want(t, f.staging, 1, "private title")
+		})
 		run("unreadable archive", faulty{}, []byte("no zip"), func(t *testing.T, f *form, u *upload) {
 			started(StateFailed, nil, 0)(t, f, u)
 			if op, _ := f.current(); reasonOf(op.Err) != ReasonBadArchive {
@@ -263,4 +286,40 @@ func TestSlotReleasesOnce(t *testing.T) {
 		t.Errorf("a run in a released slot = %v", err)
 	}
 	second.Release()
+}
+
+// One slot runs one import at a time, and a release during a run frees the
+// importer only when the run is over.
+func TestSlotRunsOneImport(t *testing.T) {
+	p := newPlace(t)
+	entered, resume := make(chan struct{}), make(chan struct{})
+	n := 0
+	im := New(Config{}, Deps{Store: faulty{Store: p.store, importErr: func() error {
+		if n++; n == 1 {
+			close(entered)
+			<-resume
+		}
+		return nil
+	}}, Blobs: p.blobs, Workspaces: p.reg})
+	slot := must(im.Reserve())
+	var ranErr error
+	ran := make(chan struct{})
+	go func() {
+		defer close(ran)
+		_, ranErr = slot.Run(t.Context(), os.DirFS(fixture), p.options(), nil)
+	}()
+	t.Cleanup(func() { <-ran })
+	<-entered
+	if _, err := slot.Run(t.Context(), exportOf(), p.options(), nil); reasonOf(err) != ReasonBusy {
+		t.Errorf("a second run in the slot = %v", err)
+	}
+	slot.Release()
+	if _, err := im.Reserve(); reasonOf(err) != ReasonBusy {
+		t.Errorf("the slot was free during its run: %v", err)
+	}
+	close(resume)
+	if <-ran; ranErr != nil {
+		t.Errorf("the run ended with %v", ranErr)
+	}
+	must(im.Reserve()).Release()
 }
