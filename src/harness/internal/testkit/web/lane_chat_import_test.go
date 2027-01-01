@@ -22,7 +22,6 @@ import (
 	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/storage/workspace registers the workspace the form offers
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 )
 
 // laneImported is a session of the importer's golden: what the workspace shows.
@@ -85,9 +84,8 @@ func TestLaneChatImportForm(t *testing.T) {
 	}
 
 	var ws workspace.Workspace
-	r := startLaneSeeded(t, "", func(t *testing.T, root, wd string) {
-		// The shipped bundle, turned on in the user layer as a user does.
-		temphome.UserLayer(t, root, string(bundle)+"- id: x.chat-import\n  disabled: false\n")
+	// The shipped bundle, turned on as a user's layer does.
+	r := startLaneEdits(t, "", string(bundle)+"- id: x.chat-import\n  disabled: false\n", func(t *testing.T, root, wd string) {
 		ctx := context.Background()
 		st, err := sqlite.OpenHome(ctx, home.New(root))
 		if err != nil {
@@ -105,7 +103,7 @@ func TestLaneChatImportForm(t *testing.T) {
 		if ws, err = reg.Add(ctx, wd); err != nil {
 			t.Fatal(err)
 		}
-	})
+	}, nil)
 	if err := r.b.Viewport(1440, 900); err != nil {
 		t.Fatal(err)
 	}

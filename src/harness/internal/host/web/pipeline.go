@@ -285,8 +285,9 @@ func (rq *Request) Multipart() *multipart.Reader { return rq.multipart }
 // nil the handler's answer is sent as it is, however late it comes.
 //
 // The connection's read ends with the request's context, so a stalled client
-// fails read; ReadBody never returns before read has. An error of read means the
-// body could not be read; a reason of the handler's own to refuse is kept by the
+// fails read; ReadBody never returns before read has. The multipart reader gives
+// read a plain io.EOF only for the form's closing boundary, and another error when
+// the body ends before it. An error of read means the body could not be read; a reason of the handler's own to refuse is kept by the
 // handler, which answers it. A second call gives the first one's answer. The
 // refusal is the 413 of a body over the route's limit, a 503 when the handler's
 // time has passed or the route is being removed, or the 400 of a broken body, a
@@ -301,6 +302,7 @@ func (rq *Request) ReadBody(read func() error) *Problem {
 }
 
 func (rq *Request) readBody(read func() error) *Problem {
+	inTime := rq.parts.demand()
 	err := rq.readHere(read)
 	rest := rq.body.overflow(rq.ctx, rq.endRead)
 	if rest != nil && rest.Status == http.StatusRequestEntityTooLarge {
@@ -313,7 +315,7 @@ func (rq *Request) readBody(read func() error) *Problem {
 		return &Problem{Status: http.StatusServiceUnavailable, Key: msgRouteChanged, RetryAfter: 1}
 	case cause != nil:
 		return bodyProblem(cause)
-	case err != nil || rq.parts.unclosed():
+	case err != nil || !inTime:
 		return bodyProblem(err)
 	}
 	return rest
@@ -455,7 +457,7 @@ func (r *Routes) admit(w http.ResponseWriter, rq *Request, e *entry) *Problem {
 		token = values.Get(TokenField)
 	case Upload:
 		if rq.body != nil {
-			rq.parts = newFormReader(rq.body, req.Header.Get("Content-Type"))
+			rq.parts = newFormReader(rq.body)
 			req.Body = rq.parts
 		}
 		mr, err := req.MultipartReader()
@@ -518,44 +520,86 @@ func (r *Routes) tokenValid(peer listen.Peer, token string) bool {
 	return want != "" && subtle.ConstantTimeCompare([]byte(token), []byte(want)) == 1
 }
 
-// formReader is an Upload's body as its multipart reader reads it, unchanged. It
-// notes whether the body ended before the form's closing boundary, for ReadBody:
-// multipart.Reader gives its plain io.EOF not only for that boundary but also for
-// a body that stops after another one or inside a part's header.
+// errFormOpen ends a body whose multipart form was not closed.
+var errFormOpen = errors.New("the body ended before the form's closing boundary")
+
+// formReader is an Upload's body as its multipart reader reads it. That reader
+// gives its plain io.EOF for the form's closing boundary, but also for a body that
+// stops after another boundary or inside a part's header. Once ReadBody has made
+// it strict, the body's end is therefore errFormOpen, so only a closing boundary
+// that the multipart reader itself accepts gives io.EOF. Until then, and on a
+// route that does not call ReadBody, it passes on the body's bytes and its end.
+//
+// The end always comes in a read of its own: the multipart reader keeps the first
+// error it is given, and a short form arrives whole, with its io.EOF, while its
+// token is read.
 type formReader struct {
 	io.ReadCloser
-	end    []byte // the closing boundary, at the start of a line; empty: not known
-	tail   []byte // the last bytes read, fewer than end has
-	closed bool   // the closing boundary was read
-	ended  bool   // the body was read to its end
+	strict bool
+	ended  bool   // the body's own io.EOF was passed on
+	over   bool   // the body was read to its end
+	broke  bool   // the body's first line break was read
+	last   byte   // the last byte read before it
+	nl     []byte // the form's line break, as its first line has it
 }
 
-// unclosed reports whether the whole body was read and its form is not closed.
-func (f *formReader) unclosed() bool { return f != nil && f.ended && !f.closed }
+func newFormReader(body io.ReadCloser) *formReader {
+	return &formReader{ReadCloser: body, nl: []byte("\r\n")}
+}
 
-func newFormReader(body io.ReadCloser, contentType string) *formReader {
-	f := &formReader{ReadCloser: body, tail: []byte("\n")}
-	// MultipartReader takes some headers that ParseMediaType refuses, such as one
-	// with a repeated parameter; their form never counts as closed.
-	if _, params, err := mime.ParseMediaType(contentType); err == nil && params["boundary"] != "" {
-		f.end = []byte("\n--" + params["boundary"] + "--")
+// demand makes f strict. It reports whether that came in time: a form that ends in
+// the middle of its token part has already given its reader the io.EOF.
+func (f *formReader) demand() bool {
+	if f == nil {
+		return true
 	}
-	return f
+	f.strict = true
+	return !f.ended
 }
 
 func (f *formReader) Read(p []byte) (int, error) {
-	n, err := f.ReadCloser.Read(p)
-	if !f.closed && n > 0 && len(f.end) > 0 {
-		// An end that began in an earlier read is looked for across the two.
-		seam := append(f.tail, p[:min(n, len(f.end)-1)]...)
-		f.closed = bytes.Contains(seam, f.end) || bytes.Contains(p[:n], f.end)
-		if n >= len(f.end)-1 {
-			seam = append(seam[:0], p[n-(len(f.end)-1):n]...)
+	if !f.over {
+		n, err := f.ReadCloser.Read(p)
+		f.note(p[:n])
+		if err != io.EOF {
+			return n, err
 		}
-		f.tail = seam[max(0, len(seam)-(len(f.end)-1)):]
+		f.over = true
+		if n > 0 {
+			return n, nil
+		}
 	}
-	f.ended = f.ended || err == io.EOF
-	return n, err
+	if !f.strict {
+		f.ended = true
+		return 0, io.EOF
+	}
+	// A closing boundary may be the body's last bytes, without a line break, which
+	// the multipart reader takes only right before an io.EOF. So one is added.
+	if len(f.nl) == 0 {
+		return 0, errFormOpen
+	}
+	n := copy(p, f.nl)
+	f.nl = f.nl[n:]
+	return n, nil
+}
+
+// note learns from b, the body's next bytes, which line break the form uses.
+func (f *formReader) note(b []byte) {
+	if f.broke || len(b) == 0 {
+		return
+	}
+	i := bytes.IndexByte(b, '\n')
+	if i > 0 {
+		f.last = b[i-1]
+	}
+	if i < 0 {
+		f.last = b[len(b)-1]
+		return
+	}
+	f.broke = true
+	if f.last != '\r' {
+		f.nl = []byte("\n")
+	}
 }
 
 // firstToken reads an Upload's first part, which must be the _token field.

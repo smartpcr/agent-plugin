@@ -503,17 +503,25 @@ func TestBrokenUpload(t *testing.T) {
 		name string
 		cut  int    // bytes missing at the end
 		then string // what ends the body instead
+		like string // what the file holds after a line break, before its boundary
 	}{
-		{"inside the file", 200, ""},
-		{"inside the last boundary", 10, ""},
-		{"before the end of the last boundary", 4, ""},
-		{"inside the end of the last boundary", 3, ""},
-		{"after another boundary", 4, "\r\n"},
-		{"inside the next part's header", 4, "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"b.zip\"\r\n"},
+		{"inside the file", 200, "", ""},
+		{"inside the last boundary", 10, "", ""},
+		{"before the end of the last boundary", 4, "", ""},
+		{"inside the end of the last boundary", 3, "", ""},
+		{"after another boundary", 4, "\r\n", ""},
+		{"inside the next part's header", 4, "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"b.zip\"\r\n", ""},
+		{"after a file that holds a closing line", 4, "\r\n", "--\n"},
+		{"after a file that holds the start of one", 4, "\r\n", "--x"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := serve(t, newForm(t, faulty{}), 0)
 			kind, form := body(t, s.workspace(), zipField(zipBytes(t, os.DirFS(fixture))))
+			if c.like != "" {
+				_, boundary, _ := strings.Cut(kind, "boundary=")
+				end := strings.LastIndex(form, "\r\n--"+boundary+"--")
+				form = form[:end] + "\n--" + boundary + c.like + form[end:]
+			}
 			broken := func() (int, string) { return s.post(t, kind, strings.NewReader(form[:len(form)-c.cut]+c.then)) }
 			code, reason := broken()
 			if code != http.StatusBadRequest || s.reads.Load() == 0 {
