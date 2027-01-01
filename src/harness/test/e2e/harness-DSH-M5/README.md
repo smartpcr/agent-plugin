@@ -1398,6 +1398,20 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_inspector_timeline_recall_and_chat_import_inspector_and_host_profiles$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is quoted in
   the body of #1073 under *Filtered e2e command (P-195)*.
+- `inspector_timeline_recall_and_chat_import_event_reader_step_stats_and_trajectory_values` (prefix `ers`) proves
+  Stage 9.2 (`x/inspect`'s event reader, `x/stats` and the trajectory's typed values). Scenarios 1, 3 and 5 import the
+  committed recorded session into the SQLite store of a temporary home: the first rebuilds the `stepStats` projection
+  and reads its rows from the reopened store, the third follows the log pages from the first to the last and reads the
+  totals row, and the fifth renders the overview. All call the page handlers with `httptest` recorders, and the
+  goldens are the ones the packages commit. Scenario 2 starts the built `dsh web` with room for two typed values, has
+  one turn of three `glob` calls and reads each value as the owner, before and after a restart. The owner stops the
+  host from its page (`POST /host/stop`, which answers before the stop begins), and every file of the home is read
+  after each stop. Scenario 4 runs the plan's three commands in a clean checkout of the head of #1077: on `main`,
+  which holds the merged pull request, its diff is empty. The suite needs no service, key or network (only a clone
+  that lacks that head fetches it), and takes about a minute:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_inspector_timeline_recall_and_chat_import_event_reader_step_stats_and_trajectory_values$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is quoted in
+  the body of #1077 under *Filtered e2e command (P-195)*.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
