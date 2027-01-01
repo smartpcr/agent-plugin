@@ -59,6 +59,8 @@ var views = map[string]string{
 	"debug.index":            "inspector",
 	"debug.tree":             "inspector",
 	"debug.http":             "inspector",
+	"session.log":            "inspector",
+	"session.stats":          "inspector",
 	"share.join":             "session", // an invitation: its page only moves on to the shared session and is not counted
 }
 

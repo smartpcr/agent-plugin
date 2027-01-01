@@ -359,6 +359,16 @@ body:has(#ui-state[data-state="reconnecting"], #ui-state[data-state="stalled"]) 
     overflow: auto;
     overflow-wrap: anywhere;
   }
+  /* The trajectory's strip: a mark per record, an assistant's wait for its first
+     token paler, over the bands of turns and steps. */
+  .traj-band { fill: var(--ui-border-medium); }
+  .traj-band[data-step] { fill: var(--ui-border-heavy); }
+  .traj-mark { fill: var(--ui-label-tertiary); }
+  .traj-mark[data-kind="assistant"] { fill: var(--ui-state-info); }
+  .traj-mark[data-kind="tool"] { fill: var(--ui-state-success); }
+  .traj-mark[data-state="running"] { fill: var(--ui-state-warning); }
+  .traj-mark[data-state="failed"], .traj-mark[data-state="interrupted"] { fill: var(--ui-state-error); }
+  .traj-wait { fill: var(--ui-bg-primary); fill-opacity: 0.6; }
 }
 
 @layer user {

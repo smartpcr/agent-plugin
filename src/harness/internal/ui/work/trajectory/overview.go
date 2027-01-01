@@ -1,0 +1,332 @@
+package trajectory
+
+import (
+	"context"
+	"errors"
+	"math"
+	"net/http"
+	"net/url"
+	"strconv"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/meter"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
+)
+
+// OverviewMaxMarks is the most marks an overview draws one by one: above it those of
+// one kind in a step are drawn as one, and if that is still too many, in a turn.
+var OverviewMaxMarks = 2000
+
+// Mark is one record, or a run of merged ones, on the time axis, in unix ms. First is
+// the first token of an assistant record, or 0; a running record has no To. Busy is
+// the records' own time together and N how many they are.
+type Mark struct {
+	ID, Kind, State, Title string
+	Turn, Step             int
+	From, First, To        int64
+	Busy                   int64
+	N                      int
+}
+
+// Band is the time of a turn (Step 0) or a step.
+type Band struct {
+	Turn, Step int
+	From, To   int64
+}
+
+// Overview is the part [From, To] of a session's time [Start, End]: its marks in log
+// order, the bands of its turns and steps, and the model and tool time of the marks.
+type Overview struct {
+	Start, End, From, To int64
+	Marks                []Mark
+	Turns, Steps         []Band
+	Model, Tools         int64
+	// Running is set while the last turn is open.
+	Running bool
+}
+
+// Overview reads the turns that touch [from, to], in unix ms, a bounded window at a
+// time and keeps only their marks; a to of 0 is the session's end.
+func (r Reader) Overview(ctx context.Context, sid session.ID, from, to int64) (Overview, error) {
+	r.Limit = query.MaxWindow
+	first, err := r.observe(ctx, sid, 0, 1)
+	if err != nil || len(first.Events) == 0 {
+		return Overview{}, err
+	}
+	last, err := r.observe(ctx, sid, first.Head-1, 1)
+	if err != nil {
+		return Overview{}, err
+	}
+	o := Overview{Start: first.Events[0].Time, End: first.Events[0].Time}
+	if len(last.Events) > 0 {
+		o.End = max(o.End, last.Events[0].Time)
+	}
+	_, o.Running = last.Views.Turns.Open()
+	o.From, o.To = min(max(from, o.Start), o.End), o.End
+	if to > 0 {
+		o.To = min(to, o.End)
+	}
+	o.To = max(o.To, o.From)
+	for i, t := range last.Views.Turns.Turns {
+		at, stop, end := t.Start, last.Head, o.End
+		if t.Settled {
+			stop, end = t.End+1, t.EndAt
+		}
+		if i == 0 {
+			at = 0
+		}
+		if end < o.From || i > 0 && t.StartAt > o.To {
+			continue
+		}
+		o.Turns = append(o.Turns, Band{Turn: t.Turn, From: t.StartAt, To: end})
+		for at < stop {
+			w, err := r.After(ctx, sid, at)
+			if err != nil {
+				return Overview{}, err
+			}
+			for _, rec := range w.Records {
+				if rec.Seq < stop {
+					o.add(rec)
+				}
+			}
+			if !w.More || w.Next <= at {
+				break
+			}
+			at = w.Next
+		}
+	}
+	o.merge()
+	return o, nil
+}
+
+func (o *Overview) add(r Record) {
+	m := Mark{ID: r.ID, Kind: r.Kind, State: r.State, Title: r.Title, Turn: r.Turn, Step: r.Step,
+		From: r.Start, First: r.First, To: r.Start + r.Dur, Busy: r.Dur, N: 1}
+	if r.State == StateRunning {
+		m.To = 0
+	}
+	if max(m.From, m.To) < o.From || m.From > o.To {
+		return
+	}
+	switch r.Kind {
+	case KindAssistant:
+		o.Model += r.Dur
+	case KindTool:
+		o.Tools += r.Dur
+	}
+	o.Marks = append(o.Marks, m)
+	if r.Step == 0 {
+		return
+	}
+	if n := len(o.Steps); n == 0 || o.Steps[n-1].Turn != r.Turn || o.Steps[n-1].Step != r.Step {
+		o.Steps = append(o.Steps, Band{Turn: r.Turn, Step: r.Step, From: m.From, To: max(m.From, m.To)})
+		return
+	}
+	b := &o.Steps[len(o.Steps)-1]
+	b.From, b.To = min(b.From, m.From), max(b.To, m.From, m.To)
+}
+
+// merge draws the marks of one kind in a step as one, then in a turn, while there are
+// more than OverviewMaxMarks. A running call stays its own.
+func (o *Overview) merge() {
+	type key struct {
+		turn, step int
+		kind       string
+	}
+	for _, byStep := range []bool{true, false} {
+		if len(o.Marks) <= OverviewMaxMarks {
+			return
+		}
+		at, out := map[key]int{}, []Mark(nil)
+		for _, m := range o.Marks {
+			k := key{turn: m.Turn, kind: m.Kind}
+			if byStep {
+				k.step = m.Step
+			}
+			i, seen := at[k]
+			if m.To == 0 || !seen {
+				if m.To != 0 {
+					at[k] = len(out)
+				}
+				out = append(out, m)
+				continue
+			}
+			g := &out[i]
+			g.From, g.To, g.First = min(g.From, m.From), max(g.To, m.To), 0
+			g.Busy, g.N, g.Title = g.Busy+m.Busy, g.N+m.N, ""
+			if m.State == StateFailed {
+				g.State = StateFailed
+			}
+		}
+		o.Marks = out
+		if !byStep {
+			o.Steps = nil
+		}
+	}
+}
+
+// The strip's units: the axis is stripWidth wide whatever time it shows.
+const (
+	stripWidth  = 1000
+	stripHeight = 56
+)
+
+// lane is the height a kind's marks are drawn at.
+func lane(kind string) int {
+	switch kind {
+	case KindAssistant:
+		return 20
+	case KindTool:
+		return 32
+	}
+	return 44
+}
+
+type markView struct {
+	Mark
+	Link            string
+	X, Width, Split string
+	HasDur          bool
+}
+
+type bandView struct {
+	Band
+	Link, X, Width string
+}
+
+type overviewData struct {
+	From, To                int64
+	Model, Tools            int64
+	Path                    string
+	Marks                   []markView
+	Turns, Steps            []bandView
+	Earlier, Later, In, Out string
+	Usage                   *meter.Usage
+	Pending, Follow         bool
+	StripWidth, StripHeight int
+}
+
+func overviewPath(sid session.ID) string { return Path(sid) + "/overview" }
+
+func part(sid session.ID, from, to int64) string {
+	return overviewPath(sid) + "?" + url.Values{"from": {strconv.FormatInt(from, 10)}, "to": {strconv.FormatInt(to, 10)}}.Encode()
+}
+
+func (o Overview) view(sid session.ID) overviewData {
+	d := overviewData{From: o.From, To: o.To, Model: o.Model, Tools: o.Tools, Path: overviewPath(sid), StripWidth: stripWidth, StripHeight: stripHeight}
+	width := o.To - o.From
+	x := func(at int64) float64 {
+		return stripWidth * float64(min(max(at, o.From), o.To)-o.From) / float64(max(width, 1))
+	}
+	num := func(v float64) string { return strconv.FormatFloat(math.Round(v*10)/10, 'f', -1, 64) }
+	// A mark is never narrower than a tick, and one at the end stays inside.
+	place := func(from, to int64) (string, string) {
+		a, b := x(from), x(to)
+		w := max(b-a, 1)
+		return num(min(a, stripWidth-w)), num(w)
+	}
+	for _, m := range o.Marks {
+		seq, _ := SeqOf(m.ID)
+		v := markView{Mark: m, Link: RecordLink(sid, Record{ID: m.ID, Seq: seq}), HasDur: m.To != 0 && m.Busy > 0}
+		v.X, v.Width = place(m.From, max(m.From, m.To))
+		if m.First > o.From && m.First < o.To {
+			_, v.Split = place(m.From, m.First)
+		}
+		d.Marks = append(d.Marks, v)
+	}
+	band := func(bs []Band) []bandView {
+		out := make([]bandView, 0, len(bs))
+		for _, b := range bs {
+			v := bandView{Band: b, Link: part(sid, b.From, b.To)}
+			v.X, v.Width = place(b.From, b.To)
+			out = append(out, v)
+		}
+		return out
+	}
+	d.Turns, d.Steps = band(o.Turns), band(o.Steps)
+	half := max(width/2, 1)
+	if o.From > o.Start {
+		at := max(o.Start, o.From-half)
+		d.Earlier, d.Out = part(sid, at, at+width), d.Path
+	}
+	if o.To < o.End {
+		at := min(o.End, o.To+half)
+		d.Later, d.Out = part(sid, at-width, at), d.Path
+	}
+	if width >= 4 {
+		d.In = part(sid, o.From+width/4, o.To-width/4)
+	}
+	// Only the whole of a running session moves; a chosen part stays put.
+	d.Follow = o.Running && d.Out == ""
+	return d
+}
+
+const overviewSwap = `hx-target="#traj-overview" hx-swap="outerHTML"`
+
+// A strip that failed to load keeps its link, so it is asked for again without a
+// reload of the page.
+const overviewTpl = `{{define "work/trajectory/overview-pending"}}<div id="traj-overview" class="traj-overview" hx-get="{{.}}" hx-trigger="load" hx-swap="outerHTML">` +
+	`<a href="{{.}}" hx-get="{{.}}" ` + overviewSwap + `>{{t "work.trajectory.overview"}}</a></div>{{end}}` +
+	`{{define "work/trajectory/overview"}}<div id="traj-overview" class="traj-overview" data-from="{{.From}}" data-to="{{.To}}"` +
+	`{{if or .Pending .Follow}} hx-get="{{.Path}}" hx-trigger="every 5s" hx-swap="outerHTML"{{end}}>` +
+	`<h3 class="traj-overview-heading">{{t "work.trajectory.overview"}}</h3>` +
+	`<p id="traj-totals" class="traj-totals" role="status">{{with .Usage}}{{t "work.trajectory.requests" .Attempts}} · {{with .Billed}}{{t "work.trajectory.buckets" .Input .CacheRead .CacheWrite .Output}}{{end}}` +
+	`{{else}}{{t "work.trajectory.overview.pending"}}{{end}}</p>` +
+	`{{if .Marks}}<svg class="traj-strip" viewBox="0 0 {{.StripWidth}} {{.StripHeight}}" width="100%" height="{{.StripHeight}}" preserveAspectRatio="none" role="group" aria-label="{{t "work.trajectory.overview"}}">` +
+	`{{range .Turns}}<a href="{{.Link}}" hx-get="{{.Link}}" ` + overviewSwap + `><title>{{t "work.trajectory.step" .Turn .Step}}</title><rect class="traj-band" data-turn="{{.Turn}}" x="{{.X}}" y="0" width="{{.Width}}" height="6"/></a>{{end}}` +
+	`{{range .Steps}}<a href="{{.Link}}" hx-get="{{.Link}}" ` + overviewSwap + `><title>{{t "work.trajectory.step" .Turn .Step}}</title><rect class="traj-band" data-turn="{{.Turn}}" data-step="{{.Step}}" x="{{.X}}" y="8" width="{{.Width}}" height="6"/></a>{{end}}` +
+	`{{range .Marks}}<a href="{{.Link}}"><title>{{t (kind .Kind)}}{{with .Title}} {{.}}{{end}}{{if gt .N 1}} ×{{.N}}{{end}} {{t (state .State)}}{{if .HasDur}} {{t "work.trajectory.duration" .Busy}}{{end}}</title>` +
+	`<rect class="traj-mark" data-kind="{{.Kind}}" data-state="{{.State}}" x="{{.X}}" y="{{lane .Kind}}" width="{{.Width}}" height="10"/>` +
+	`{{if .Split}}<rect class="traj-wait" x="{{.X}}" y="{{lane .Kind}}" width="{{.Split}}" height="10"/>{{end}}</a>{{end}}</svg>` +
+	`<p class="traj-times">{{t "work.trajectory.times" .Model .Tools}}</p>` +
+	`{{else if not .Pending}}<p class="traj-empty">{{t "work.trajectory.empty"}}</p>{{end}}` +
+	`{{with .Earlier}}<a class="traj-part" href="{{.}}" hx-get="{{.}}" ` + overviewSwap + `>{{t "work.trajectory.overview.earlier"}}</a> {{end}}` +
+	`{{with .In}}<a class="traj-part" href="{{.}}" hx-get="{{.}}" ` + overviewSwap + `>{{t "work.trajectory.overview.in"}}</a> {{end}}` +
+	`{{with .Out}}<a class="traj-part" href="{{.}}" hx-get="{{.}}" ` + overviewSwap + `>{{t "work.trajectory.overview.out"}}</a> {{end}}` +
+	`{{with .Later}}<a class="traj-part" href="{{.}}" hx-get="{{.}}" ` + overviewSwap + `>{{t "work.trajectory.overview.later"}}</a>{{end}}</div>{{end}}`
+
+// overviewRoute is trajectory.overview: the strip of the part ?from= to ?to= of a
+// session's time, in unix ms, under the whole session's token totals. Totals that
+// are behind the log are said to be being counted, never shown short.
+func (r Reader) overviewRoute(rule access.Rule, log func(string, ...any)) web.Route {
+	return web.Route{Name: RouteOverview, Method: http.MethodGet, Pattern: "/sessions/{sid}/trajectory/overview", Kind: web.Fragment, Access: rule,
+		Handle: func(rq *web.Request) web.Response {
+			sid, u := session.ID(rq.Session("sid")), rq.URL()
+			v := u.Query()
+			from, _, bad := seqParam(v, "from")
+			if bad != nil {
+				return bad
+			}
+			to, hasTo, bad := seqParam(v, "to")
+			if bad != nil {
+				return bad
+			}
+			if hasTo && to < from {
+				return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest, Detail: "to is before from"}
+			}
+			o, err := r.Overview(rq.Context(), sid, int64(from), int64(to))
+			if errors.Is(err, views.ErrBehind) {
+				return web.View(overviewView, overviewData{Path: overviewPath(sid), Pending: true})
+			}
+			if err != nil {
+				return fail(rq, log, err)
+			}
+			d := o.view(sid)
+			q, ok := r.Query()
+			if !ok || q == nil {
+				return fail(rq, log, ErrUnavailable)
+			}
+			s, err := query.View(rq.Context(), q, sid, meter.UsageView())
+			if d.Pending = errors.Is(err, views.ErrBehind); d.Pending {
+				return web.View(overviewView, d)
+			}
+			if err != nil {
+				return fail(rq, log, err)
+			}
+			d.Usage = &s
+			return web.View(overviewView, d)
+		}}
+}

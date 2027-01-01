@@ -21,6 +21,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/chat/fileactions"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/mask"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory/values"
 )
 
 // The record kinds.
@@ -60,10 +61,12 @@ type Record struct {
 	Text       string
 	Attached   []fileactions.File
 	Start      int64
-	Dur        int64
-	HasDur     bool
-	Usage      *vocab.Usage
-	Failed     int
+	// First is when an assistant record's first token came, or 0.
+	First  int64
+	Dur    int64
+	HasDur bool
+	Usage  *vocab.Usage
+	Failed int
 }
 
 // Anchor is the record's element id on the page.
@@ -194,6 +197,9 @@ func Fold(recs []store.Record, known func(string) string) []Record {
 			r.Usage, r.Failed = p.Usage, failed
 			if p.Timing != nil && p.Timing.End >= p.Timing.Start {
 				r.Start, r.Dur, r.HasDur = p.Timing.Start, p.Timing.End-p.Timing.Start, true
+				if p.Timing.FirstToken > p.Timing.Start && p.Timing.FirstToken <= p.Timing.End {
+					r.First = p.Timing.FirstToken
+				}
 			}
 		case event.ToolCall.Name():
 			p, err := event.ToolCall.Decode(rec)
@@ -318,6 +324,9 @@ type Reader struct {
 	Query func() (*query.Service, bool)
 	Mask  func(string) string
 	Limit int
+	// Values is the live store of typed tool values, or false; without one no
+	// record offers its value.
+	Values func() (*values.Store, bool)
 }
 
 func (r Reader) limit() int {

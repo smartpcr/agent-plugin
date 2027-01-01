@@ -163,6 +163,7 @@ ui.term                     C1    -                         -                   
 ui.theme                    C1    theme.Config              ui.theme                                                            -     all
 ui.toolcard                 C1    -                         -                                                                   -     all
 ui.trajectory               C1    -                         -                                                                   -     all
+ui.trajectory.values        C1    values.Config             ui.trajectory.values                                                -     all
 ui.transcript               C1    transcript.Config         ui.transcript                                                       -     all
 ui.usage                    C1    -                         -                                                                   -     all
 ui.workflow-run             C1    -                         -                                                                   -     all
@@ -191,6 +192,7 @@ x.forge.registry            X     forge.Config              forge               
 x.forge.ui                  X     forgeui.Config            -                                                                   -     all
 x.hooks                     X     hooks.Config              x.hooks                                                             -     all
 x.inspect.http              X     inspect.HTTPConfig        -                                                                   -     all
+x.inspect.log               X     inspect.LogConfig         -                                                                   -     all
 x.inspect.profile           X     profile.Config            -                                                                   -     all
 x.inspect.tree              X     inspect.TreeConfig        -                                                                   -     all
 x.oar                       X     oar.Config                -                                                                   -     all
@@ -200,6 +202,7 @@ x.session-share             X     sessionshare.Config       x.session-share     
 x.speech                    X     core.Config               x.speech                                                            -     all
 x.speech.command            X     command.Config            -                                                                   -     all
 x.speech.remote             X     remote.Config             -                                                                   -     all
+x.stats                     X     struct {}                 -                                                                   -     all
 x.terminal.tools            X     termtools.Config          -                                                                   -     all
 x.timeline.reports          X     report.Config             -                                                                   -     all
 x.timeline.tree             X     timeline.Config           timeline                                                            -     all

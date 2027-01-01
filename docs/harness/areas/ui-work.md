@@ -339,7 +339,7 @@ Numbers marked * are unmeasured starting points. The eight packages have no `UP-
 ### DH-D-UIWORK-2 The time and token cost of a session is visible at a glance
 
 - **Result and why it matters.** A strip shows where each turn's time went and a totals line shows requests and tokens, so cost questions need no arithmetic.
-- **How it is implemented.** `Builder.Overview` and the SVG template of [UIWORK-3](#dh-adr-uiwork-3); the `#traj-totals` region from `tokenUsage` and `stats` snapshots read `Stored`, with the freshness marker.
+- **How it is implemented.** `Builder.Overview` and the SVG template of [UIWORK-3](#dh-adr-uiwork-3); the `#traj-totals` region from `tokenUsage` and `stats` snapshots read `Stored`, with the freshness marker. As built, the region is part of the overview fragment; its requests and tokens are the whole session's, and its model and tool times are summed from the marks of the part shown, because the `stats` view has no tool time.
 - **Components and files.** `internal/ui/work/trajectory`. **Depends on.** [DH-D-UIWORK-1](#dh-d-uiwork-1). [DH-D-LLM-6](llm.md#dh-d-llm-6) (the `tokenUsage` view), [DH-D-VIEW-3](session-views.md#dh-d-view-3) (the `stats` view).
 - **Outcome.** [DH-O-12](../design.md#dh-o-12). **Priority.** P2. **Done when.** DH-T-UIWORK-6 and DH-T-UIWORK-7 pass.
 
