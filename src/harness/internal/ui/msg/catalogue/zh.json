@@ -1005,6 +1005,7 @@
   "work.trajectory.state.done": "已完成",
   "work.trajectory.state.failed": "失败",
   "work.trajectory.state.interrupted": "已中断",
+  "work.trajectory.turn": "第 %d 轮",
   "work.trajectory.step": "第 %d 轮 · 第 %d 步",
   "work.trajectory.duration": "%d 毫秒",
   "work.trajectory.tokens": "%d 个令牌",

@@ -662,6 +662,7 @@ const (
 	WorkTrajDone            Key = "work.trajectory.state.done"
 	WorkTrajFailed          Key = "work.trajectory.state.failed"
 	WorkTrajInterrupted     Key = "work.trajectory.state.interrupted"
+	WorkTrajTurn            Key = "work.trajectory.turn"
 	WorkTrajStep            Key = "work.trajectory.step"
 	WorkTrajDuration        Key = "work.trajectory.duration"
 	WorkTrajTokens          Key = "work.trajectory.tokens"
@@ -1608,7 +1609,7 @@ var keys = []Key{
 	WorkJobsOutputEarlier, WorkJobsOutputLater, WorkJobsOutputEmpty,
 	WorkTrajTitle, WorkTrajKindUser, WorkTrajKindAssistant, WorkTrajKindTool, WorkTrajKindSystem, WorkTrajKindContext,
 	WorkTrajKindCompaction, WorkTrajKind, WorkTrajKindAll, WorkTrajRunning, WorkTrajDone, WorkTrajFailed, WorkTrajInterrupted,
-	WorkTrajStep, WorkTrajDuration, WorkTrajTokens, WorkTrajFailedAttempts, WorkTrajInspect, WorkTrajEarlier, WorkTrajNewer,
+	WorkTrajTurn, WorkTrajStep, WorkTrajDuration, WorkTrajTokens, WorkTrajFailedAttempts, WorkTrajInspect, WorkTrajEarlier, WorkTrajNewer,
 	WorkTrajQuery, WorkTrajSearch, WorkTrajHits, WorkTrajCut, WorkTrajSearchMore, WorkTrajEmpty, WorkTrajRange, WorkTrajPageEarlier,
 	WorkTrajPageLater,
 	WorkTreeTitle, WorkTreeRunningCount, WorkTreeRuns, WorkTreeCleanupFailed, WorkTreeStop, WorkTreeStateRunning, WorkTreeStateCompleted, WorkTreeStateAborted, WorkTreeStateError, WorkTreeStateStartFailed, WorkTreeStateMaxTokens, WorkTreeStateInterrupted,

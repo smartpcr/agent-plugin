@@ -331,7 +331,7 @@ const overviewTpl = `{{define "work/trajectory/overview-pending"}}<div id="traj-
 	`<p id="traj-totals" class="traj-totals" role="status">{{with .Usage}}{{t "work.trajectory.requests" .Attempts}} · {{with .Billed}}{{t "work.trajectory.buckets" .Input .CacheRead .CacheWrite .Output}}{{end}}` +
 	`{{else}}{{t "work.trajectory.overview.pending"}}{{end}}</p>` +
 	`{{if .Marks}}<svg class="traj-strip" viewBox="0 0 {{.StripWidth}} {{.StripHeight}}" width="100%" height="{{.StripHeight}}" preserveAspectRatio="none" role="group" aria-label="{{t "work.trajectory.overview"}}">` +
-	`{{range .Turns}}<a href="{{.Link}}" hx-get="{{.Link}}" ` + overviewSwap + `><title>{{t "work.trajectory.step" .Turn .Step}}</title><rect class="traj-band" data-turn="{{.Turn}}" x="{{.X}}" y="0" width="{{.Width}}" height="6"/></a>{{end}}` +
+	`{{range .Turns}}<a href="{{.Link}}" hx-get="{{.Link}}" ` + overviewSwap + `><title>{{t "work.trajectory.turn" .Turn}}</title><rect class="traj-band" data-turn="{{.Turn}}" x="{{.X}}" y="0" width="{{.Width}}" height="6"/></a>{{end}}` +
 	`{{range .Steps}}<a href="{{.Link}}" hx-get="{{.Link}}" ` + overviewSwap + `><title>{{t "work.trajectory.step" .Turn .Step}}</title><rect class="traj-band" data-turn="{{.Turn}}" data-step="{{.Step}}" x="{{.X}}" y="8" width="{{.Width}}" height="6"/></a>{{end}}` +
 	`{{range .Marks}}<a href="{{.Link}}"><title>{{t (kind .Kind)}}{{with .Title}} {{.}}{{end}}{{if gt .N 1}} ×{{.N}}{{end}} {{t (state .State)}}{{if .HasDur}} {{t "work.trajectory.duration" .Busy}}{{end}}</title>` +
 	`<rect class="traj-mark" data-kind="{{.Kind}}" data-state="{{.State}}" x="{{.X}}" y="{{lane .Kind}}" width="{{.Width}}" height="10"/>` +

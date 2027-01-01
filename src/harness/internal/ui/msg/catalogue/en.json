@@ -1002,6 +1002,7 @@
   "work.trajectory.state.done": "done",
   "work.trajectory.state.failed": "failed",
   "work.trajectory.state.interrupted": "interrupted",
+  "work.trajectory.turn": "Turn %d",
   "work.trajectory.step": "Turn %d · step %d",
   "work.trajectory.duration": "%d ms",
   "work.trajectory.tokens": "%d tokens",

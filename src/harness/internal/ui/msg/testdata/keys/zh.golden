@@ -1,4 +1,4 @@
-# zh: 49 namespaces, 1211 keys
+# zh: 49 namespaces, 1212 keys
 
 [attention] 3
 attention.approval
@@ -1082,7 +1082,7 @@ web.status.500
 web.status.503
 web.upload.not-multipart
 
-[work] 184
+[work] 185
 work.board.advisory
 work.board.blocked
 work.board.confirm
@@ -1250,6 +1250,7 @@ work.trajectory.step
 work.trajectory.times
 work.trajectory.title
 work.trajectory.tokens
+work.trajectory.turn
 work.trajectory.value
 work.trajectory.value.evicted
 work.trajectory.value.not-live
