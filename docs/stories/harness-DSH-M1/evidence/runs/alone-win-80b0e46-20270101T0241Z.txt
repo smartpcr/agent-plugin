@@ -1,0 +1,17 @@
+run: coverage TestListenerRefusalsCarryTheHeaderSet
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set '-coverpkg=./...' -o E:\work\lanes\s95-alone-win-80b0e46-20270101T0241Z-cov-1\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/host/web
+command: GOWORK=off E:\work\lanes\s95-alone-win-80b0e46-20270101T0241Z-cov-1\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestListenerRefusalsCarryTheHeaderSet$' '-test.gocoverdir=E:\work\lanes\s95-alone-win-80b0e46-20270101T0241Z-cov-1\covdata'
+GOCOVERDIR: E:\work\lanes\s95-alone-win-80b0e46-20270101T0241Z-cov-1\covdata
+commit: 80b0e46d8db53be1a66eea57a7a5b95185891589
+tree: clean
+started: 2027-01-01T05:07:01Z
+=== RUN   TestListenerRefusalsCarryTheHeaderSet
+--- PASS: TestListenerRefusalsCarryTheHeaderSet (0.01s)
+=== RUN   TestListenerRefusalsCarryTheHeaderSet
+--- PASS: TestListenerRefusalsCarryTheHeaderSet (0.00s)
+=== RUN   TestListenerRefusalsCarryTheHeaderSet
+--- PASS: TestListenerRefusalsCarryTheHeaderSet (0.00s)
+PASS
+coverage: 3.9% of statements in ./...
+ended: 2027-01-01T05:07:14Z
+exit: 0
