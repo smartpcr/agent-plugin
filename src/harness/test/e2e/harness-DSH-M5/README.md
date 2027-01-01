@@ -1412,6 +1412,16 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_inspector_timeline_recall_and_chat_import_event_reader_step_stats_and_trajectory_values$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is quoted in
   the body of #1077 under *Filtered e2e command (P-195)*.
+- `inspector_timeline_recall_and_chat_import_vendor_chat_export_import` (prefix `vci`) proves Stage 9.5 (`x/chatimport`
+  and `dsh import chat`, C227, M5-TC-40) with the synthetic export and the golden that `x/chatimport` commits. Scenario 1
+  imports the extracted export into a temp home and reads the session rows from the reopened store; the built `dsh` then
+  stores the same rows from a ZIP of it in another home. Scenario 2 imports it again, by the importer and by the command,
+  and compares the session list and every event. Scenario 3 gives one entry of that ZIP a header of 300 MiB and counts
+  the bytes `Plan` reads of the archive once its directory is open: none. The same ZIP with the true size is planned. It
+  needs no service, key or network, never reads `DSH_VENDOR_CHAT_EXPORT`, and takes about half a minute after the build:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_inspector_timeline_recall_and_chat_import_vendor_chat_export_import$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is quoted in
+  the body of #1079 under *Filtered e2e command (P-195)*.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
