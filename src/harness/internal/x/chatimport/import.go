@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +21,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
@@ -385,7 +388,7 @@ func (im *importer) store(ctx context.Context, ar *archive, r row, c *converted,
 	var joinErr error
 	if err == nil {
 		h := store.Header{ID: r.key(), CreatedAt: c.created, Cwd: ws.Path}
-		err = im.storeEvents(ctx, h, c.recs, sqlite.ImportOptions{NewID: id, Also: func(ctx context.Context, tx *sql.Tx) error {
+		err = im.storeEvents(ctx, h, c.recs, sqlite.ImportOptions{NewID: id, Derived: titleRow(h, c.recs), Also: func(ctx context.Context, tx *sql.Tx) error {
 			joinErr = im.deps.Workspaces.AttachTx(ctx, tx, ws.ID, session.ID(id))
 			return joinErr
 		}})
@@ -402,6 +405,25 @@ func (im *importer) store(ctx context.Context, ar *archive, r row, c *converted,
 		return "", fmt.Errorf("add conversation %s to the workspace: %w", r.id, err)
 	}
 	return "", notStored(r, c, err)
+}
+
+// titleRow is the title fold's row at the end of recs. The navigation reads a
+// session's title there and never folds the log, so without the row an imported
+// session has no title until it is opened.
+func titleRow(h store.Header, recs []event.Record) []store.Checkpoint {
+	if len(recs) == 0 {
+		return nil
+	}
+	evs := make([]event.Event, len(recs))
+	for i, r := range recs {
+		evs[i] = event.Of(r)
+	}
+	fold := title.TitleFold(title.Config{})
+	state, err := json.Marshal(views.Refold(fold, h, evs))
+	if err != nil {
+		return nil // opening the session writes the row
+	}
+	return []store.Checkpoint{{Key: fold.Key, StateVersion: fold.Version, Seq: recs[len(recs)-1].Seq, State: string(state)}}
 }
 
 // conflict is why the home already has a session id: it is this conversation
@@ -447,8 +469,11 @@ func (im *importer) storeEvents(ctx context.Context, h store.Header, recs []even
 		defer close(written)
 		pw.CloseWithError(sqlite.WriteExport(pw, h, recs))
 	}()
+	// Deferred, so that a panic of the store ends the writer too.
+	defer func() {
+		pr.CloseWithError(errImportEnded)
+		<-written
+	}()
 	_, err := im.deps.Store.Import(ctx, pr, o)
-	pr.CloseWithError(errImportEnded)
-	<-written
 	return err
 }

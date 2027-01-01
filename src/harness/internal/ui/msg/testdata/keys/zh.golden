@@ -1,4 +1,4 @@
-# zh: 50 namespaces, 1237 keys
+# zh: 50 namespaces, 1247 keys
 
 [attention] 3
 attention.approval
@@ -1312,10 +1312,20 @@ workspaces.stop-body
 workspaces.stop-title
 workspaces.undo
 
-[x] 23
+[x] 33
 x.chatimport.already
 x.chatimport.bad-form
 x.chatimport.busy
+x.chatimport.cause.archive
+x.chatimport.cause.archive-size
+x.chatimport.cause.entry-size
+x.chatimport.cause.host
+x.chatimport.cause.index
+x.chatimport.cause.malformed
+x.chatimport.cause.missing
+x.chatimport.cause.not-stored
+x.chatimport.cause.stopped
+x.chatimport.cause.version
 x.chatimport.copy-left
 x.chatimport.done
 x.chatimport.failed

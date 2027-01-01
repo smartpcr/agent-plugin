@@ -5,12 +5,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 )
 
 // zipBytes is the files of src as an uploaded ZIP.
@@ -259,8 +262,20 @@ func TestImportWithACopyLeft(t *testing.T) {
 	if err := f.staged(t, zipBytes(t, os.DirFS(fixture))).start(f.place.options()); err != nil {
 		t.Fatal(err)
 	}
-	if op := f.end(t); op.State != StateDone || !op.CopyLeft || len(op.Result.Sessions) != 3 {
+	op := f.end(t)
+	if op.State != StateDone || !op.CopyLeft || len(op.Result.Sessions) != 3 {
 		t.Errorf("the import ended as %+v", op)
+	}
+	page := serve(t, f, 0).page(t)
+	for _, want := range []string{`data-state="done"`, "The temporary copy of the uploaded file could not be removed.", "Conversations imported: 3"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page lacks %q: %s", want, page)
+		}
+	}
+	for _, id := range op.Result.Sessions {
+		if !strings.Contains(page, string(id)) {
+			t.Errorf("the page does not list %s: %s", id, page)
+		}
 	}
 	f.log.want(t, f.staging, 1)
 	f.staging.remove = remove
@@ -270,6 +285,37 @@ func TestImportWithACopyLeft(t *testing.T) {
 	}
 	u.abandon()
 	f.free(t)
+}
+
+// panicky is a store that panics inside an import and keeps what it read from.
+type panicky struct {
+	Store
+	export io.Reader
+}
+
+func (p *panicky) Import(_ context.Context, r io.Reader, _ sqlite.ImportOptions) (store.Header, error) {
+	p.export = r
+	panic("the store broke")
+}
+
+// A panic of the store closes the export it was reading, so that the writer ends.
+func TestPanicEndsTheExportWriter(t *testing.T) {
+	p := newPlace(t)
+	st := &panicky{Store: p.store}
+	im := New(Config{}, Deps{Store: st, Blobs: p.blobs, Workspaces: p.reg})
+	func() {
+		defer func() {
+			if v := recover(); v != "the store broke" {
+				t.Errorf("the import panicked with %v", v)
+			}
+		}()
+		_, err := im.Run(t.Context(), exportOf("a", chat("a", question)), p.options(), nil)
+		t.Errorf("the import returned %v", err)
+	}()
+	if n, err := st.export.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.ErrClosedPipe) {
+		t.Errorf("the export is still open: read %d bytes, %v", n, err)
+	}
+	must(im.Reserve()).Release()
 }
 
 // A slot frees only its own hold.

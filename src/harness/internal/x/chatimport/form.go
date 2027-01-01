@@ -10,6 +10,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
@@ -99,7 +100,10 @@ func (f *uploadForm) upload(rq *web.Request) web.Response {
 // read reads the form and stores its file. A refusal is a reason of its own; err
 // is a body that cannot be read.
 func (f *uploadForm) read(rq *web.Request, u *upload) (opts Options, refusal, err error) {
-	for {
+	// The pipeline has checked the token. It takes the form's own field only when
+	// no header brought one, and the page's script sends both.
+	tokenLeft := rq.Header(web.HeaderToken) != ""
+	for first := true; ; first = false {
 		part, err := rq.Multipart().NextPart()
 		if errors.Is(err, io.EOF) {
 			if u.file == nil {
@@ -111,6 +115,7 @@ func (f *uploadForm) read(rq *web.Request, u *upload) (opts Options, refusal, er
 			return opts, nil, err
 		}
 		switch name := part.FormName(); {
+		case first && tokenLeft && name == web.TokenField && part.FileName() == "":
 		case name == "workspace" && opts.Workspace == "":
 			id, err := io.ReadAll(io.LimitReader(part, maxWorkspaceID))
 			if err != nil {
@@ -161,6 +166,27 @@ func (f *uploadForm) refuse(err error) *web.Problem {
 	return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
 }
 
+// causes are the texts for the reasons of an import or of a skipped conversation.
+// Their errors can quote an entry's name, so the page never shows one.
+var causes = map[herr.Reason]msg.Key{
+	ReasonBadArchive:         msg.ChatImportCauseArchive,
+	ReasonUnsupportedVersion: msg.ChatImportCauseVersion,
+	ReasonBadIndex:           msg.ChatImportCauseIndex,
+	ReasonArchiveTooLarge:    msg.ChatImportCauseArchiveSize,
+	ReasonEntryTooLarge:      msg.ChatImportCauseEntrySize,
+	ReasonMissingEntry:       msg.ChatImportCauseMissing,
+	ReasonMalformed:          msg.ChatImportCauseMalformed,
+	ReasonNotStored:          msg.ChatImportCauseNotStored,
+}
+
+// cause is the text for reason; one it does not know is the host's.
+func cause(reason herr.Reason) msg.Key {
+	if key, ok := causes[reason]; ok {
+		return key
+	}
+	return msg.ChatImportCauseHost
+}
+
 // page is the import page.
 type page struct {
 	Token      string
@@ -174,12 +200,31 @@ type run struct {
 	Operation
 }
 
+// Cause is the text for the error that ended the import.
+func (r run) Cause() msg.Key {
+	if errors.Is(r.Err, context.Canceled) {
+		return msg.ChatImportCauseStopped
+	}
+	return cause(herr.Kind(r.Err))
+}
+
+// Code names that error: its reason, or the session store's code.
+func (r run) Code() string {
+	if reason := herr.Kind(r.Err); reason != "" {
+		return string(reason)
+	}
+	if e, ok := errors.AsType[*store.Error](r.Err); ok {
+		return string(e.Code)
+	}
+	return ""
+}
+
 func (f *uploadForm) run() run {
 	op, known := f.ops.current()
 	return run{Known: known, Operation: op}
 }
 
-const views = `{{define "chatimport/page"}}<section class="chat-import" id="chat-import" aria-labelledby="chat-import-title">` +
+const pageTemplates = `{{define "chatimport/page"}}<section class="chat-import" id="chat-import" aria-labelledby="chat-import-title">` +
 	`<h1 id="chat-import-title">{{t "x.chatimport.title"}}</h1><p>{{t "x.chatimport.help"}}</p>` +
 	`{{if .Workspaces}}<form id="chat-import-form" method="post" enctype="multipart/form-data" action="` + Path + `"` +
 	` hx-post="` + Path + `" hx-target="#chat-import-status" hx-swap="outerHTML" data-route="chatimport.upload">` +
@@ -195,12 +240,12 @@ const views = `{{define "chatimport/page"}}<section class="chat-import" id="chat
 	`{{if not .Known}}<p>{{t "x.chatimport.none"}}</p>` +
 	`{{else if eq .State "uploading"}}<p>{{t "x.chatimport.uploading"}}</p>` +
 	`{{else if eq .State "importing"}}<p>{{t "x.chatimport.importing" .Done .Total}}</p>{{if .Total}}<progress max="{{.Total}}" value="{{.Done}}"></progress>{{end}}` +
-	`{{else}}{{if .Err}}<p role="alert">{{t "x.chatimport.failed" .Err.Error}}</p>{{else}}<p>{{t "x.chatimport.done"}}</p>{{end}}` +
+	`{{else}}{{if .Err}}<p role="alert">{{t "x.chatimport.failed" (t .Cause)}}{{with .Code}} ({{.}}){{end}}</p>{{else}}<p>{{t "x.chatimport.done"}}</p>{{end}}` +
 	`<p>{{t "x.chatimport.sessions" (len .Result.Sessions)}}</p>` +
 	`{{with .Result.Sessions}}<ul>{{range .}}<li><a href="{{link .}}">{{.}}</a></li>{{end}}</ul>{{end}}` +
 	`{{with .Result.AlreadyImported}}<p>{{t "x.chatimport.already" .}}</p>{{end}}` +
 	`{{with .Result.Skipped}}<p>{{t "x.chatimport.skipped" (len .)}}</p>` +
-	`<ul>{{range .}}<li>{{or .Title .Conversation}}: {{.Message}} ({{.Reason}})</li>{{end}}</ul>{{end}}` +
+	`<ul>{{range .}}<li>{{or .Title .Conversation}}: {{t (cause .Reason)}} ({{.Reason}})</li>{{end}}</ul>{{end}}` +
 	`{{with .Result.OmittedByLimit}}<p>{{t "x.chatimport.omitted" .}}</p>{{end}}` +
 	`{{if .CopyLeft}}<p role="alert">{{t "x.chatimport.copy-left"}}</p>{{end}}{{end}}` +
 	`{{if and .Known (not .Ended)}}<p><a href="` + Path + `">{{t "x.chatimport.refresh"}}</a></p>{{end}}</section>{{end}}` +
@@ -209,7 +254,7 @@ const views = `{{define "chatimport/page"}}<section class="chat-import" id="chat
 type navLink struct{}
 
 var (
-	viewSet    = template.Must(ui.Template("chatimport").Funcs(template.FuncMap{"link": work.SessionLink}).Parse(views))
+	viewSet    = template.Must(ui.Template("chatimport").Funcs(template.FuncMap{"link": work.SessionLink, "cause": cause}).Parse(pageTemplates))
 	pageView   = ui.Register[page]("chatimport/page", viewSet)
 	statusView = ui.Register[run]("chatimport/status", viewSet)
 	navView    = ui.Register[navLink]("chatimport/nav", viewSet)

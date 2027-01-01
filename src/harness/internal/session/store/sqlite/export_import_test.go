@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -421,5 +422,46 @@ func TestImportAlso(t *testing.T) {
 	page, err := s.List(bg, store.Query{})
 	if err != nil || len(page.Summaries) != 1 || page.Summaries[0].Header.Preset != "also" {
 		t.Errorf("List = %+v, %v", page, err)
+	}
+}
+
+// The derived rows of an import are stored with the session. One the database
+// refuses is dropped and reported, and the session is stored without it.
+func TestImportDerived(t *testing.T) {
+	path := dbPath(t)
+	s := open(t, path)
+	var notices []store.Degraded
+	defer s.OnDegraded(func(d store.Degraded) { notices = append(notices, d) })()
+	h, recs := exportFixture(t)
+	row := store.Checkpoint{Key: "test.fold", StateVersion: 1, Seq: recs[len(recs)-1].Seq, State: `{"n":1}`}
+	rowsOf := func(id string) []store.Checkpoint {
+		var file bytes.Buffer
+		if err := sqlite.WriteExport(&file, h, recs); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Import(bg, &file, sqlite.ImportOptions{NewID: id, Derived: []store.Checkpoint{row}}); err != nil {
+			t.Fatal(err)
+		}
+		r, err := s.OpenRead(bg, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cps, err := r.Checkpoints(bg)
+		if err = errors.Join(err, r.Close(bg)); err != nil {
+			t.Fatal(err)
+		}
+		return cps
+	}
+	if got := rowsOf("kept"); !slices.Equal(got, []store.Checkpoint{row}) || len(notices) != 0 {
+		t.Errorf("rows = %+v, notices = %+v", got, notices)
+	}
+	if _, err := fresh(t, path).Exec(`CREATE TRIGGER refuse_row BEFORE INSERT ON checkpoints BEGIN SELECT RAISE(ABORT, 'test: refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if got := rowsOf("refused"); len(got) != 0 {
+		t.Errorf("rows = %+v; want none", got)
+	}
+	if len(notices) != 1 || notices[0].Session != "refused" || notices[0].Reason != store.DegradedDerived || len(notices[0].Keys) != 1 {
+		t.Errorf("notices = %+v; want the dropped row of the second session", notices)
 	}
 }

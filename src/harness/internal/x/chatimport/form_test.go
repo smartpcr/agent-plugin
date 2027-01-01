@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
@@ -29,6 +30,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
 const (
@@ -68,6 +70,8 @@ type site struct {
 	url string
 	// reads counts the reads of a file part by the upload handler.
 	reads atomic.Int64
+	// staged, when set, runs once a request's staging file is locked.
+	staged func()
 }
 
 // countedReader counts its reads.
@@ -87,7 +91,12 @@ func serve(t *testing.T, f *form, limit time.Duration) *site {
 	t.Helper()
 	s := &site{form: f}
 	page := &uploadForm{ops: f.operations, workspaces: f.place.reg, log: f.log.printf,
-		source: func(r io.Reader) io.Reader { return countedReader{r, &s.reads} }}
+		source: func(r io.Reader) io.Reader {
+			if s.staged != nil {
+				s.staged()
+			}
+			return countedReader{r, &s.reads}
+		}}
 	list := page.routes()
 	if limit != 0 {
 		list[1].Limits.HandlerTimeout = limit
@@ -190,7 +199,13 @@ func send(t *testing.T, method, url, who, contentType string, r io.Reader, heade
 // post uploads a form without its length and returns the status and the reason.
 func (s *site) post(t *testing.T, contentType string, r io.Reader) (int, string) {
 	t.Helper()
-	resp, text := send(t, http.MethodPost, s.url, "", contentType, io.MultiReader(r), "Accept", "application/json", "HX-Request", "true")
+	return s.submit(t, contentType, io.MultiReader(r))
+}
+
+// submit uploads r as the page's script does, with its length when r shows it.
+func (s *site) submit(t *testing.T, contentType string, r io.Reader, headers ...string) (int, string) {
+	t.Helper()
+	resp, text := send(t, http.MethodPost, s.url, "", contentType, r, append(headers, "Accept", "application/json", "HX-Request", "true")...)
 	var p web.Problem
 	if resp.StatusCode >= http.StatusBadRequest {
 		if err := json.Unmarshal([]byte(text), &p); err != nil {
@@ -208,6 +223,12 @@ func (s *site) page(t *testing.T) string {
 		t.Fatalf("the page answered %d: %s", resp.StatusCode, text)
 	}
 	return text
+}
+
+// stored is the number of sessions in the home.
+func (s *site) stored(t *testing.T) int {
+	t.Helper()
+	return len(must(s.place.store.List(t.Context(), store.Query{})).Summaries)
 }
 
 // unstarted checks that no import was started and nothing is left of the upload.
@@ -302,15 +323,83 @@ func TestFormImports(t *testing.T) {
 	}
 }
 
+// The page's script sends the token in a header and, with the form, in its field.
+// The field is taken then, once and first; the header's token is the one checked.
+//
+//dsh:test DH-T-XINSPECT-14
+func TestFormWithTheTokenTwice(t *testing.T) {
+	s := serve(t, newForm(t, faulty{}), 0)
+	file := zipField(zipBytes(t, os.DirFS(fixture)))
+	kind, form := body(t, s.workspace(), file)
+	if code, _ := s.submit(t, kind, strings.NewReader(form), web.HeaderToken, "another"); code != http.StatusForbidden {
+		t.Errorf("a wrong token in the header = %d", code)
+	}
+	again := field{name: web.TokenField, value: "token"}
+	for name, fields := range map[string][]field{"twice in the form": {again, s.workspace(), file}, "after the workspace": {s.workspace(), again, file}} {
+		kind, form := body(t, fields...)
+		if code, _ := s.submit(t, kind, strings.NewReader(form), web.HeaderToken, "token"); code != http.StatusBadRequest {
+			t.Errorf("the token's field %s = %d", name, code)
+		}
+	}
+	s.unstarted(t)
+	if code, _ := s.submit(t, kind, strings.NewReader(form), web.HeaderToken, "token"); code != http.StatusOK {
+		t.Fatalf("the script's upload = %d", code)
+	}
+	if op := s.end(t); op.State != StateDone || len(op.Result.Sessions) != 3 {
+		t.Errorf("the import ended as %+v", op)
+	}
+}
+
+// The page names why an import failed or a conversation was skipped by its reason
+// and never quotes the archive's entries or what the files hold.
+//
+//dsh:test DH-T-XINSPECT-14
+func TestErrorsOnThePageQuoteNothing(t *testing.T) {
+	const private = "private-entry"
+	good := chat("a", question)
+	export := func(name, text string) []byte {
+		src := exportOf("a", good)
+		src[name] = &fstest.MapFile{Data: []byte(text)}
+		return zipBytes(t, src)
+	}
+	for _, c := range []struct {
+		name   string
+		file   []byte
+		state  State
+		reason herr.Reason
+		text   string
+	}{
+		{"an entry over the limit", export(private, strings.Repeat("x", 8<<10)), StateFailed, ReasonEntryTooLarge, "larger than the limit or than it declares"},
+		{"a name outside the archive", export(private+`\x`, "x"), StateFailed, ReasonBadArchive, "not a whole and readable chat export"},
+		{"a file of another conversation", export(conversationEntry("a"), strings.Replace(good, `"id":"a"`, `"id":"`+private+`"`, 1)), StateDone, ReasonMalformed, "the conversation cannot be read"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := serve(t, newLimitedForm(t, faulty{}, Config{MaxEntryBytes: 4 << 10}), 0)
+			kind, form := body(t, s.workspace(), zipField(c.file))
+			if code, _ := s.post(t, kind, strings.NewReader(form)); code != http.StatusOK {
+				t.Fatalf("the upload = %d", code)
+			}
+			op, page := s.end(t), s.page(t)
+			if op.State != c.state || !strings.Contains(page, c.text) || !strings.Contains(page, "("+string(c.reason)+")") {
+				t.Errorf("the import ended as %+v and the page is %s", op, page)
+			}
+			if strings.Contains(page, private) {
+				t.Errorf("the page quotes the archive: %s", page)
+			}
+			s.log.want(t, s.staging, 0, private)
+		})
+	}
+}
+
 // An import that fails lists exactly the sessions it stored to a later request of
-// the page, with its error as text.
+// the page and names its error, without the text of the store's message.
 //
 //dsh:test DH-T-XINSPECT-14
 func TestFailedImportOnThePage(t *testing.T) {
 	n := 0
 	s := serve(t, newForm(t, faulty{importErr: func() error {
 		if n++; n == 3 {
-			return errors.New("<b>disk full</b>")
+			return &store.Error{Code: store.CodeClosed, Msg: "private words"}
 		}
 		return nil
 	}}), 0)
@@ -327,14 +416,18 @@ func TestFailedImportOnThePage(t *testing.T) {
 			t.Errorf("%s is stored: %t, %v; the page is %s", id, held, err, page)
 		}
 	}
-	if !strings.Contains(page, "&lt;b&gt;disk full") || strings.Contains(page, "<b>disk") {
-		t.Errorf("the error is not text on the page: %s", page)
+	if !strings.Contains(page, "could not read or store the data ("+string(store.CodeClosed)+")") || strings.Contains(page, "private words") {
+		t.Errorf("the page does not name the error, or quotes it: %s", page)
+	}
+	if s.page(t) != page {
+		t.Error("a later request shows another result")
 	}
 	s.free(t)
 }
 
-// A file of exactly the limit is imported; a larger one, and a body that is too
-// large after its form, are refused although neither says its length.
+// A file of exactly the limit is imported, and bytes after the form within the
+// body's limit change nothing; a larger file, and a body that is too large after
+// its form, are refused, with a length or without.
 //
 //dsh:test DH-T-XINSPECT-14
 func TestFormLimits(t *testing.T) {
@@ -347,15 +440,92 @@ func TestFormLimits(t *testing.T) {
 	}
 	s.unstarted(t)
 	kind, form = body(t, s.workspace(), zipField(export))
-	if code, _ := s.post(t, kind, strings.NewReader(form+strings.Repeat("x", 2*formRoom))); code != http.StatusRequestEntityTooLarge {
-		t.Errorf("bytes over the body's limit after the form = %d", code)
+	tail := form + strings.Repeat("x", 2*formRoom)
+	for name, post := range map[string]func(*testing.T, string, io.Reader) (int, string){"without a length": s.post,
+		"with a length": func(t *testing.T, kind string, r io.Reader) (int, string) { return s.submit(t, kind, r) }} {
+		if code, _ := post(t, kind, strings.NewReader(tail)); code != http.StatusRequestEntityTooLarge {
+			t.Errorf("bytes over the body's limit after the form, %s = %d", name, code)
+		}
+		s.unstarted(t)
+		if got := s.stored(t); got != 0 {
+			t.Errorf("a refused body %s left %d sessions", name, got)
+		}
 	}
-	s.unstarted(t)
-	if code, _ := s.post(t, kind, strings.NewReader(form)); code != http.StatusOK {
-		t.Fatalf("a file of the limit = %d", code)
+	if code, _ := s.post(t, kind, strings.NewReader(form+strings.Repeat("x", 1<<10))); code != http.StatusOK {
+		t.Fatalf("a file of the limit with bytes after the form = %d", code)
 	}
 	if op := s.end(t); op.State != StateDone || len(op.Result.Sessions) != 3 {
 		t.Errorf("the import ended as %+v", op)
+	}
+}
+
+// A file part that goes past the limit without a length is never staged beyond
+// it; one of exactly the limit is refused for nothing but what it holds.
+//
+//dsh:test DH-T-XINSPECT-14
+func TestUploadIsCutAtTheLimit(t *testing.T) {
+	const limit = 1 << 20
+	s := serve(t, newLimitedForm(t, faulty{}, Config{MaxArchiveBytes: limit}), 0)
+	remove := s.staging.remove
+	var sizes []int64
+	s.staging.remove = func(path string) error {
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		sizes = append(sizes, info.Size())
+		return remove(path)
+	}
+	kind, form := body(t, s.workspace(), zipField(make([]byte, 2*limit)))
+	if code, _ := s.post(t, kind, strings.NewReader(form)); code != http.StatusRequestEntityTooLarge {
+		t.Errorf("a file of 2 MiB = %d", code)
+	}
+	s.unstarted(t)
+	if len(sizes) == 0 || slices.Max(sizes) > limit {
+		t.Errorf("the staging file held %d bytes at its removal, want at most %d", sizes, limit)
+	}
+	kind, form = body(t, s.workspace(), zipField(make([]byte, limit)))
+	if code, _ := s.post(t, kind, strings.NewReader(form)); code != http.StatusOK {
+		t.Fatalf("a file of the limit = %d", code)
+	}
+	if op := s.end(t); reasonOf(op.Err) != ReasonBadArchive || sizes[len(sizes)-1] != limit {
+		t.Errorf("the import ended as %+v with a file of %d bytes", op, sizes)
+	}
+	s.free(t)
+}
+
+// An upload that breaks off inside its file has the same answer and leaves
+// nothing, whether or not another host holds the guard once the file is locked.
+//
+//dsh:test DH-T-XINSPECT-13
+func TestBrokenUpload(t *testing.T) {
+	for cut, name := range map[int]string{200: "inside the file", 10: "inside the last boundary"} {
+		t.Run(name, func(t *testing.T) {
+			s := serve(t, newForm(t, faulty{}), 0)
+			kind, form := body(t, s.workspace(), zipField(zipBytes(t, os.DirFS(fixture))))
+			broken := func() (int, string) { return s.post(t, kind, strings.NewReader(form[:len(form)-cut])) }
+			code, reason := broken()
+			if code != http.StatusBadRequest || s.reads.Load() == 0 {
+				t.Errorf("the broken upload = %d %q after %d reads", code, reason, s.reads.Load())
+			}
+			s.unstarted(t)
+			held := false
+			s.staged = func() {
+				if got := s.staging.files(t); len(got) != 1 {
+					t.Errorf("the staging folder holds %q while the file is read", got)
+				}
+				s.staging.holdGuard(t)
+				held = true
+			}
+			if again, why := broken(); again != code || why != reason || !held {
+				t.Errorf("with the guard held %t the broken upload = %d %q, want %d %q", held, again, why, code, reason)
+			}
+			s.unstarted(t)
+			s.log.want(t, s.staging, 0)
+			if got := s.stored(t); got != 0 {
+				t.Errorf("the broken uploads left %d sessions", got)
+			}
+		})
 	}
 }
 
@@ -417,7 +587,8 @@ func TestStalledUpload(t *testing.T) {
 }
 
 // During an import a second upload is refused as busy without a read of its file,
-// and one over the body's limit as too large; neither disturbs the import.
+// and one over the body's limit as too large, with a length or without; none
+// disturbs the import.
 //
 //dsh:test DH-T-XINSPECT-14
 func TestUploadDuringAnImport(t *testing.T) {
@@ -429,7 +600,7 @@ func TestUploadDuringAnImport(t *testing.T) {
 			<-resume
 		}
 		return nil
-	}}, Config{MaxArchiveBytes: 1 << 20}), 0)
+	}}, Config{MaxArchiveBytes: 64 << 10}), 0)
 	kind, form := body(t, s.workspace(), zipField(zipBytes(t, os.DirFS(fixture))))
 	if code, _ := s.post(t, kind, strings.NewReader(form)); code != http.StatusOK {
 		t.Fatalf("the upload = %d", code)
@@ -439,15 +610,37 @@ func TestUploadDuringAnImport(t *testing.T) {
 	if page := s.page(t); !strings.Contains(page, `<progress max="3" value="1">`) || !strings.Contains(page, "hx-trigger") {
 		t.Errorf("the page shows no progress: %s", page)
 	}
-	if code, reason := s.post(t, kind, strings.NewReader(form)); code != http.StatusConflict || reason != string(ReasonBusy) {
-		t.Errorf("a second upload = %d %q", code, reason)
+	before, _ := s.current()
+	files, stored := s.staging.files(t), s.stored(t)
+	if len(files) != 1 || stored != 1 {
+		t.Errorf("inside the second conversation there are the files %q and %d sessions", files, stored)
 	}
-	kind, form = body(t, s.workspace(), zipField(make([]byte, 2<<20)))
-	if code, _ := s.post(t, kind, strings.NewReader(form)); code != http.StatusRequestEntityTooLarge {
-		t.Errorf("a second upload over the limit = %d", code)
-	}
-	if got := s.reads.Load(); got != 0 {
-		t.Errorf("the refused files were read %d times", got)
+	largeKind, tooLarge := body(t, s.workspace(), zipField(make([]byte, 140<<10)))
+	for _, c := range []struct {
+		name, kind string
+		r          io.Reader
+		code       int
+		reason     string
+	}{
+		{"within the limit", kind, strings.NewReader(form), http.StatusConflict, string(ReasonBusy)},
+		{"that declares a length over the limit", largeKind, strings.NewReader(tooLarge), http.StatusRequestEntityTooLarge, ""},
+		{"over the limit without a length", largeKind, io.MultiReader(strings.NewReader(tooLarge)), http.StatusRequestEntityTooLarge, ""},
+	} {
+		if code, reason := s.submit(t, c.kind, c.r); code != c.code || c.reason != "" && reason != c.reason {
+			t.Errorf("an upload %s = %d %q, want %d %q", c.name, code, reason, c.code, c.reason)
+		}
+		if got := s.reads.Load(); got != 0 {
+			t.Errorf("the file of an upload %s was read %d times", c.name, got)
+		}
+		if op, _ := s.current(); op.State != before.State || op.Done != before.Done || op.Total != before.Total || op.Workspace != before.Workspace {
+			t.Errorf("after an upload %s the operation is %+v, before it %+v", c.name, op, before)
+		}
+		if got := s.staging.files(t); !slices.Equal(got, files) {
+			t.Errorf("after an upload %s the staging folder holds %q, before it %q", c.name, got, files)
+		}
+		if got := s.stored(t); got != stored {
+			t.Errorf("after an upload %s the home holds %d sessions, before it %d", c.name, got, stored)
+		}
 	}
 	close(resume)
 	if op := s.end(t); op.State != StateDone || len(op.Result.Sessions) != 3 {

@@ -458,7 +458,14 @@ var testUploadHold = cordis.Define(TestUploadHoldName, func(ctx *cordis.Context,
 	return err
 }, cordis.WithInject(attachments.Key.Name()))
 
+// RetentionFirstEnv, in the environment of a testhook build, is the duration
+// storage.retention waits for its first round instead of a minute.
+const RetentionFirstEnv = "DSH_TESTHOOK_RETENTION_FIRST"
+
 func init() {
+	if d, err := time.ParseDuration(os.Getenv(RetentionFirstEnv)); err == nil {
+		retentionFirst = d
+	}
 	extra = append(extra,
 		catalog.Item{Name: TestShellsName, Component: testShells, Provides: []string{shellexec.Key.Name()}},
 		// The model-facing shell tools (bash, pwsh), which no profile mounts
