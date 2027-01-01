@@ -129,6 +129,8 @@ type Service struct {
 	users map[*http.Transport]int
 	// omitted are the proxy names ChildEnv has reported omitting for ModelRun.
 	omitted map[string]bool
+	// observers are what Attach added.
+	observers observers
 }
 
 // record is one registered client: what Handed lists, and the callbacks on the
@@ -164,7 +166,7 @@ func (s *Service) Client(kind string, p Permit, o Options) (*http.Client, error)
 		return nil, herr.Newf(ReasonNotPermitted, "the asker of a %s client has ended", kind)
 	}
 	tr := s.transport(o.HeaderWait, o.Guard)
-	rt := &permitted{kind: kind, permit: p, owner: o.Owner, guard: o.Guard, observe: s.cfg.Observe, next: tr, tr: tr}
+	rt := &permitted{kind: kind, permit: p, owner: o.Owner, guard: o.Guard, observe: s.cfg.Observe, watch: &s.observers, next: tr, tr: tr}
 	redirect := o.Redirect
 	if redirect == nil {
 		redirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -332,6 +334,7 @@ type permitted struct {
 	owner    context.Context
 	guard    Guard
 	observe  func(*http.Request) error
+	watch    *observers
 	next     http.RoundTripper
 	tr       *http.Transport
 	released atomic.Bool
@@ -375,7 +378,7 @@ func (t *permitted) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 	}
-	resp, err := t.next.RoundTrip(out)
+	resp, err := t.watch.send(t.kind, out, t.next)
 	if err != nil {
 		stop()
 		withdrawn := pctx.Err() != nil

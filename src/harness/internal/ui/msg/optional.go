@@ -12,6 +12,7 @@ var optional = map[string][2]Key{
 	"x.worktree":              {FeatureGuideWorktree, FeatureGuideWorktreeDesc},
 	"x.webhook":               {FeatureGuideWebhook, FeatureGuideWebhookDesc},
 	"x.termtools":             {FeatureGuideTermtools, FeatureGuideTermtoolsDesc},
+	"x.inspect":               {FeatureGuideInspect, FeatureGuideInspectDesc},
 	"x.autoreview":            {FeatureGuideAutoreview, FeatureGuideAutoreviewDesc},
 	"x.session-recall":        {FeatureGuideSessionRecall, FeatureGuideSessionRecallDesc},
 	"x.timeline":              {FeatureGuideTimeline, FeatureGuideTimelineDesc},

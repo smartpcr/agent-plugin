@@ -56,6 +56,9 @@ var views = map[string]string{
 	"schedule.new":           "schedules",
 	"schedule.read":          "schedules",
 	"trajectory.open":        "trajectory",
+	"debug.index":            "inspector",
+	"debug.tree":             "inspector",
+	"debug.http":             "inspector",
 	"share.join":             "session", // an invitation: its page only moves on to the shared session and is not counted
 }
 

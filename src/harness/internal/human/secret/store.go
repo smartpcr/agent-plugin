@@ -332,6 +332,53 @@ func (n Snapshot) MaskString(text string) string {
 	return b.String()
 }
 
+// CutAt is for a text that breaks off, such as a prefix of a stream: the offset of
+// the first value of n, in any of its forms, that text ends within or with, and
+// len(text) when it ends in none. The length of a value does not matter: text need
+// not hold more than its start. Values that overlap that one belong to it, as in
+// MaskString.
+func (n Snapshot) CutAt(text string) int {
+	at := len(text)
+	for _, x := range n.needles() {
+		for _, f := range x.forms {
+			at = min(at, len(text)-startAtEnd(text, f.text))
+		}
+	}
+	for _, o := range slices.Backward(n.Occurrences(text)) {
+		if o.Offset < at && o.Offset+o.Length > at {
+			at = o.Offset
+		}
+	}
+	return at
+}
+
+// startAtEnd is the length of the longest start of v that text ends with, found in
+// one pass (Knuth, Morris and Pratt), since a text may repeat the start of v.
+func startAtEnd(text, v string) int {
+	v = v[:min(len(v), len(text))]
+	if v == "" {
+		return 0
+	}
+	shorter := make([]int, len(v)) // of v[:i+1], the longest start that it also ends with
+	next := func(k int, c byte) int {
+		for k > 0 && (k == len(v) || v[k] != c) {
+			k = shorter[k-1]
+		}
+		if v[k] == c {
+			k++
+		}
+		return k
+	}
+	for i := 1; i < len(v); i++ {
+		shorter[i] = next(shorter[i-1], v[i])
+	}
+	k := 0
+	for i := range len(text) {
+		k = next(k, text[i])
+	}
+	return k
+}
+
 // form is one spelling of a value.
 type form struct{ spelling, text string }
 

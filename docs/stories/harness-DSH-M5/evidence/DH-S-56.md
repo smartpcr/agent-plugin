@@ -2,14 +2,14 @@
 
 Closure status: open
 
-Evidence record of [impl.md DH-S-56](../../../harness/impl.md#dh-s-56), a build stage of story `harness:DSH-M5`; it closes with `--built`. Skeleton opened by implementation-plan Stage 1.2: no scenario has run, and nothing below is a record of a run. Format and outcome vocabulary: [README.md](README.md). Closure waits for DH-S-48 to close (D-M5-1).
+Evidence record of [impl.md DH-S-56](../../../harness/impl.md#dh-s-56), a build stage of story `harness:DSH-M5`; it closes with `--built`. Skeleton opened by implementation-plan Stage 1.2; steps 56.1 and 56.2 are built by implementation-plan Stage 9.1; no scenario has run, and nothing below is a record of a scenario run. Format and outcome vocabulary: [README.md](README.md). Closure waits for DH-S-48 to close (D-M5-1).
 
 ## Steps
 
 | Step | Deliverable | Commit | Notes |
 | --- | --- | --- | --- |
-| 56.1 | DH-D-XINSPECT-1 |  |  |
-| 56.2 | DH-D-XINSPECT-2 |  |  |
+| 56.1 | DH-D-XINSPECT-1 |  | `x/inspect` (`Snapshot`, `Recorder`, owner-only `/debug` routes), the observer seam in `util/egress`, and the default-off bundle `x.inspect.yml`. The log and statistics pages are step 56.3. |
+| 56.2 | DH-D-XINSPECT-2 |  | `x/inspect/profile`: seven kinds, local host only, 60 s maximum, its own switch, `enabled` on `x.inspect:profile`, off by default. |
 | 56.3 | DH-D-XINSPECT-3 |  |  |
 | 56.4 | DH-D-UIWORK-2 |  |  |
 | 56.5 | DH-D-UIWORK-3 |  |  |
@@ -34,6 +34,7 @@ A `later` row is authored by this stage and runs at its DH-S-58 step; its result
 
 | Step | Check | Seen | Operator | Commit | Label |
 | --- | --- | --- | --- | --- | --- |
+| 56.1 | Every credential is masked in the HTTP capture | `testdata/masked_capture.golden` read after `-update`: the `Authorization`, `Cookie` and `X-Api-Key` headers and the `api_key` and `token` query parameters each hold `***`, and no `cred-` string remains. JSON, form, multipart and XML bodies and the addresses in headers are checked as stored by `TestStoredBodyIsMaskedInItsFormat` and `TestStoredAddressHeaderIsMaskedByParameter`. Test data on loopback only. A built host's own keyed request is checked by `TestInspectListsAKeyedLoopbackModelRequest`, and in a real browser by DH-E-XINSPECT-1 at 58.15, both against a server of the test (P-283); no request to a vendor's endpoint has been looked at. | Engineer agent, Stage 9.1 |  | golden review |
 
 ## Owner defaults (M2-C-4)
 

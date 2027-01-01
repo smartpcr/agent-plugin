@@ -1,0 +1,105 @@
+{
+  "fiberId": 1,
+  "name": "root",
+  "state": "Active",
+  "provides": [
+    "logger"
+  ],
+  "effects": [
+    "ctx.Provide(\"logger\")",
+    "ctx.Use()"
+  ],
+  "children": [
+    {
+      "fiberId": 2,
+      "name": "LoaderService",
+      "state": "Active",
+      "provides": [
+        "loader"
+      ],
+      "effects": [
+        "loader/close",
+        "ctx.Provide(\"loader\")",
+        "loader/commit",
+        "ctx.OnConfig()",
+        "ctx.Use()",
+        "ctx.Use()",
+        "ctx.Use()"
+      ],
+      "children": [
+        {
+          "fiberId": 3,
+          "name": "group:tools",
+          "entry": "tools",
+          "state": "Active",
+          "effects": [
+            "loader/group",
+            "ctx.Use()",
+            "ctx.Use()"
+          ],
+          "children": [
+            {
+              "fiberId": 4,
+              "name": "part.ping",
+              "entry": "tools:ping",
+              "state": "Active",
+              "provides": [
+                "test.ping"
+              ],
+              "effects": [
+                "ping socket",
+                "ctx.Use()",
+                "ctx.Provide(\"test.ping\")"
+              ],
+              "children": [
+                {
+                  "fiberId": 5,
+                  "name": "ping worker",
+                  "entry": "tools:ping",
+                  "state": "Active"
+                }
+              ]
+            },
+            {
+              "fiberId": 6,
+              "name": "group:nested",
+              "entry": "tools:nested",
+              "state": "Active",
+              "effects": [
+                "loader/group",
+                "ctx.Use()"
+              ],
+              "children": [
+                {
+                  "fiberId": 7,
+                  "name": "part.user",
+                  "entry": "tools:nested:user",
+                  "state": "Active",
+                  "injects": [
+                    "test.ping"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "fiberId": 8,
+          "name": "part.wait",
+          "entry": "waiting",
+          "state": "Pending",
+          "injects": [
+            "test.missing"
+          ]
+        },
+        {
+          "fiberId": 9,
+          "name": "part.fail",
+          "entry": "broken",
+          "state": "Failed",
+          "err": "no such device"
+        }
+      ]
+    }
+  ]
+}

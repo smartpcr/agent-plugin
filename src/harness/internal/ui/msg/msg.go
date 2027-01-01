@@ -364,6 +364,8 @@ const (
 	ForgeCleanupRemoved                  Key = "forge.cleanup.removed"
 	FeatureGuideWebhook                  Key = "feature-guide.webhook"
 	FeatureGuideWebhookDesc              Key = "feature-guide.webhook.description"
+	FeatureGuideInspect                  Key = "feature-guide.inspect"
+	FeatureGuideInspectDesc              Key = "feature-guide.inspect.description"
 	FeatureGuideTermtools                Key = "feature-guide.termtools"
 	FeatureGuideTermtoolsDesc            Key = "feature-guide.termtools.description"
 	FeatureGuideAutoreview               Key = "feature-guide.autoreview"
@@ -1440,7 +1442,32 @@ const (
 	ShareEnded       Key = "share.ended"
 )
 
+// The owner's inspector (x/inspect, DH-D-XINSPECT-1).
+const (
+	InspectTitle          Key = "inspect.title"
+	InspectTree           Key = "inspect.tree"
+	InspectTreeInjects    Key = "inspect.tree.injects"
+	InspectTreeProvides   Key = "inspect.tree.provides"
+	InspectTreeEffects    Key = "inspect.tree.effects"
+	InspectTreeTruncated  Key = "inspect.tree.truncated"
+	InspectHTTP           Key = "inspect.http"
+	InspectHTTPNone       Key = "inspect.http.none"
+	InspectHTTPPending    Key = "inspect.http.pending"
+	InspectHTTPDropped    Key = "inspect.http.dropped"
+	InspectHTTPClear      Key = "inspect.http.clear"
+	InspectHTTPRequest    Key = "inspect.http.request"
+	InspectHTTPResponse   Key = "inspect.http.response"
+	InspectHTTPTruncated  Key = "inspect.http.truncated"
+	InspectProfile        Key = "inspect.profile"
+	InspectProfileKind    Key = "inspect.profile.kind"
+	InspectProfileSeconds Key = "inspect.profile.seconds"
+	InspectProfileTake    Key = "inspect.profile.take"
+)
+
 var keys = []Key{
+	InspectTitle, InspectTree, InspectTreeInjects, InspectTreeProvides, InspectTreeEffects, InspectTreeTruncated,
+	InspectHTTP, InspectHTTPNone, InspectHTTPPending, InspectHTTPDropped, InspectHTTPClear, InspectHTTPRequest, InspectHTTPResponse, InspectHTTPTruncated,
+	InspectProfile, InspectProfileKind, InspectProfileSeconds, InspectProfileTake, FeatureGuideInspect, FeatureGuideInspectDesc,
 	WebForgeryOrigin, WebForgeryToken, WebUploadNotMultipart, WebBodyUnreadable, WebBodyTooLarge,
 	WebFormNotURLEncoded, WebFormUnparsable, WebFormNoFields, WebResourceNotFound, WebHandlerTimeout,
 	WebSessionNotLive, WebSessionNoResume, WebSessionResumeFailed, WebDownloadPrecondition, WebDownloadRange,

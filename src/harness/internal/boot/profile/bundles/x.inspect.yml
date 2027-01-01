@@ -1,0 +1,29 @@
+# x.inspect: the owner's inspector (X3, DH-D-XINSPECT-1 and -2, C221 and C222), an
+# optional bundle (DH-ADR-BUNDLE-1): one group, disabled by default, that no shipped
+# profile stacks. A layer that stacks it and sets `disabled: false` on x.inspect
+# gives the owner pages under /debug: the component tree, and the outbound HTTP
+# exchanges with every credential masked before one is stored; bodies keeps a masked
+# prefix of each body too. The profiles have a switch of their own, `enabled: true`
+# in the config of x.inspect:profile, and are refused on a host other machines can
+# reach.
+- insert:
+    - id: x.inspect
+      group: true
+      disabled: true
+      children:
+        - id: tree
+          name: x.inspect.tree
+          config:
+            maxTreeNodes: 2048
+        - id: http
+          name: x.inspect.http
+          config:
+            maxExchanges: 2000
+            maxTotalBytes: 67108864
+            bodies: false
+            maxBodyBytes: 65536
+        - id: profile
+          name: x.inspect.profile
+          config:
+            enabled: false
+            maxSeconds: 60
