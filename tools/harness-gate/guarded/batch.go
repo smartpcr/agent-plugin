@@ -133,6 +133,7 @@ const M4Story = "harness:DSH-M4"
 var Batches = map[string]Batch{
 	"50.9":  batch509,
 	"50.9u": batch509u,
+	"56.10": batch5610,
 	"27.8": {
 		Step: "27.8", Story: M4Story, Stage: "DH-S-27",
 		IDs:         []string{"DH-E-FS-4", "DH-E-CLI-1", "DH-E-CLI-2", "DH-E-VIEW-2"},

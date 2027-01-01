@@ -1119,8 +1119,8 @@ func (h *handlers) verifyAttachment(rq *web.Request, at Attachments, ref string)
 }
 
 // openHeld reads the object ref names as the request's session holds it: an
-// upload of the session or, for the owner, an image one of its own tool results
-// carries (a screenshot, a rendered page), which no upload recorded. The first
+// upload of the session or, for the owner, an image one of its own messages carries
+// (a tool's screenshot, an imported question's), which no upload recorded. The first
 // read of such an image records it, so it is then staged and sent like an
 // upload. For a share viewer this adds nothing: session.attachment refuses it a
 // ref that no message carries.
@@ -1131,7 +1131,7 @@ func (h *handlers) openHeld(rq *web.Request, at Attachments, ref string) (io.Rea
 	if err == nil || !can || !herr.Has(err, blob.ReasonNotFound) || !rq.Principal().IsOwner() {
 		return body, err
 	}
-	carried, jerr := h.carriedByToolResult(ctx, sid, ref)
+	carried, jerr := h.carriedByMessage(ctx, sid, ref)
 	if jerr != nil {
 		return nil, jerr
 	}
@@ -1251,11 +1251,15 @@ func (h *handlers) namedByTranscript(ctx context.Context, sid session.ID, ref st
 	})
 }
 
-// carriedByToolResult reports whether a tool result in session sid's journal
-// carries ref as an image part. A result whose text only names the ref does
+// carriedByMessage reports whether a tool result or a user message in session
+// sid's journal carries ref as an image. One whose text only names the ref does
 // not: a tool prints what the model asks it to.
-func (h *handlers) carriedByToolResult(ctx context.Context, sid session.ID, ref string) (bool, error) {
+func (h *handlers) carriedByMessage(ctx context.Context, sid session.ID, ref string) (bool, error) {
 	return h.inJournal(ctx, sid, func(r store.Record) bool {
+		if r.Type == event.UserMessage.Name() {
+			p, err := event.UserMessage.Decode(r)
+			return err == nil && slices.ContainsFunc(p.Message.Blocks(), func(b vocab.Block) bool { return b.Image != nil && b.Image.Ref == ref })
+		}
 		if r.Type != event.ToolResult.Name() {
 			return false
 		}

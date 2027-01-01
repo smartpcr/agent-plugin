@@ -219,6 +219,7 @@ var SignIn = map[string]acceptance.Credential{
 	"DH-E-EXT-3":      acceptance.CredentialClaude,
 	"DH-E-XFORGE-4":   acceptance.CredentialClaude,
 	"DH-E-SUBAGENT-7": acceptance.CredentialClaude,
+	"DH-E-XINSPECT-4": acceptance.CredentialClaude,
 }
 
 // NoReplay maps a guarded scenario whose contract counts only a signed-in
@@ -226,9 +227,10 @@ var SignIn = map[string]acceptance.Credential{
 // closed before any scenario starts when an input selects the keyless replay
 // provider: a replay run of it is a diagnostic, never its guarded record.
 var NoReplay = map[string]string{
-	"DH-E-BOOT-3":    "harness:DSH-M4 e2e-scenarios.md batch 34.9: preflight model-route-claude-code, where a real model runs",
-	"DH-E-STORAGE-2": "harness:DSH-M4 e2e-scenarios.md DH-E-STORAGE-2: the fork answers through the signed-in route (no replay row counts)",
-	"DH-E-JOBS-2":    "harness:DSH-M4 e2e-scenarios.md DH-E-JOBS-2: the real-model reply to the message is recorded (no replay row counts)",
+	"DH-E-BOOT-3":     "harness:DSH-M4 e2e-scenarios.md batch 34.9: preflight model-route-claude-code, where a real model runs",
+	"DH-E-STORAGE-2":  "harness:DSH-M4 e2e-scenarios.md DH-E-STORAGE-2: the fork answers through the signed-in route (no replay row counts)",
+	"DH-E-JOBS-2":     "harness:DSH-M4 e2e-scenarios.md DH-E-JOBS-2: the real-model reply to the message is recorded (no replay row counts)",
+	"DH-E-XINSPECT-4": "harness:DSH-M5 e2e-scenarios.md batch 56.10: under D-M5-3 the model is reached through the signed-in Claude Code route",
 }
 
 // replayMarks are the input substrings that select the replay provider: the
@@ -270,6 +272,7 @@ var RoutePreflight = map[string]string{
 	"DH-E-XFORGE-1":   "claude-code",
 	"DH-E-XFORGE-4":   "claude-code",
 	"DH-E-SUBAGENT-7": "claude-code",
+	"DH-E-XINSPECT-4": "claude-code",
 }
 
 // The signed-in route preflight: the test, its file, and the variable that

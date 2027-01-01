@@ -3,6 +3,7 @@ package nav
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -153,6 +154,14 @@ type tree struct {
 
 	mu  sync.Mutex
 	reg *workspace.Registry
+	// logged is the title each session without a stored title row has in its log.
+	logged map[session.ID]loggedTitle
+}
+
+// loggedTitle is the newest title in the first head records of a log.
+type loggedTitle struct {
+	head event.Seq
+	text string
 }
 
 func (t *tree) sessions() (Lister, bool) {
@@ -179,7 +188,8 @@ var titleFold = title.TitleFold(title.Config{})
 
 // title is sid's title: the title service's for a session it has attached,
 // else the title fold's stored row at head, so a rename shows while the session
-// is live and after it closes. A session the service does not follow, an empty
+// is live and after it closes. A session no host has opened yet, as an imported
+// one, has no such row: its title is its log's. A session the service does not follow, an empty
 // log, or a session gone from the store (deleted since it was listed) has no
 // title and no error; any other failure to read it is an error.
 func (t *tree) title(ctx context.Context, sid session.ID, head event.Seq) (string, error) {
@@ -208,6 +218,49 @@ func (t *tree) title(ctx context.Context, sid session.ID, head event.Seq) (strin
 	if err != nil {
 		return "", err
 	}
-	v, _ := sviews.StoredState(titleFold, r.Header(), cps, head)
-	return v.Text, nil
+	v, at := sviews.StoredState(titleFold, r.Header(), cps, head)
+	if at.State != sviews.Pending {
+		return v.Text, nil
+	}
+	return t.titleInLog(ctx, r, sid, head)
+}
+
+// titleInLog is the text of the newest session/title among the first head records
+// of r, sid's log, "" for none. The list asks every Interval, so the log is read
+// once for each head.
+func (t *tree) titleInLog(ctx context.Context, r store.Reader, sid session.ID, head event.Seq) (string, error) {
+	t.mu.Lock()
+	known, ok := t.logged[sid]
+	t.mu.Unlock()
+	if ok && known.head == head {
+		return known.text, nil
+	}
+	const page = 256
+	text := ""
+	for end := head; end > 0 && text == ""; {
+		from := end - min(end, page)
+		recs, err := r.Read(ctx, from, int(end-from), store.ReadOptions{})
+		if err != nil {
+			return "", err
+		}
+		for _, rec := range slices.Backward(recs) {
+			if rec.Type != title.TitleType.Name() {
+				continue
+			}
+			p, err := title.TitleType.Decode(rec)
+			if err != nil {
+				return "", err
+			}
+			text = p.Title
+			break
+		}
+		end = from
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.logged == nil {
+		t.logged = map[session.ID]loggedTitle{}
+	}
+	t.logged[sid] = loggedTitle{head, text}
+	return text, nil
 }

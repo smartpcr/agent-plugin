@@ -1,0 +1,12 @@
+=== RUN   TestVendorChatExportIsImportedTwice
+    x_test.go:1: evidence: scratch home: "/s/home"
+    x_test.go:2: evidence: owner session list before: 4 sessions, sha256 9f2c
+    x_test.go:3: evidence: versions: Claude Code 2.1.346; Chromium 159.0.8154.59
+    x_test.go:4: evidence: conversations to import: 2
+    x_test.go:5: evidence: session list before the first import: ["ses_0"]
+    x_test.go:6: evidence: session list after the first import: ["ses_0","ses_1","ses_2"]
+    x_test.go:7: evidence: session list before the second import: ["ses_0","ses_1","ses_2"]
+    x_test.go:8: evidence: session list after the second import: ["ses_0","ses_1","ses_2"]
+    x_test.go:8: evidence: paths written by the imports: ["/s/home/sessions.db","/s/home/blobs/ab"]
+    x_test.go:9: evidence: owner session list after: 4 sessions, sha256 9f2c
+--- PASS: TestVendorChatExportIsImportedTwice (181.20s)

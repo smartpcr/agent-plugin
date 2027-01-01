@@ -189,50 +189,69 @@ func TestGuardedPreflightOutcomeReachesTheRecord(t *testing.T) {
 // batch's own label: its log calls, read from its source and printed as `go test`
 // prints them, leave the runner no listing to miss.
 func TestGuardedBatch509ScenariosLogTheirListings(t *testing.T) {
+	for _, name := range []string{"50.9", "50.9u"} {
+		b := guarded.Batches[name]
+		for id := range b.Listings {
+			s, out := scenarioLog(t, id)
+			g := &guardedRun{batch: &b, plan: acceptance.Plan{Scenarios: []acceptance.Scenario{s}}}
+			if err := g.listings(evidenceLines(out)); err != nil {
+				t.Errorf("%v; it logs:\n%s", err, out)
+			}
+		}
+	}
+}
+
+// scenarioLog finds scenario id and returns what its test's log calls print, read
+// from its source, as `go test` prints it with a 1 in the place of each value.
+func scenarioLog(t *testing.T, id string) (acceptance.Scenario, string) {
+	t.Helper()
 	root := filepath.Join("..", "..")
 	scenarios, err := acceptance.ScanScenarios(root, []string{filepath.Join(root, "src", "harness", "internal", "testkit", "scenarios")})
 	if err != nil {
 		t.Fatal(err)
 	}
+	i := slices.IndexFunc(scenarios, func(s acceptance.Scenario) bool { return s.ID == id })
+	if i < 0 {
+		t.Fatalf("%s has no scenario test", id)
+	}
+	s := scenarios[i]
+	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root, filepath.FromSlash(s.File)), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	verb := regexp.MustCompile(`%[+#]?[a-z]`)
-	for _, name := range []string{"50.9", "50.9u"} {
-		b := guarded.Batches[name]
-		for id := range b.Listings {
-			i := slices.IndexFunc(scenarios, func(s acceptance.Scenario) bool { return s.ID == id })
-			if i < 0 {
-				t.Errorf("%s has no scenario test", id)
-				continue
+	out := "=== RUN   " + s.Test + "\n"
+	for _, d := range f.Decls {
+		if fn, ok := d.(*ast.FuncDecl); !ok || fn.Name.Name != s.Test {
+			continue
+		}
+		ast.Inspect(d, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok || len(call.Args) == 0 {
+				return true
 			}
-			s := scenarios[i]
-			f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root, filepath.FromSlash(s.File)), nil, 0)
-			if err != nil {
-				t.Fatal(err)
+			fun, ok := call.Fun.(*ast.SelectorExpr)
+			format, lit := call.Args[0].(*ast.BasicLit)
+			if !ok || !lit || fun.Sel.Name != "Logf" {
+				return true
 			}
-			out := "=== RUN   " + s.Test + "\n"
-			for _, d := range f.Decls {
-				if fn, ok := d.(*ast.FuncDecl); !ok || fn.Name.Name != s.Test {
-					continue
-				}
-				ast.Inspect(d, func(n ast.Node) bool {
-					call, ok := n.(*ast.CallExpr)
-					if !ok || len(call.Args) == 0 {
-						return true
-					}
-					fun, ok := call.Fun.(*ast.SelectorExpr)
-					format, lit := call.Args[0].(*ast.BasicLit)
-					if !ok || !lit || fun.Sel.Name != "Logf" {
-						return true
-					}
-					if text, err := strconv.Unquote(format.Value); err == nil {
-						out += "    scenario_test.go:1: " + verb.ReplaceAllString(text, "1") + "\n"
-					}
-					return true
-				})
+			if text, err := strconv.Unquote(format.Value); err == nil {
+				out += "    scenario_test.go:1: " + verb.ReplaceAllString(text, "1") + "\n"
 			}
-			g := &guardedRun{batch: &b, plan: acceptance.Plan{Scenarios: []acceptance.Scenario{s}}}
-			if err := g.listings(evidenceLines(out)); err != nil {
-				t.Errorf("%v; it logs:\n%s", err, out)
-			}
+			return true
+		})
+	}
+	return s, out
+}
+
+// The scenario of step 56.10 logs each listing of its batch once, under the batch's
+// own label; the values a real run logs are held together by the batch's golden.
+func TestGuardedBatch5610ScenarioLogsItsListings(t *testing.T) {
+	const id = "DH-E-XINSPECT-4"
+	_, out := scenarioLog(t, id)
+	for _, label := range guarded.Batches["56.10"].Listings[id] {
+		if n := strings.Count(out, ": evidence: "+label+": "); n != 1 {
+			t.Errorf("%s logs %q %d times, want once", id, label, n)
 		}
 	}
 }

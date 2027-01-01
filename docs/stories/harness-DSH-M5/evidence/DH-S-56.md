@@ -17,7 +17,7 @@ Evidence record of [impl.md DH-S-56](../../../harness/impl.md#dh-s-56), a build 
 | 56.7 | DH-D-XINSPECT-5 |  | `internal/x/timeline/report`: off by default; the request is flushed before the model call and settled by one attempt; no report while no turn is open: the request is logged only at a head where a turn is open, and one whose turn ends before the provider is called settles `cancelled` unsent; the request logs where its reading ended (`to`) and the next window starts there; usage is billed in `tokenUsage`. The switch is a Live settings card. |
 | 56.8 | DH-D-XINSPECT-6 |  | Built in Stage 9.4: `x.recall.tools` in `src/harness/internal/x/recall`, bundle `x.session-recall`, off by default; DH-T-XINSPECT-11 is that package's tests and, for the keyless replay, `TestReleaseRecallInKeylessReplay` in `internal/boot/builtin`. `DH-E-XINSPECT-3` is authored, not run |
 | 56.9 | DH-D-XINSPECT-7 |  |  |
-| 56.10 | -- |  |  |
+| 56.10 | -- |  | Authored in Stage 9.6, not run: `DH-E-XINSPECT-4` and guarded batch 56.10 (`tools/harness-gate/guarded/dhs56.go`, WSL only). The scenario imports with `dsh import chat`; the web upload form that its steps (2) and (6) name is not built. |
 
 ## Scenarios
 

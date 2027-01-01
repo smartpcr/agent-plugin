@@ -122,7 +122,8 @@ var perRepository = [][2]string{{ListWorktreesBefore, ListWorktreesAfter}, {List
 // any listing owes them all, and each repository it lists before or after owes
 // both listings of both pairs (perRepository), the after ones equal to the before
 // ones but for what a ListLeftBehind line explains: one repository's cleanup never
-// stands for another's.
+// stands for another's. The lists of a twice-imported export are held to each other
+// too (importFaults).
 func (b Batch) MissingListings(id, test string, lines []string) []string {
 	want := b.Listings[id]
 	got := map[string]map[string][]string{} // what each test logged, by listing
@@ -156,6 +157,7 @@ func (b Batch) MissingListings(id, test string, lines []string) []string {
 			}
 		}
 		missing = append(missing, unpaired(want, got[by], of)...)
+		missing = append(missing, importFaults(want, got[by], of)...)
 	}
 	return missing
 }

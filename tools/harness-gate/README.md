@@ -883,6 +883,16 @@ judges it per stage and run kind, so `m5stage.go` dispatches its commands first.
   authority there for the run. The scenario puts a forwarding proxy of its own before that
   one, which reads from the system (`/proc`, or `netstat` and `tasklist`) which program
   sent each request to a code host. The scenario signs `gh` out and in again.
+- `guarded --batch 56.10` runs `DH-E-XINSPECT-4` in WSL only. It needs
+  `DSH_VENDOR_CHAT_EXPORT`, the path of a real vendor chat export: unset, or not a
+  file that opens as a ZIP, it ends `dropped (environment unavailable:
+  vendor-chat-export)` and imports nothing. The scenario logs the scratch home's session
+  list before and after each of the two imports, every path the imports wrote, and the
+  owner's session list before and after as a count and a hash. The gate fails the batch
+  when the first import adds another number of sessions than the archive has
+  conversations, the second changes the list, a path lies outside the scratch home, or
+  the owner's list changed. The record holds ids and counts, no title, text or path of
+  the archive. The person who provided the archive deletes it after the run.
 - The evidence lint fails a record line holding a secret shape
   (`acceptance/secretscan.go`; named by line, never by value) and a row that ran
   outside the gate venue without a `Versions` (or `External versions`) and an

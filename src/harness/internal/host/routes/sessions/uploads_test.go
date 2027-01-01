@@ -249,9 +249,10 @@ func TestUploadIsReferencedOnlyOnceSent(t *testing.T) {
 }
 
 // An image a tool returned as an image part (read_image, a screenshot, an
-// office render) was never uploaded, yet the page's gallery draws it and its
-// URL answers the stored bytes. The ref stays unknown through another session,
-// and one a result only names in its text is unknown too.
+// office render), or one an imported question carries as a block, was never
+// uploaded, yet the page's gallery draws it and its URL answers the stored bytes.
+// The ref stays unknown through another session, and one a message only names in
+// its text is unknown too.
 func TestToolResultImageIsDrawnAndServed(t *testing.T) {
 	l := home.New(t.TempDir())
 	if err := home.Ensure(l); err != nil {
@@ -274,8 +275,13 @@ func TestToolResultImageIsDrawnAndServed(t *testing.T) {
 	use := must(vocab.RestoreMessage("a2", vocab.RoleAssistant, nil, vocab.ToolUseBlock("c1", "read_image", json.RawMessage(`{}`))))
 	result := must(vocab.RestoreMessage("t1", vocab.RoleTool, nil, vocab.ToolResultBlock("c1", false,
 		vocab.TextPart("[secret.txt](dsh-attachment:"+named+")"), vocab.ImagePart(shot.MediaType, ref))))
+	photo := must(as.SaveImage(bg, "photo.png", bytes.NewReader(pngOf(t, 6, 6)), attachments.DefaultImageLimits))
+	imported := photo.Ref.String()
+	question := must(vocab.RestoreMessage("u2", vocab.RoleUser, nil, vocab.ImageBlock(photo.MediaType, imported),
+		vocab.TextBlock("[secret.txt](dsh-attachment:"+named+")")))
 	must(h.AppendGroup(bg, []event.Draft{
 		must(event.TurnStartType.Draft(event.TurnStart{Turn: 2})),
+		must(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: question})),
 		must(event.StepStartType.Draft(event.StepStart{Turn: 2, Step: 1})),
 		must(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: use})),
 		must(event.ToolCall.Draft(event.ToolCallPayload{CallID: "c1", Name: "read_image", Arguments: `{}`})),
@@ -302,13 +308,17 @@ func TestToolResultImageIsDrawnAndServed(t *testing.T) {
 	}
 
 	page := get("/sessions/s1").Body.String()
-	_, src, ok := strings.Cut(page, `<img class="fa-thumb" src="`)
-	if !ok {
-		t.Fatalf("the page draws no gallery image:\n%s", page)
+	src, own := "/sessions/s1/attachments/"+ref, "/sessions/s1/attachments/"+imported
+	for _, want := range []string{src, own} {
+		if !strings.Contains(page, `<img class="fa-thumb" src="`+want+`"`) {
+			t.Fatalf("the page draws no gallery image %s:\n%s", want, page)
+		}
 	}
-	src, _, _ = strings.Cut(src, `"`)
-	if want := "/sessions/s1/attachments/" + ref; src != want {
-		t.Fatalf("the gallery image is %q, want %q", src, want)
+	if rec := get("/sessions/s2/attachments/" + imported); rec.Code != http.StatusNotFound {
+		t.Fatalf("the question's image through s2: %d, want 404", rec.Code)
+	}
+	if rec := get(own); rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), pngOf(t, 6, 6)) {
+		t.Fatalf("the question's image: %d, %d bytes", rec.Code, rec.Body.Len())
 	}
 	if rec := get("/sessions/s2/attachments/" + ref); rec.Code != http.StatusNotFound {
 		t.Fatalf("through s2: %d, want 404", rec.Code)
