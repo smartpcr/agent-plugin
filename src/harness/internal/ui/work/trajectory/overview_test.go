@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -191,6 +192,59 @@ func TestOverviewTimesRequestsWithoutAMessage(t *testing.T) {
 	if code, page := get("/sessions/s1/trajectory?at=2"); code != http.StatusOK || strings.Count(page, `data-record="`) != 1 {
 		t.Errorf("the page at the failed try = %d, want the answer as its one row\n%s", code, page)
 	}
+}
+
+// What is logged while no turn is open is drawn too: before the first turn, between two
+// and after the last, in the whole and in a part that holds nothing else.
+func TestOverviewDrawsWhatIsLoggedBetweenTurns(t *testing.T) {
+	now := int64(1000)
+	q, put := openAt(t, func() int64 { return now })
+	idle := func(at int64) {
+		t.Helper()
+		now = at
+		put(compact.StartType.Draft(compact.Start{ID: fmt.Sprint("compaction-", at)}))
+	}
+	turn := func(n int, at int64) {
+		t.Helper()
+		now = at
+		put(event.TurnStartType.Draft(event.TurnStart{Turn: n}))
+		put(event.StepStartType.Draft(event.StepStart{Turn: n, Step: 1}))
+		now += 100
+		put(answer(t, 1, event.Timing{Start: at, End: now}))
+		put(event.StepEndType.Draft(event.StepEnd{Turn: n, Step: 1}))
+		put(event.TurnEndType.Draft(event.TurnEnd{Turn: n, Reason: event.Reason{Kind: event.ReasonCompleted}}))
+	}
+	r := reader(q, 0)
+	check := func(name string, from, to int64, marks, bands string) {
+		t.Helper()
+		o := must[trajectory.Overview](t)(r.Overview(t.Context(), "s1", from, to))
+		var gotMarks, gotBands []string
+		for _, m := range o.Marks {
+			gotMarks = append(gotMarks, fmt.Sprintf("%s@%d.%d", m.ID, m.Turn, m.Step))
+		}
+		for _, b := range append(o.Turns, o.Steps...) {
+			gotBands = append(gotBands, fmt.Sprintf("%d.%d:%d-%d", b.Turn, b.Step, b.From, b.To))
+		}
+		if got := strings.Join(gotMarks, " "); got != marks {
+			t.Errorf("%s: the marks are %q, want %q", name, got, marks)
+		}
+		if got := strings.Join(gotBands, " "); got != bands {
+			t.Errorf("%s: the bands are %q, want %q", name, got, bands)
+		}
+	}
+
+	idle(1000)
+	check("no turn yet", 0, 0, "compaction:0@0.0", "")
+	turn(1, 1100)
+	idle(1300)
+	turn(2, 1400)
+	idle(1600)
+	check("the whole", 0, 0, "compaction:0@0.0 assistant:3@1.1 compaction:6@1.0 assistant:9@2.1 compaction:12@2.0",
+		"1.0:1100-1200 2.0:1400-1500 1.1:1100-1200 2.1:1400-1500")
+	check("before the first turn", 1000, 1050, "compaction:0@0.0", "")
+	check("between the turns", 1250, 1350, "compaction:6@1.0", "")
+	check("after the last turn", 1550, 1600, "compaction:12@2.0", "")
+	check("the first turn and what follows it", 1100, 1300, "assistant:3@1.1 compaction:6@1.0", "1.0:1100-1200 1.1:1100-1200")
 }
 
 // turns is an empty session s1, and what opens its turn n and what answers and settles

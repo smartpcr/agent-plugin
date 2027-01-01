@@ -54,9 +54,10 @@ type Overview struct {
 	Head event.Seq
 }
 
-// Overview reads the turns that touch [from, to], in unix ms, a bounded window at a
-// time and keeps only their marks; a to of 0 is the session's end. The first look at
-// the log says where it ends and what its turns are, and the later ones do not move that.
+// Overview reads the turns, and the idle stretches around them, that touch [from, to],
+// in unix ms, a bounded window at a time and keeps only their marks; a to of 0 is the
+// session's end. The first look at the log says where it ends and what its turns are,
+// and the later ones do not move that.
 func (r Reader) Overview(ctx context.Context, sid session.ID, from, to int64) (Overview, error) {
 	r.Limit = query.MaxWindow
 	first, err := r.observe(ctx, sid, 0, 1)
@@ -77,35 +78,57 @@ func (r Reader) Overview(ctx context.Context, sid session.ID, from, to int64) (O
 		o.To = min(to, o.End)
 	}
 	o.To = max(o.To, o.From)
-	for i, t := range turns {
-		at, stop, end := t.Start, head, o.End
+	// What is read is one run of events, from the first stretch that touches the part to
+	// the last: a call and its result are never read apart.
+	at, stop := head, event.Seq(0)
+	touch := func(first, next event.Seq, start, end int64) bool {
+		if first >= next || end < o.From || start > o.To {
+			return false
+		}
+		at, stop = min(at, first), max(stop, next)
+		return true
+	}
+	idle, idleAt := event.Seq(0), o.Start
+	for _, t := range turns {
+		touch(idle, t.Start, idleAt, t.StartAt)
+		next, end := head, o.End
 		if t.Settled {
-			stop, end = t.End+1, t.EndAt
+			next, end = t.End+1, t.EndAt
 		}
-		if i == 0 {
-			at = 0
+		if touch(t.Start, next, t.StartAt, end) {
+			o.Turns = append(o.Turns, Band{Turn: t.Turn, From: t.StartAt, To: end})
 		}
-		if end < o.From || i > 0 && t.StartAt > o.To {
-			continue
+		idle, idleAt = next, end
+	}
+	touch(idle, head, idleAt, o.End)
+	opened := 0
+	for at < stop {
+		w, err := r.After(ctx, sid, at)
+		if err != nil {
+			return Overview{}, err
 		}
-		o.Turns = append(o.Turns, Band{Turn: t.Turn, From: t.StartAt, To: end})
-		for at < stop {
-			w, err := r.After(ctx, sid, at)
-			if err != nil {
-				return Overview{}, err
-			}
-			recs := append(w.Records, w.attempts...)
-			slices.SortStableFunc(recs, func(a, b Record) int { return cmp.Compare(a.Seq, b.Seq) })
-			for _, rec := range recs {
-				if rec.Seq < stop {
-					o.add(rec)
-				}
-			}
-			if !w.More || w.Next <= at {
+		recs := append(w.Records, w.attempts...)
+		slices.SortStableFunc(recs, func(a, b Record) int { return cmp.Compare(a.Seq, b.Seq) })
+		for _, rec := range recs {
+			if rec.Seq >= stop {
 				break
 			}
-			at = w.Next
+			for opened < len(turns) && turns[opened].Start <= rec.Seq {
+				opened++
+			}
+			// A record logged after its turn settled is of that turn, as the list has it,
+			// but of none of its steps: a step's band does not reach over idle time.
+			if opened > 0 {
+				if t := turns[opened-1]; t.Settled && rec.Seq > t.End {
+					rec.Turn, rec.Step = t.Turn, 0
+				}
+			}
+			o.add(rec)
 		}
+		if !w.More || w.Next <= at {
+			break
+		}
+		at = w.Next
 	}
 	o.merge()
 	return o, nil
