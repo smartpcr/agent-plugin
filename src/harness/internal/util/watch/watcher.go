@@ -43,6 +43,7 @@ type watch struct {
 
 	dirs     map[string]bool
 	last     snap
+	read     map[string]entryRead // what the latest snapshot read of each entry (see snapshot)
 	startErr error
 	pending  bool
 	every    time.Duration
@@ -378,6 +379,9 @@ func (a snap) same(b snap) bool {
 func (w *watch) snapshot() snap {
 	t := w.t.Path
 	info, err := os.Stat(t)
+	if err != nil || !info.IsDir() {
+		w.read = nil // a directory made here later starts afresh
+	}
 	if err != nil {
 		return snap{}
 	}
@@ -394,6 +398,7 @@ func (w *watch) snapshot() snap {
 		s.v.ID = id
 	}
 	h := fnv.New64a()
+	read := map[string]entryRead{}
 	var walk func(dir string, depth int)
 	walk = func(dir string, depth int) {
 		entries, _ := os.ReadDir(dir)
@@ -402,22 +407,37 @@ func (w *watch) snapshot() snap {
 				s.n++
 			}
 			h.Write([]byte(e.Name()))
+			p := filepath.Join(dir, e.Name())
+			// An entry that is listed but cannot be read right now keeps what was
+			// last read of it: being unreadable is not itself a change, as for a
+			// file target (see same). On Windows a file deleted while another
+			// program holds it open stays listed, delete pending and unreadable,
+			// until that program closes it; reporting that as a change and then the
+			// name going as another would be two notices for one removal. A real
+			// change is seen once the entry can be read again or its name goes.
+			prev, cur := w.read[p], entryRead{}
 			// The entry's identity: an atomic replace that keeps the size and
-			// restores the time is still a new file. An entry that cannot be
-			// opened right now hashes as unknown; that passes once it settles back.
-			if id, err := fsx.ID(filepath.Join(dir, e.Name())); err == nil {
+			// restores the time is still a new file. An entry never read hashes as
+			// unknown.
+			if id, err := fsx.ID(p); err == nil {
+				cur.id, cur.idOK = id, true
+			} else if prev.idOK {
+				cur.id, cur.idOK = prev.id, true
+			}
+			if cur.idOK {
 				h.Write([]byte{0})
-				h.Write(strconv.AppendUint(nil, id.Dev, 10))
+				h.Write(strconv.AppendUint(nil, cur.id.Dev, 10))
 				h.Write([]byte{':'})
-				h.Write(strconv.AppendUint(nil, id.Ino, 10))
+				h.Write(strconv.AppendUint(nil, cur.id.Ino, 10))
 			} else {
 				h.Write([]byte{0, '?'})
 			}
 			if e.IsDir() {
+				read[p] = cur
 				h.Write([]byte{0, 'd'})
 				if depth < w.t.Depth {
 					h.Write([]byte{'{'})
-					walk(filepath.Join(dir, e.Name()), depth+1)
+					walk(p, depth+1)
 					h.Write([]byte{'}'})
 				}
 				continue
@@ -425,19 +445,34 @@ func (w *watch) snapshot() snap {
 			h.Write([]byte{0, 'f'})
 			// Stat the entry itself: on Windows the directory listing's sizes and
 			// times are updated lazily, so they can move after a change settled.
-			fi, err := os.Lstat(filepath.Join(dir, e.Name()))
-			if err != nil {
-				fi, err = e.Info()
+			// The listing is the last resort, for an entry never read.
+			if fi, err := os.Lstat(p); err == nil {
+				cur.size, cur.mod, cur.metaOK = fi.Size(), fi.ModTime().UnixNano(), true
+			} else if prev.metaOK {
+				cur.size, cur.mod, cur.metaOK = prev.size, prev.mod, true
+			} else if fi, err := e.Info(); err == nil {
+				cur.size, cur.mod, cur.metaOK = fi.Size(), fi.ModTime().UnixNano(), true
 			}
-			if err == nil {
-				h.Write(strconv.AppendInt(nil, fi.Size(), 10))
+			read[p] = cur
+			if cur.metaOK {
+				h.Write(strconv.AppendInt(nil, cur.size, 10))
 				h.Write([]byte{':'})
-				h.Write(strconv.AppendInt(nil, fi.ModTime().UnixNano(), 10))
+				h.Write(strconv.AppendInt(nil, cur.mod, 10))
 			}
 			h.Write([]byte{0})
 		}
 	}
 	walk(t, 0)
+	w.read = read
 	s.sum = h.Sum64()
 	return s
+}
+
+// entryRead is what a snapshot read of one entry of a watched directory: its
+// identity and, for a file, its size and modification time, each when known.
+type entryRead struct {
+	id        fsx.FileID
+	idOK      bool
+	size, mod int64
+	metaOK    bool
 }
