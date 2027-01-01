@@ -49,23 +49,26 @@ type Overview struct {
 	Marks                []Mark
 	Turns, Steps         []Band
 	Model, Tools         int64
-	// Head is the next event of the log this was read from.
+	// Head is the next event of the log this was read up to. Every event before it is
+	// drawn; one that lands while it is read may not be.
 	Head event.Seq
 }
 
 // Overview reads the turns that touch [from, to], in unix ms, a bounded window at a
-// time and keeps only their marks; a to of 0 is the session's end.
+// time and keeps only their marks; a to of 0 is the session's end. The first look at
+// the log says where it ends and what its turns are, and the later ones do not move that.
 func (r Reader) Overview(ctx context.Context, sid session.ID, from, to int64) (Overview, error) {
 	r.Limit = query.MaxWindow
 	first, err := r.observe(ctx, sid, 0, 1)
 	if err != nil || len(first.Events) == 0 {
 		return Overview{Head: first.Head}, err
 	}
-	last, err := r.observe(ctx, sid, first.Head-1, 1)
+	head, turns := first.Head, first.Views.Turns.Turns
+	last, err := r.observe(ctx, sid, head-1, 1)
 	if err != nil {
 		return Overview{}, err
 	}
-	o := Overview{Start: first.Events[0].Time, End: first.Events[0].Time, Head: last.Head}
+	o := Overview{Start: first.Events[0].Time, End: first.Events[0].Time, Head: head}
 	if len(last.Events) > 0 {
 		o.End = max(o.End, last.Events[0].Time)
 	}
@@ -74,8 +77,8 @@ func (r Reader) Overview(ctx context.Context, sid session.ID, from, to int64) (O
 		o.To = min(to, o.End)
 	}
 	o.To = max(o.To, o.From)
-	for i, t := range last.Views.Turns.Turns {
-		at, stop, end := t.Start, last.Head, o.End
+	for i, t := range turns {
+		at, stop, end := t.Start, head, o.End
 		if t.Settled {
 			stop, end = t.End+1, t.EndAt
 		}

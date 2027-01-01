@@ -193,22 +193,32 @@ func TestOverviewTimesRequestsWithoutAMessage(t *testing.T) {
 	}
 }
 
+// turns is an empty session s1, and what opens its turn n and what answers and settles
+// it 100 ms later. The log's clock starts at 1000.
+func turns(t *testing.T) (q *query.Service, begin func(n int), finish func(n, input int)) {
+	t.Helper()
+	now := int64(1000)
+	q, put := openAt(t, func() int64 { return now })
+	return q, func(n int) {
+			t.Helper()
+			put(event.TurnStartType.Draft(event.TurnStart{Turn: n}))
+			put(event.StepStartType.Draft(event.StepStart{Turn: n, Step: 1}))
+		}, func(n, input int) {
+			t.Helper()
+			start := now
+			now += 100
+			put(answer(t, input, event.Timing{Start: start, End: now}))
+			put(event.StepEndType.Draft(event.StepEnd{Turn: n, Step: 1}))
+			put(event.TurnEndType.Draft(event.TurnEnd{Turn: n, Reason: event.Reason{Kind: event.ReasonCompleted}}))
+		}
+}
+
 // A session at rest may go on: the strip and the totals of the whole, and the totals
 // over a part, are drawn again once the log has grown, and not before.
 func TestOverviewGoesOnWithTheSession(t *testing.T) {
-	now := int64(1000)
-	q, put := openAt(t, func() int64 { return now })
+	q, begin, finish := turns(t)
 	get := serve(t, reader(q, 0))
-	turn := func(n, input int) {
-		t.Helper()
-		start := now
-		put(event.TurnStartType.Draft(event.TurnStart{Turn: n}))
-		put(event.StepStartType.Draft(event.StepStart{Turn: n, Step: 1}))
-		now += 100
-		put(answer(t, input, event.Timing{Start: start, End: now}))
-		put(event.StepEndType.Draft(event.StepEnd{Turn: n, Step: 1}))
-		put(event.TurnEndType.Draft(event.TurnEnd{Turn: n, Reason: event.Reason{Kind: event.ReasonCompleted}}))
-	}
+	turn := func(n, input int) { t.Helper(); begin(n); finish(n, input) }
 	const path = "/sessions/s1/trajectory/overview"
 	_, empty := get(path)
 	turn(1, 11)
@@ -237,6 +247,64 @@ func TestOverviewGoesOnWithTheSession(t *testing.T) {
 	}
 	if code, _ := get(path + "?seen=x"); code != http.StatusBadRequest {
 		t.Errorf("?seen=x = %d, want 400", code)
+	}
+}
+
+// The strip is read in several looks at the log. Whichever of them the last events of
+// a session land before, the strip names no head it has not drawn: asked for again
+// until there is nothing new, it is the strip a new page draws.
+func TestOverviewMissesNothingThatLandsWhileItIsRead(t *testing.T) {
+	const path = "/sessions/s1/trajectory/overview"
+	type session struct {
+		begin  func(n int)
+		finish func(n, input int)
+	}
+	for name, c := range map[string]struct{ before, landing func(session) }{
+		"the first turn":      {func(session) {}, func(s session) { s.begin(1); s.finish(1, 11) }},
+		"another turn":        {func(s session) { s.begin(1); s.finish(1, 11) }, func(s session) { s.begin(2); s.finish(2, 22) }},
+		"the rest of a turn":  {func(s session) { s.begin(1) }, func(s session) { s.finish(1, 11) }},
+		"the rest and a turn": {func(s session) { s.begin(1) }, func(s session) { s.finish(1, 11); s.begin(2); s.finish(2, 22) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for at := 1; ; at++ {
+				var s session
+				q, begin, finish := turns(t)
+				s.begin, s.finish = begin, finish
+				c.before(s)
+				looks, landed := 0, false
+				r := reader(nil, 0)
+				r.Query = func() (*query.Service, bool) {
+					if looks++; looks == at {
+						landed = true
+						c.landing(s)
+					}
+					return q, true
+				}
+				get := serve(t, r)
+				code, drawn := get(path)
+				if !landed {
+					if at < 3 {
+						t.Fatalf("the strip is read in %d looks, want two or more", at-1)
+					}
+					return
+				}
+				for polls := 0; code == http.StatusOK; polls++ {
+					if polls > 2 {
+						t.Fatalf("before look %d: a session at rest is drawn again and again\n%s", at, drawn)
+					}
+					var body string
+					if code, body = get(refreshOf(t, drawn)); code == http.StatusOK {
+						drawn = body
+					}
+				}
+				if code != http.StatusNoContent {
+					t.Fatalf("before look %d: the strip answers %d", at, code)
+				}
+				if _, fresh := get(path); drawn != fresh {
+					t.Errorf("before look %d: the strip stays at\n%s\na new page draws\n%s", at, drawn, fresh)
+				}
+			}
+		})
 	}
 }
 
