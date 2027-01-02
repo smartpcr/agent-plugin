@@ -103,7 +103,8 @@ func TestVendorChatExportIsImportedTwice(t *testing.T) {
 		m5Preflight(t, svcVendorChatExport, err)
 		drive := m5Chromium(t, s)
 		model := claudeCodeRoute.model(t)
-		t.Logf("evidence: conversations to import: %s", chatJSON(e))
+		entries, want := chatSessionsOf(e)
+		t.Logf("evidence: conversations to import: %s", chatJSON(entries))
 		t.Logf("evidence: conversations skipped: %s", chatJSON(append([]chatSkip{}, plan.Skipped...)))
 		t.Logf("evidence: conversations left out by the limit: %d", plan.OmittedByLimit)
 		t.Logf("evidence: conversations opened: %s", chatJSON(choice))
@@ -119,16 +120,15 @@ func TestVendorChatExportIsImportedTwice(t *testing.T) {
 			web.submit(t, archive, workspace)
 			first = web.result(t)
 		})
-		first.check(t, "the first import", plan, len(e), 0)
+		first.check(t, "the first import", plan, want, 0)
 		all := chatSessions(t, s, one.dir)
 		one.AfterFirst = chatIDs(all)
-		if len(one.BeforeFirst) != 0 || !slices.Equal(one.AfterFirst, slices.Sorted(slices.Values(first.Sessions))) {
-			t.Fatalf("the list went from %d to %d sessions, which are not the %d the page names", len(one.BeforeFirst), len(all), len(first.Sessions))
+		if len(one.BeforeFirst) != 0 || !slices.Equal(one.AfterFirst, want) {
+			t.Fatalf("the list went from %d to %d sessions, which are not those of the %d conversations to import", len(one.BeforeFirst), len(all), len(e))
 		}
-		// Both the plan and the page list the conversations in the order imported.
 		sessions, titles := map[string]string{}, map[string]string{} // by conversation
-		for i, c := range plan.Conversations {
-			id := first.Sessions[i]
+		for _, c := range e {
+			id := c.session()
 			sessions[c.Conversation], titles[c.Conversation] = id, c.Title
 			at := slices.IndexFunc(all, func(x chatSession) bool { return x.ID == id })
 			if x := export[c.Conversation]; !x.Times[all[at].CreatedAt.UnixMilli()] {
@@ -197,7 +197,7 @@ func TestVendorChatExportIsImportedTwice(t *testing.T) {
 				t.Fatal(chatEnded)
 			}
 			try := newHome(fmt.Sprintf("try %d", n))
-			chatKilled(t, s, drive, model, try, archive, plan, all)
+			chatKilled(t, s, drive, model, try, archive, plan, want, all)
 			record(try)
 			if try.Outcome == chatCounted {
 				break
@@ -223,8 +223,9 @@ const (
 	chatTries   = 3
 )
 
-// chatHome is the record's entry of an import home. Its lists are session ids; Staging
-// is what the staging folder held between the kill and the restart.
+// chatHome is the record's entry of an import home. Its lists are session ids, AfterFirst
+// of a killed import taken between the kill and the restart, as is Staging, what the
+// staging folder held.
 type chatHome struct {
 	dir          string
 	Path         string   `json:"path"`
@@ -395,8 +396,9 @@ func chatUnion(a, b []string) []string {
 
 // chatKilled is one try of step (6) on the new home try, whose entry it completes: a
 // form import whose host is killed part-way, the restart, and the import of the rest.
-// all is the list of the undisturbed import, whose sessions have the same ids.
-func chatKilled(t *testing.T, s *scenario.S, c *chromium, model string, try *chatHome, archive string, plan chatPlan, all []chatSession) {
+// want is the sessions of E and all their list after the undisturbed import, whose
+// sessions have the same ids.
+func chatKilled(t *testing.T, s *scenario.S, c *chromium, model string, try *chatHome, archive string, plan chatPlan, want []string, all []chatSession) {
 	t.Helper()
 	try.BeforeFirst = chatIDs(chatSessions(t, s, try.dir))
 	staged := func() []string {
@@ -414,13 +416,33 @@ func chatKilled(t *testing.T, s *scenario.S, c *chromium, model string, try *cha
 		web := chatWeb(t, s, c, model, try.dir, env)
 		workspace := web.workspace(t, s.Workspace)
 		web.submit(t, archive, workspace)
-		partly := web.partly(t, len(plan.Skipped))
+		partly, err := web.moved(t).partly(len(want))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !partly {
+			web.result(t).check(t, "the import that ended before the kill", plan, want, 0)
+			web.leave(t)
+			web.stop()
+			try.Outcome, try.AfterFirst = chatNoKill, chatIDs(chatSessions(t, s, try.dir))
+			return
+		}
 		web.kill(t)
 		try.Staging = staged()
 		web.leave(t)
-		if left := chatSessions(t, s, try.dir); !partly || len(left) >= len(all) {
-			try.Outcome, try.AfterFirst = chatNoKill, chatIDs(left)
+		killed := chatSessions(t, s, try.dir)
+		try.AfterFirst = chatIDs(killed)
+		if slices.Equal(try.AfterFirst, want) {
+			try.Outcome = chatNoKill
 			return
+		}
+		if len(killed) == 0 || len(killed) >= len(all) {
+			t.Fatalf("the killed import left %d of %d sessions, want some and not all", len(killed), len(all))
+		}
+		for _, x := range killed {
+			if !slices.Contains(all, x) {
+				t.Errorf("the killed import left session %s with %d events, not whole", x.ID, x.Events)
+			}
 		}
 		if len(try.Staging) != 1 {
 			t.Errorf("the killed import left %d staging files, want its own", len(try.Staging))
@@ -429,13 +451,8 @@ func chatKilled(t *testing.T, s *scenario.S, c *chromium, model string, try *cha
 		web = chatWeb(t, s, c, model, try.dir, env)
 		left := chatSessions(t, s, try.dir)
 		try.AfterRestart = chatIDs(left)
-		if len(left) == 0 || len(left) >= len(all) {
-			t.Fatalf("after the restart the home has %d of %d sessions, want some and not all", len(left), len(all))
-		}
-		for _, x := range left {
-			if !slices.Contains(all, x) {
-				t.Errorf("the killed import left session %s with %d events, not whole", x.ID, x.Events)
-			}
+		if !slices.Equal(left, killed) {
+			t.Errorf("the restart changed the %d sessions of the killed import, or their events, to %d", len(killed), len(left))
 		}
 		if got := staged(); len(got) != 0 {
 			t.Errorf("the restarted host left %d staging files", len(got))
@@ -443,7 +460,7 @@ func chatKilled(t *testing.T, s *scenario.S, c *chromium, model string, try *cha
 		try.BeforeSecond = try.AfterRestart
 		web.submit(t, archive, workspace)
 		rest := web.result(t)
-		rest.check(t, "the import after the kill", plan, len(all)-len(left), len(left))
+		rest.check(t, "the import after the kill", plan, slices.DeleteFunc(slices.Clone(want), func(id string) bool { return slices.Contains(try.AfterRestart, id) }), len(left))
 		got := chatSessions(t, s, try.dir)
 		try.AfterSecond = chatIDs(got)
 		if !slices.Equal(got, all) {

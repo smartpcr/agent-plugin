@@ -2,7 +2,9 @@
 
 Closure status: open
 
-Evidence record of [impl.md DH-S-56](../../../harness/impl.md#dh-s-56), a build stage of story `harness:DSH-M5`; it closes with `--built`. Skeleton opened by implementation-plan Stage 1.2; steps 56.1 and 56.2 are built by implementation-plan Stage 9.1, and steps 56.3 to 56.5 by Stage 9.2; no scenario has run, and nothing below is a record of a scenario run. Format and outcome vocabulary: [README.md](README.md). Closure waits for DH-S-48 to close (D-M5-1).
+Run kind: rehearsal
+
+Evidence record of [impl.md DH-S-56](../../../harness/impl.md#dh-s-56), a build stage of story `harness:DSH-M5`; it closes with `--built`. Skeleton opened by implementation-plan Stage 1.2; steps 56.1 and 56.2 are built by implementation-plan Stage 9.1, and steps 56.3 to 56.5 by Stage 9.2; the only run recorded below is the 56.10 rehearsal of Stage 9.6, which started no scenario and never counts (D-M5-1, P-284). Format and outcome vocabulary: [README.md](README.md). Closure waits for DH-S-48 to close (D-M5-1).
 
 ## Steps
 
@@ -17,7 +19,7 @@ Evidence record of [impl.md DH-S-56](../../../harness/impl.md#dh-s-56), a build 
 | 56.7 | DH-D-XINSPECT-5 |  | `internal/x/timeline/report`: off by default; the request is flushed before the model call and settled by one attempt; no report while no turn is open: the request is logged only at a head where a turn is open, and one whose turn ends before the provider is called settles `cancelled` unsent; the request logs where its reading ended (`to`) and the next window starts there; usage is billed in `tokenUsage`. The switch is a Live settings card. |
 | 56.8 | DH-D-XINSPECT-6 |  | Built in Stage 9.4: `x.recall.tools` in `src/harness/internal/x/recall`, bundle `x.session-recall`, off by default; DH-T-XINSPECT-11 is that package's tests and, for the keyless replay, `TestReleaseRecallInKeylessReplay` in `internal/boot/builtin`. `DH-E-XINSPECT-3` is authored, not run |
 | 56.9 | DH-D-XINSPECT-7 |  | Built in Stages 9.5 and 9.7: `x.chatimport` in `src/harness/internal/x/chatimport` (converter, importer, upload form, staging file), bundle `x.chat-import`, off by default, and `dsh import chat` in every build. DH-T-XINSPECT-12 to DH-T-XINSPECT-14 are that package's tests, with two built hosts on one home (`TestTwoHostsImportOnOneHome`) and a host killed during an import of 500 conversations (`TestKilledImportIsCompletedByTheNext`); `TestImportChat` in `internal/cli` is the command and `TestLaneChatImportForm` in `internal/testkit/web` the form in a browser. `DH-E-XINSPECT-4` is authored, not run. Stage 9.7 also re-recorded `internal/x/sessionshare/testdata/viewer_access.golden` for a route it did not add: `trajectory.overview` came with #1077 without its two lines (`other:403`, `shared:403`), so `TestViewerAccessOverEveryRegisteredRoute` failed on `main` too |
-| 56.10 | -- |  | Authored in Stage 9.6, not run: `DH-E-XINSPECT-4` and guarded batch 56.10 (`tools/harness-gate/guarded/dhs56.go`, WSL only). It follows P-284 (6): the first import through the form, the second through the command, the host killed during a form import on a home of its own. |
+| 56.10 | -- |  | Not ticked: authored in Stage 9.6 and rehearsed once, at bbc4b73a, where it was dropped because nobody provided an export; see the Evidence record below. `DH-E-XINSPECT-4` and guarded batch 56.10 (`tools/harness-gate/guarded/dhs56.go`, WSL only). It follows P-284 (6): the first import through the form, the second through the command, the host killed during a form import on a home of its own. |
 
 ## Scenarios
 
@@ -25,7 +27,7 @@ A `later` row is authored by this stage and runs at its DH-S-58 step; its result
 
 | Scenario | Step | Variant | Venue | Environment | Commit | Result | Artifacts | Versions | Account class |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| DH-E-XINSPECT-4 | 56.10 | -- | guarded |  |  | pending |  |  |  |
+| DH-E-XINSPECT-4 | 56.10 | Linux (WSL) | guarded | scratch homes, pinned Chrome and the signed-in Claude Code route | bbc4b73 | dropped (environment unavailable: vendor-chat-export) | [preflight record](runs/DH-S-56-guarded-wsl-bbc4b73.txt#preflight) |  | none |
 | DH-E-XINSPECT-1 | 58.15 | -- | later |  |  | pending |  |  |  |
 | DH-E-XINSPECT-2 | 58.15 | -- | later |  |  | pending |  |  |  |
 | DH-E-XINSPECT-3 | 58.15 | -- | later |  |  | pending |  |  |  |
@@ -40,5 +42,61 @@ A `later` row is authored by this stage and runs at its DH-S-58 step; its result
 
 | Default | Raised in | Confirmed | By | Commit |
 | --- | --- | --- | --- | --- |
+
+## Evidence record (impl.md sec. 7.3)
+
+The 56.10 rehearsal of 2027-01-01 (Pacific), run by Stage 9.6's agent (P-284). All of it is in one
+runner file, [runs/DH-S-56-guarded-wsl-bbc4b73.txt](runs/DH-S-56-guarded-wsl-bbc4b73.txt).
+No scenario ran: nobody had provided a real vendor chat export.
+
+### Source and build identity
+
+Commit `bbc4b73ab3d5ad4016d895d28b76ff4190e6b150`, in a clean checkout of its own; go1.27.5
+linux/amd64; `dsh` (tag `testhook`) SHA-256
+`bb822553195b8f6a15b9ed259600199aa4872c53ace4d303cd52491dee37f37f`. The scenario and its batch's
+checks were changed after this commit (the kill's trigger, the session list before the restart, the
+conversations matched by session id, the row of a failed model route). The outcome rests on the
+unset input alone, which those changes do not touch; a run with an export needs a new record.
+
+### Environment and fixture
+
+Ubuntu 24.04.5 on WSL2, kernel 6.18.64.2. No import home was made, and no model route, browser or
+archive was used. No vendor key was used (D-M5-3).
+
+### Exact tests and commands
+
+```
+harness-gate guarded --root ../.. --story harness:DSH-M5 --batch 56.10 --lane wsl --evidence <file>
+```
+
+Exit code 0; gates entry, require, inputs, build, preflight and scenarios passed.
+`DSH_REQUIRE_SCENARIOS=` is empty: the plan held nothing to start.
+
+| Preflight | Outcome |
+| --- | --- |
+| `service:vendor-chat-export` | `DSH_VENDOR_CHAT_EXPORT` is unset, nobody provided it, so DH-E-XINSPECT-4 started nothing; the `preflight:` lines of the runner file are its preflight record |
+| `service:model-route-claude-code` | not checked: no planned scenario needed it |
+| `service:chromium` | not checked: the scenario checks it, and did not start |
+
+### Run identifiers
+
+SHA-256 of the output, as the runner wrote it on the file's last line:
+`903549ae6d4636fe005cdffbc2b439c18189d27f160ca2c22f9943fd3a80b16b`. Started 2027-01-02T06:43:58Z, ended
+06:44:06Z.
+
+### Results
+
+- DH-E-XINSPECT-4 `TestVendorChatExportIsImportedTwice`: dropped (environment unavailable: vendor-chat-export).
+
+### Cleanup evidence
+
+There is no import home and no session list to show. After the run the runner's scratch directory was
+gone (checked by hand). The runner's secret scan of the file passed.
+
+### Open items
+
+The six steps of P-284 (6) have no run on a real export. That run needs a person's own export from
+the vendor's chat website, with an image, a web search and a regenerated reply in three different
+conversations, and the signed-in Claude Code route on the WSL lane.
 
 ## ClosureRecord

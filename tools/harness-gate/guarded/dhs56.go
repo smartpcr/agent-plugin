@@ -7,6 +7,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/closure"
 )
@@ -17,8 +18,9 @@ import (
 const VendorChatExportInput = "DSH_VENDOR_CHAT_EXPORT"
 
 // The listings of batch 56.10, as its scenario logs them (P-284 (6)). E, the
-// conversations the dry run plans to import, and the three that were opened are ids; a
-// skipped one is its id and reason (importSkip). Each import home has an entry
+// conversations the dry run plans to import, names the session of each (importPlanned);
+// the three that were opened are ids and a skipped one is its id and reason
+// (importSkip). Each import home has an entry
 // (importHome) and, once it is gone, a line with its path. The owner's own sessions are
 // only counted and digested.
 const (
@@ -41,6 +43,14 @@ const (
 	maxImportTries = 3
 )
 
+// importPlanned is a conversation of E and the session that must store it, whose id
+// comes from the conversation's id and when it last changed.
+type importPlanned struct {
+	Conversation string    `json:"conversation"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+	Session      string    `json:"session"`
+}
+
 // importSkip is a conversation an import left out.
 type importSkip struct {
 	Conversation string `json:"conversation"`
@@ -48,8 +58,8 @@ type importSkip struct {
 }
 
 // importHome is the entry of one import home: the files written in it, the staging file
-// found between the kill and the restart, and its session list around each import. A
-// killed import has the list after the restart in the place of the one after it.
+// found between the kill and the restart, and its session list around each import and
+// after the restart. The list after a killed import is taken before the restart.
 type importHome struct {
 	Path         string   `json:"path"`
 	Serves       string   `json:"serves"`
@@ -118,10 +128,19 @@ func importFaults(want []string, logged map[string][]string, of string) []string
 		return len(v) == 1 && read(l, v[0], into)
 	}
 
-	var e []string
-	okE := once(ListToImport, &e)
+	var planned []importPlanned
+	okE := once(ListToImport, &planned)
+	var e, sessions []string
+	for _, p := range planned {
+		e, sessions = append(e, p.Conversation), append(sessions, p.Session)
+	}
 	if okE && (len(e) < 3 || distinct(e) != len(e)) {
 		fault(ListToImport, "%d different ones of %d, want at least 3 and no double", distinct(e), len(e))
+	}
+	if okE && (distinct(sessions) != len(e) || slices.ContainsFunc(planned, func(p importPlanned) bool {
+		return p.Conversation == "" || p.Session == "" || p.UpdatedAt.IsZero()
+	})) {
+		fault(ListToImport, "want the id, the last change and a session of its own for each")
 	}
 	var skipped []importSkip
 	if once(ListSkipped, &skipped) {
@@ -152,7 +171,7 @@ func importFaults(want []string, logged map[string][]string, of string) []string
 		}
 	}
 	if okHomes && okE {
-		faults = append(faults, homeFaults(homes, len(e), of)...)
+		faults = append(faults, homeFaults(homes, sessions, of)...)
 	}
 	if okHomes && len(logged[ListHomeRemoved]) > 0 {
 		gone := map[string]int{}
@@ -178,15 +197,14 @@ func importFaults(want []string, logged map[string][]string, of string) []string
 	return faults
 }
 
-// homeFaults judges the entries of the import homes of a run that planned to import n
-// conversations. The home of steps 1 to 5 is listed first, then the tries in order. A
-// session's id comes from its conversation, so every complete import lists the same ids.
-func homeFaults(homes []importHome, n int, of string) []string {
+// homeFaults judges the entries of the import homes of a run that had to store the
+// sessions all, one for each conversation of E. The home of steps 1 to 5 is listed
+// first, then the tries in order. Every complete import lists exactly all.
+func homeFaults(homes []importHome, all []string, of string) []string {
 	var faults []string
 	fault := func(h importHome, format string, args ...any) {
 		faults = append(faults, ListImportHome+of+" ("+h.Serves+": "+fmt.Sprintf(format, args...)+")")
 	}
-	all := homes[0].AfterFirst
 	for i, h := range homes {
 		serves := importSteps
 		if i > 0 {
@@ -229,8 +247,8 @@ func homeFaults(homes []importHome, n int, of string) []string {
 			if h.Outcome != importCounted {
 				fault(h, "the outcome %q", h.Outcome)
 			}
-			if len(all) != n || distinct(all) != n {
-				fault(h, "the first import lists %d different sessions of %d, want %d", distinct(all), len(all), n)
+			if !sameSet(all, h.AfterFirst) {
+				fault(h, "the first import lists %d sessions, want those of the %d conversations to import", len(h.AfterFirst), len(all))
 			}
 			if !sameSet(all, h.BeforeSecond) || !sameSet(all, h.AfterSecond) {
 				fault(h, "the session list changed after the first import")
@@ -252,11 +270,14 @@ func homeFaults(homes []importHome, n int, of string) []string {
 			if len(h.Staging) != 1 || !within(h.Staging[0], h.Path+"/chat-import-staging") || !slices.Contains(h.Written, h.Staging[0]) {
 				fault(h, "want the one staging file of the killed import, among the written paths")
 			}
-			left := h.AfterRestart
-			if len(left) == 0 || len(left) >= n || distinct(left) != len(left) || slices.ContainsFunc(left, func(id string) bool { return !slices.Contains(all, id) }) {
-				fault(h, "%d sessions after the restart, want some of the %d and not all", len(left), n)
+			left := h.AfterFirst
+			if len(left) == 0 || len(left) >= len(all) || distinct(left) != len(left) || slices.ContainsFunc(left, func(id string) bool { return !slices.Contains(all, id) }) {
+				fault(h, "%d sessions before the restart, want some of the %d and not all", len(left), len(all))
 			}
-			if len(h.AfterFirst) != 0 || !sameSet(left, h.BeforeSecond) || !sameSet(all, h.AfterSecond) {
+			if !sameSet(left, h.AfterRestart) {
+				fault(h, "the session list changed over the restart")
+			}
+			if !sameSet(left, h.BeforeSecond) || !sameSet(all, h.AfterSecond) {
 				fault(h, "the second import did not add the rest")
 			}
 		default:

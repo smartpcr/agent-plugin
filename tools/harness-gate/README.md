@@ -887,14 +887,18 @@ judges it per stage and run kind, so `m5stage.go` dispatches its commands first.
   `DSH_VENDOR_CHAT_EXPORT`, the path of a real vendor chat export. Unset, it ends
   `dropped (environment unavailable: vendor-chat-export)`. Set but not an export with an
   image, a web search and a regenerated reply in three different conversations, it ends
-  `fail (preflight: vendor-chat-export)`. Neither imports anything. The scenario imports
+  `fail (preflight: vendor-chat-export)`. Neither imports anything, and neither does a
+  Claude Code route that is signed out or does not answer, which ends
+  `fail (preflight: model-route-claude-code)`. The scenario imports
   through the web form and again with `dsh import chat` on one scratch home, then kills
   the host during a form import on a new home, at most three tries. It logs the
-  conversations to import, the skipped ones by id and reason, the owner's session list
+  conversations to import, each with its last change and the session that must store it,
+  the skipped ones by id and reason, the owner's session list
   before and after as a count and a hash, and an entry for each import home: the paths
-  written, the staging file of a killed import, the session list around each import, and
-  that the home is gone. The gate fails the batch when a home holds other sessions than
-  its imports owe, a path lies outside the home of its own step or try, a home has no
+  written, the staging file of a killed import, the session list around each import, that
+  of a killed one both before and after the restart, and that the home is gone. The gate
+  fails the batch when a home holds other sessions than those of the conversations its
+  imports owe, a restart changes the list, a path lies outside the home of its own step or try, a home has no
   removal line, no try counted or there were more than three, or the owner's list
   changed. The record holds no title, no text and not the archive's path. The person who
   provided the archive deletes it after the run.

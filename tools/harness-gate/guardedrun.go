@@ -563,6 +563,7 @@ func environLookup(c *Config) func(string) (string, bool) {
 func (g *guardedRun) inputs(ctx context.Context, c *Config, w io.Writer) error {
 	lookup := environLookup(c)
 	var errs []error
+	var signedOut []string // the scenarios whose route is not signed in
 	// The committed editor goes into the scenario bin directory before any
 	// program input is resolved, so DSH_SCENARIO_FS3_EDITOR resolves on the
 	// PATH the scenario child gets, with no editor installed on the host.
@@ -618,6 +619,9 @@ func (g *guardedRun) inputs(ctx context.Context, c *Config, w io.Writer) error {
 		}
 		if cred, ok := guarded.SignIn[s.ID]; ok {
 			st, err := g.probe(ctx, cred)
+			if err != nil || !st.SignedIn {
+				signedOut = append(signedOut, s.ID)
+			}
 			switch {
 			case err != nil:
 				errs = append(errs, fmt.Errorf("%s: sign-in %s: %v", s.ID, cred, err))
@@ -649,6 +653,7 @@ func (g *guardedRun) inputs(ctx context.Context, c *Config, w io.Writer) error {
 	}
 	errs = append(errs, g.batchPreflight(ctx, lookup, w)...)
 	if err := errors.Join(errs...); err != nil {
+		g.routeFailed(w, signedOut)
 		return fmt.Errorf("no scenario is started:\n%w", err)
 	}
 	return nil
@@ -1010,11 +1015,35 @@ func (g *guardedRun) preflight(ctx context.Context, c *Config, w io.Writer) erro
 		env := c.env("TMPDIR="+tmp, "TMP="+tmp, "TEMP="+tmp, "DSH_BIN="+g.bin, guarded.PreflightRoutesEnv+"="+route)
 		out, runErr := run(ctx, c, mod, env, args, w)
 		if err := scenarioVerdict(out, []string{guarded.PreflightTest}, runErr); err != nil {
+			var need []string
+			for _, s := range g.plan.Scenarios {
+				if guarded.RoutePreflight[s.ID] == route {
+					need = append(need, s.ID)
+				}
+			}
+			g.routeFailed(w, need)
 			return fmt.Errorf("the signed-in route preflight on %s failed; no scenario is started:\n%w", route, err)
 		}
 		fmt.Fprintf(w, "preflight: %s answered a real prompt\n", route)
 	}
 	return nil
+}
+
+// routeFailed prints the rows of a harness:DSH-M5 batch that stops because the client
+// route of the planned scenarios ids is signed out or did not answer: each of those ends
+// in its preflight (D-M5-5), and no other of the plan ran. Other stories' records have no
+// such outcome, and their runner prints no row for a batch that started nothing.
+func (g *guardedRun) routeFailed(w io.Writer, ids []string) {
+	if g.story != closure.M5Story || len(ids) == 0 {
+		return
+	}
+	got := map[string]string{}
+	for _, id := range ids {
+		if route := guarded.RoutePreflight[id]; route != "" {
+			got[id] = closure.PreflightFailure("model-route-" + route)
+		}
+	}
+	g.rows(w, got, nil)
 }
 
 // execGoTest runs c's go with args in dir and env, teeing its output to w.

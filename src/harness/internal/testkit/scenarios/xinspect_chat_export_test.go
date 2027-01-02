@@ -4,13 +4,14 @@ package scenarios
 
 import (
 	"archive/zip"
-	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -53,22 +54,47 @@ type chatSkip struct {
 	Reason       string `json:"reason"`
 }
 
+// chatPlanned is a conversation an import would store, or already has.
+type chatPlanned struct {
+	Conversation, Status, Title string
+	UpdatedAt                   time.Time
+}
+
+// session is the id of the session that stores c: the importer derives it from the
+// provenance it records, the conversation's id and when it last changed. So a list of
+// sessions tells which conversations a home holds, where a title may name several.
+func (c chatPlanned) session() string {
+	sum := sha256.Sum256([]byte("deepseek-chat/" + c.Conversation + "@" + c.UpdatedAt.UTC().Format(time.RFC3339Nano)))
+	return fmt.Sprintf("ses_%x", sum[:16])
+}
+
 // chatPlan is the plan of `dsh import chat --dry-run --json`.
 type chatPlan struct {
-	Conversations  []struct{ Conversation, Status, Title string }
+	Conversations  []chatPlanned
 	Skipped        []chatSkip
 	OmittedByLimit int
 }
 
 // expected is E of P-284 (6), the conversations an import must store.
-func (p chatPlan) expected() []string {
-	var out []string
-	for _, c := range p.Conversations {
-		if c.Status == "import" {
-			out = append(out, c.Conversation)
-		}
+func (p chatPlan) expected() []chatPlanned {
+	return slices.DeleteFunc(slices.Clone(p.Conversations), func(c chatPlanned) bool { return c.Status != "import" })
+}
+
+// chatStored is the record's entry of a conversation of E.
+type chatStored struct {
+	Conversation string    `json:"conversation"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+	Session      string    `json:"session"`
+}
+
+// chatSessionsOf is the record's entries of e, and its sessions' ids, sorted.
+func chatSessionsOf(e []chatPlanned) (entries []chatStored, ids []string) {
+	for _, c := range e {
+		entries = append(entries, chatStored{c.Conversation, c.UpdatedAt, c.session()})
+		ids = append(ids, c.session())
 	}
-	return out
+	slices.Sort(ids)
+	return entries, ids
 }
 
 // chatChoice names three different conversations of a plan's E, one for each thing
@@ -90,9 +116,9 @@ func chatChoose(plan chatPlan, export map[string]chatConversation, listed int) (
 		return chatChoice{}, fmt.Errorf("the plan accounts for %d conversations, the index lists %d", n, listed)
 	}
 	stored := map[string]chatConversation{}
-	for _, id := range e {
-		if c, ok := export[id]; ok {
-			stored[id] = c
+	for _, p := range e {
+		if c, ok := export[p.Conversation]; ok {
+			stored[c.ID] = c
 		}
 	}
 	whats := []string{"an image", "a web search", "a regenerated reply"}
@@ -412,24 +438,41 @@ func (h *chatHost) submit(t *testing.T, archive, workspace string) {
 	}
 }
 
-// chatPartly reads the status page, more often than the page itself does, until it
-// shows more than %d conversations handled and not all of them (true), or an import
-// that ended (false).
-const chatPartly = `(async (skipped) => { for (const end = Date.now() + %d; Date.now() < end; await new Promise((r) => setTimeout(r, 5))) {
+// chatProgress is what the status page shows of an import once it has stored a
+// conversation or ended. On a home that was empty Done counts stored conversations
+// alone: one the importer skips gives its place to the next and is not counted.
+type chatProgress struct {
+	State, Alert string
+	Done         int
+}
+
+// chatMoved reads the status page, more often than the page itself does, up to the
+// first chatProgress.
+const chatMoved = `(async () => { for (const end = Date.now() + %d; Date.now() < end; await new Promise((r) => setTimeout(r, 5))) {
   const page = await (await fetch('/x/chat-import', { headers: { 'Accept': 'text/html' } })).text();
   const s = new DOMParser().parseFromString(page, 'text/html').querySelector('#chat-import-status');
-  if (s.dataset.state === 'done' || s.dataset.state === 'failed') return false;
-  const p = s.querySelector('progress');
-  if (p && p.value > skipped && p.value < p.max) return true;
-} throw new Error('the import neither ended nor progressed'); })(%d)`
+  const at = { State: s.dataset.state, Alert: s.querySelector('p[role=alert]')?.textContent.trim() || '', Done: s.querySelector('progress')?.value || 0 };
+  if (at.Done > 0 || at.State === 'done' || at.State === 'failed') return at;
+} throw new Error('the import neither ended nor progressed'); })()`
 
-// partly waits until the status page shows that the import has stored something and
-// has not finished; it is false for one that ended first. The page counts skipped
-// conversations as handled, so more than those must be.
-func (h *chatHost) partly(t *testing.T, skipped int) bool {
-	t.Helper()
-	return uisetEval[bool](t, h.c.active(t), fmt.Sprintf(chatPartly, chatImportWithin.Milliseconds(), skipped))
+// partly reports whether the import has stored some of the n conversations of E and
+// not all. An import that failed is an error and no try to repeat: only one that ended
+// well, or is about to, was too quick for the kill.
+func (p chatProgress) partly(n int) (bool, error) {
+	if p.State == "failed" {
+		return false, fmt.Errorf("the import failed before the kill: %s", p.Alert)
+	}
+	return p.State != "done" && p.Done > 0 && p.Done < n, nil
 }
+
+// moved waits for the import's first chatProgress.
+func (h *chatHost) moved(t *testing.T) chatProgress {
+	t.Helper()
+	return uisetEval[chatProgress](t, h.c.active(t), fmt.Sprintf(chatMoved, chatImportWithin.Milliseconds()))
+}
+
+// chatReason finds the reason's code at the end of a skipped conversation's item.
+var chatReason = regexp.MustCompile(`\(([a-z]+/[a-z-]+)\)$`)
 
 // chatResult is what the page reports of a finished import.
 type chatResult struct {
@@ -454,19 +497,52 @@ func (h *chatHost) result(t *testing.T) chatResult {
 	return r
 }
 
-// check holds what the page reports against plan: it imported and already lists the
-// counts wanted, and leaves out what the plan does. A conversation of the plan that it
-// skipped is named by its id and the importer's reason.
-func (r chatResult) check(t *testing.T, what string, plan chatPlan, imported, already int) {
+// check fails the test with each of r's faults.
+func (r chatResult) check(t *testing.T, what string, plan chatPlan, want []string, already int) {
 	t.Helper()
-	if r.State != "done" || r.Alert != "" {
-		t.Errorf("%s ended %s: %s", what, r.State, r.Alert)
+	for _, f := range r.faults(plan, want, already) {
+		t.Errorf("%s: %s", what, f)
 	}
+	if t.Failed() {
+		t.FailNow()
+	}
+}
+
+// faults is how the page's report differs from what an import of plan owes: it stored
+// exactly the sessions want, lists already others as imported before, and leaves out
+// what the plan does. A conversation of the plan that it skipped is named by its id, as
+// the one whose session is missing, and by the reasons the page gives beyond the
+// plan's: the page names it by its title, which others may have and no record may hold.
+func (r chatResult) faults(plan chatPlan, want []string, already int) []string {
+	var out []string
+	fault := func(format string, args ...any) { out = append(out, fmt.Sprintf(format, args...)) }
+	if r.State != "done" || r.Alert != "" {
+		fault("it ended %s: %s", r.State, r.Alert)
+	}
+	for _, c := range plan.expected() {
+		if id := c.session(); slices.Contains(want, id) && !slices.Contains(r.Sessions, id) {
+			fault("conversation %s, which the plan imports, was not stored", c.Conversation)
+		}
+	}
+	for i, id := range r.Sessions {
+		if !slices.Contains(want, id) || slices.Contains(r.Sessions[:i], id) {
+			fault("session %s is listed twice or stores no conversation it had to import", id)
+		}
+	}
+	reasons := map[string]int{} // how many more than the plan's the page gives
 	for _, item := range r.Items {
-		for _, c := range plan.Conversations {
-			if name := cmp.Or(c.Title, c.Conversation); strings.HasPrefix(item, name+": ") {
-				t.Errorf("%s skipped conversation %s, which the plan imports: %s", what, c.Conversation, item[strings.LastIndex(item, "(")+1:])
-			}
+		if at := chatReason.FindStringSubmatch(item); at != nil {
+			reasons[at[1]]++
+		} else {
+			reasons["no reason given"]++
+		}
+	}
+	for _, k := range plan.Skipped {
+		reasons[k.Reason]--
+	}
+	for _, reason := range slices.Sorted(maps.Keys(reasons)) {
+		if n := reasons[reason]; n != 0 {
+			fault("it skipped %+d conversations against the plan for the reason %s", n, reason)
 		}
 	}
 	count := func(label string) int {
@@ -474,17 +550,18 @@ func (r chatResult) check(t *testing.T, what string, plan chatPlan, imported, al
 			if n, ok := strings.CutPrefix(l, label+": "); ok {
 				v, err := strconv.Atoi(n)
 				if err != nil {
-					t.Errorf("the page gives no number of %q", label)
+					fault("the page gives no number of %q", label)
 				}
 				return v
 			}
 		}
 		return 0
 	}
-	got := [5]int{count("Conversations imported"), len(r.Sessions), count("Conversations already imported before"), count("Conversations skipped"), count("Older conversations left out by the limit")}
-	if want := [5]int{imported, imported, already, len(plan.Skipped), plan.OmittedByLimit}; got != want {
-		t.Fatalf("%s reports %v imported, sessions, already imported, skipped and left out; want %v", what, got, want)
+	got := [4]int{count("Conversations imported"), count("Conversations already imported before"), count("Conversations skipped"), count("Older conversations left out by the limit")}
+	if owed := [4]int{len(want), already, len(plan.Skipped), plan.OmittedByLimit}; got != owed {
+		fault("it reports %v imported, already imported, skipped and left out; want %v", got, owed)
 	}
+	return out
 }
 
 // workspace adds dir as a workspace, as the page does, and returns its id.

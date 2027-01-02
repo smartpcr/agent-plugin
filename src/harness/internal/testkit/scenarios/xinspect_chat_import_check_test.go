@@ -4,6 +4,7 @@ package scenarios
 
 import (
 	"archive/zip"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // chatFixture zips the importer's synthetic export with each entry of change in the
@@ -138,7 +140,7 @@ func TestChatExportChoice(t *testing.T) {
 					plan.Skipped = append(plan.Skipped, chatSkip{id, "chatimport/malformed"})
 					continue
 				}
-				plan.Conversations = append(plan.Conversations, struct{ Conversation, Status, Title string }{id, "import", ""})
+				plan.Conversations = append(plan.Conversations, chatPlanned{Conversation: id, Status: "import"})
 			}
 			got, err := chatChoose(plan, export(tc.has), tc.listed)
 			if tc.refused == "" && (err != nil || got != tc.want) {
@@ -146,6 +148,88 @@ func TestChatExportChoice(t *testing.T) {
 			}
 			if tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused)) {
 				t.Errorf("the choice is %+v, %v; want a refusal naming %q", got, err, tc.refused)
+			}
+		})
+	}
+}
+
+// Step (6) kills the host while some of E is stored and not all, however many others the
+// plan skips: a skipped conversation is none of the progress. Only an import that ended
+// well makes a try that does not count; one that failed ends the row with its reason.
+func TestChatKillTrigger(t *testing.T) {
+	plan := chatPlan{}
+	for i := range 4 {
+		plan.Conversations = append(plan.Conversations, chatPlanned{Conversation: fmt.Sprint("stored-", i), Status: "import"})
+	}
+	for i := range 9 {
+		plan.Skipped = append(plan.Skipped, chatSkip{fmt.Sprint("skipped-", i), "chatimport/malformed"})
+	}
+	for name, tc := range map[string]struct {
+		at     chatProgress
+		partly bool
+		failed string
+	}{
+		"before the first":      {at: chatProgress{State: "importing"}},
+		"the first of four":     {at: chatProgress{State: "importing", Done: 1}, partly: true},
+		"the last but one":      {at: chatProgress{State: "importing", Done: 3}, partly: true},
+		"all, not yet ended":    {at: chatProgress{State: "importing", Done: 4}},
+		"ended":                 {at: chatProgress{State: "done"}},
+		"failed":                {at: chatProgress{State: "failed", Alert: "The disk is full (store/full)"}, failed: "The disk is full (store/full)"},
+		"failed with some kept": {at: chatProgress{State: "failed", Alert: "It stopped (x/y)", Done: 2}, failed: "It stopped (x/y)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			partly, err := tc.at.partly(len(plan.expected()))
+			if partly != tc.partly || (err == nil) != (tc.failed == "") || err != nil && !strings.Contains(err.Error(), tc.failed) {
+				t.Errorf("partly = %v, %v; want %v, an error with %q", partly, err, tc.partly, tc.failed)
+			}
+		})
+	}
+}
+
+// The sessions an import must store are known by the importer's own ids, here those of
+// its golden for the synthetic export, so neither the page's order nor a title that two
+// conversations share matters, and one stored in the place of another is found.
+func TestChatSessionsAreKnownByConversation(t *testing.T) {
+	at := func(s string) time.Time {
+		v, err := time.Parse(time.RFC3339Nano, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	plan := chatPlan{Conversations: []chatPlanned{
+		{Conversation: "conv-search", Status: "import", Title: "Same", UpdatedAt: at("2025-03-03T09:00:00Z")},
+		{Conversation: "conv-turns", Status: "import", Title: "Same", UpdatedAt: at("2025-03-02T04:00:00.25+01:00")},
+		{Conversation: "conv-files", Status: "import", Title: "Other", UpdatedAt: at("2025-03-01T08:30:00Z")},
+	}, Skipped: []chatSkip{{"conv-broken", "chatimport/malformed"}}}
+	const search, turns, files = "ses_98cc2339fdd17796e2f9463cfaaf022d", "ses_f4db78729668f8b35e84a9cc9b96f5bb", "ses_f7978f81e61d0bdbbd8b9e63fe1c4352"
+	_, want := chatSessionsOf(plan.expected())
+	if !slices.Equal(want, []string{search, turns, files}) {
+		t.Fatalf("the sessions of E are %v, not the importer's", want)
+	}
+	const broken = "Same: It does not read (chatimport/malformed)" // titled as two of E are
+	page := func(items []string, sessions ...string) chatResult {
+		return chatResult{State: "done", Sessions: sessions, Items: items, Lines: []string{
+			fmt.Sprint("Conversations imported: ", len(sessions)), fmt.Sprint("Conversations skipped: ", len(items))}}
+	}
+	failed := page([]string{broken}, turns)
+	failed.State, failed.Alert = "failed", "The disk is full (store/full)"
+	for name, tc := range map[string]struct {
+		page  chatResult
+		fault string
+	}{
+		"in another order":              {page([]string{broken}, files, turns, search), ""},
+		"one in the place of another":   {page([]string{broken}, files, turns, "ses_0"), "conversation conv-search, which the plan imports, was not stored"},
+		"one listed twice":              {page([]string{broken}, files, turns, turns), "conversation conv-search, which the plan imports, was not stored"},
+		"one of E skipped":              {page([]string{broken, "Same: It is too large (chatimport/too-large)"}, files, turns), "+1 conversations against the plan for the reason chatimport/too-large"},
+		"another reason for the broken": {page([]string{"Same: No (chatimport/other)"}, files, turns, search), "-1 conversations against the plan for the reason chatimport/malformed"},
+		"an item without a reason":      {page([]string{"Same"}, files, turns, search), "for the reason no reason given"},
+		"a failed import":               {failed, "it ended failed: The disk is full (store/full)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := strings.Join(tc.page.faults(plan, want, 0), "; ")
+			if (got == "") != (tc.fault == "") || !strings.Contains(got, tc.fault) || strings.Contains(got, "Same") {
+				t.Errorf("the faults are %q, want %q and no title", got, tc.fault)
 			}
 		})
 	}

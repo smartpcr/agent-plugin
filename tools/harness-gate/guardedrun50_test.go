@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -253,5 +255,73 @@ func TestGuardedBatch5610ScenarioLogsItsListings(t *testing.T) {
 		if n := strings.Count(out, ": evidence: "+label+": "); n != 1 {
 			t.Errorf("%s logs %q %d times, want once", id, label, n)
 		}
+	}
+}
+
+// Batch 56.10 ends "fail (preflight: model-route-claude-code)" when its route is signed
+// out, cannot be asked, or does not answer a prompt (P-284 (7)): the record has the row,
+// linked to its preflight, and the scenario, which starts every import host, never runs.
+func TestGuardedBatch5610RouteFailsItsPreflight(t *testing.T) {
+	const id = "DH-E-XINSPECT-4"
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := scenarioLog(t, id)
+	b := guarded.Batches["56.10"]
+	signedIn := acceptance.SignInStatus{SignedIn: true, Command: "claude auth status", Detail: "signed in"}
+	for name, tc := range map[string]struct {
+		status   acceptance.SignInStatus
+		probeErr error
+		out      string // what the route preflight prints
+		fails    string // the gate that fails, "" for none
+	}{
+		"signed out":     {status: acceptance.SignInStatus{Command: "claude auth status", Detail: "not signed in"}, fails: "inputs"},
+		"no client":      {probeErr: errors.New("claude is not installed"), fails: "inputs"},
+		"no answer":      {status: signedIn, out: "--- FAIL: TestSignedInRoutePreflight (1.00s)\nFAIL\n", fails: "preflight"},
+		"answer skipped": {status: signedIn, out: "--- SKIP: TestSignedInRoutePreflight (0.00s)\nPASS\n", fails: "preflight"},
+		"answered":       {status: signedIn, out: "--- PASS: TestSignedInRoutePreflight (1.00s)\nPASS\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := &Config{Root: root, Modules: []string{filepath.Join(root, "src", "harness")}, Go: "go"}
+			for _, n := range []string{guarded.VendorChatExportInput, "DSH_BROWSER", "DSH_SCENARIO_CLAUDE_CODE_MODEL", "DSH_SCENARIO_PREFLIGHT_LAYER", "DSH_SCENARIO_PREFLIGHT_PROMPT"} {
+				c.Environ = append(c.Environ, n+"=set")
+			}
+			var ran []string
+			g := &guardedRun{story: closure.M5Story, stage: b.Stage, batch: &b, lane: guarded.WSL, commit: "abcdef0123", scratch: t.TempDir(), bin: "/scratch/dsh",
+				kind: "rehearsal", record: closure.M5RunsDir + "/r.txt", plan: acceptance.Plan{Scenarios: []acceptance.Scenario{s}},
+				probe: func(context.Context, acceptance.Credential) (acceptance.SignInStatus, error) {
+					return tc.status, tc.probeErr
+				},
+				goTest: func(_ context.Context, _ *Config, _ string, _, args []string, _ io.Writer) (string, error) {
+					ran = append(ran, args[slices.Index(args, "-run")+1])
+					if strings.Contains(tc.out, "FAIL") {
+						return tc.out, errors.New("exit status 1")
+					}
+					return tc.out, nil
+				}}
+			var gates []Gate
+			for _, gate := range g.gates(c) {
+				if slices.Contains([]string{"inputs", "preflight", "scenarios"}, gate.Name) && (tc.fails != "" || gate.Name != "scenarios") {
+					gates = append(gates, gate)
+				}
+			}
+			var buf bytes.Buffer
+			results := Run(context.Background(), &buf, gates)
+			last := results[len(results)-1]
+			if tc.fails == "" {
+				if !last.Passed() || strings.Contains(buf.String(), "row: ") {
+					t.Errorf("the route answered, and the run prints a row or fails:\n%s", buf.String())
+				}
+				return
+			}
+			if last.Passed() || last.Name != tc.fails || slices.ContainsFunc(ran, func(p string) bool { return p != "^"+guarded.PreflightTest+"$" }) {
+				t.Errorf("the run ended at %s and ran %q, want the %s gate to fail and no scenario:\n%s", last.Name, ran, tc.fails, buf.String())
+			}
+			want := "row: | " + id + " | 56.10 | Linux (WSL) | guarded | " + b.Environment + " | abcdef0 | fail (preflight: model-route-claude-code) | [preflight record](runs/r.txt#preflight) |  | none | wsl | rehearsal | " + g.record + " |"
+			if strings.Count(buf.String(), "row: ") != 1 || !strings.Contains(buf.String(), want) {
+				t.Errorf("the run prints no single row\n%s\n%s", want, buf.String())
+			}
+		})
 	}
 }
