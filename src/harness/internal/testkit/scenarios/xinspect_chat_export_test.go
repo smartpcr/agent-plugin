@@ -853,6 +853,9 @@ func (h *chatHost) ask(t *testing.T, s *scenario.S, sid, model, prompt string) (
 	if err := b.Click("#composer-send"); err != nil {
 		t.Fatalf("sending the prompt: %v", err)
 	}
+	// A quick answer can end the turn while the browser is still on its way to the page
+	// that Send leads to, and the caller's next navigation would meet that one.
+	h.await(t, "the page that Send leads to", `!window.dshAttachFilled && `+tcComposerReady)
 	var evs []protocol.Event
 	if !uisetPoll(t, attachTurn, func() bool {
 		evs = slices.DeleteFunc(storedHistory(t, s, h.home, sid), func(e protocol.Event) bool { return e.Seq <= last })
