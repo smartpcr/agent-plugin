@@ -92,9 +92,12 @@ func askThrough(ctx context.Context, env []string, name string, args ...string) 
 	if want := []string{"api", "--hostname", host, "user"}; !slices.Equal(args, want) {
 		return fmt.Errorf("%s %q, want %q", name, args, want)
 	}
-	if value("NO_PROXY") != "" || value("HTTP_PROXY") != value("HTTPS_PROXY") || value("NODE_EXTRA_CA_CERTS") != value("SSL_CERT_FILE") ||
+	if value("NO_PROXY") != "" || value("no_proxy") != "" || value("HTTP_PROXY") != value("HTTPS_PROXY") || value("NODE_EXTRA_CA_CERTS") != value("SSL_CERT_FILE") ||
 		value("GH_TELEMETRY") != "false" || value("GLAB_SEND_TELEMETRY") != "false" {
 		return fmt.Errorf("%s runs in another environment than the scenario's", name)
+	}
+	if name == "glab" && (value("GLAB_PROXY") != value("HTTPS_PROXY") || value("GITLAB_API_HOST") != host) {
+		return fmt.Errorf("glab is sent to %s through %s", value("GITLAB_API_HOST"), value("GLAB_PROXY"))
 	}
 	proxy, err := url.Parse(value("HTTPS_PROXY"))
 	if err != nil {
@@ -115,6 +118,10 @@ func askThrough(ctx context.Context, env []string, name string, args ...string) 
 func TestRecordingProxy(t *testing.T) {
 	defer func(d time.Duration) { recordTimeout = d }(recordTimeout)
 	recordTimeout = 500 * time.Millisecond
+	// What the runner inherits takes no client past the proxy or to another host.
+	t.Setenv("no_proxy", "*")
+	t.Setenv("GLAB_PROXY", "http://192.0.2.1:9")
+	t.Setenv("GITLAB_API_HOST", "other.example")
 	dir := t.TempDir()
 	ca, otherCA, log, empty := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "other.pem"), filepath.Join(dir, "capture.log"), filepath.Join(dir, "empty.pem")
 	// Records from before the check, which prove nothing about it.

@@ -75,14 +75,16 @@ func recordingProxy(ctx context.Context, in func(string) (string, bool), clients
 		return errors.New("the capture log did not record the probe")
 	}
 	address, authority := value(TLSProxyInput), value(ProxyCAInput)
-	env := append(os.Environ(), "HTTPS_PROXY="+address, "HTTP_PROXY="+address, "NO_PROXY=",
-		"SSL_CERT_FILE="+authority, "NODE_EXTRA_CA_CERTS="+authority, "GH_TELEMETRY=false", "GLAB_SEND_TELEMETRY=false")
+	// An empty NO_PROXY alone leaves an inherited no_proxy in force outside Windows,
+	// and glab prefers GLAB_PROXY to both.
+	through := []string{"HTTPS_PROXY=" + address, "HTTP_PROXY=" + address, "GLAB_PROXY=" + address, "NO_PROXY=", "no_proxy=",
+		"SSL_CERT_FILE=" + authority, "NODE_EXTRA_CA_CERTS=" + authority, "GH_TELEMETRY=false", "GLAB_SEND_TELEMETRY=false"}
 	for _, client := range clients {
 		host := codeHosts[client].host
 		if mark, err = log.size(); err != nil {
 			return errors.New("the capture log cannot be read")
 		}
-		if err := run(ctx, env, client, "api", "--hostname", host, "user"); err != nil {
+		if err := run(ctx, append(ClientEnv(client), through...), client, "api", "--hostname", host, "user"); err != nil {
 			return errors.New(client + " did not come through the proxy")
 		}
 		if !log.records(ctx, mark, func(method string, u *url.URL) bool {

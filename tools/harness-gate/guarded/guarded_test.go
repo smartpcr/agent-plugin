@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/closure"
@@ -669,6 +671,36 @@ func TestCodeHost(t *testing.T) {
 	}
 }
 
+// Nothing that glab inherits sends it to another host or turns its certificate check
+// off; any other program keeps the runner's environment.
+func TestClientEnv(t *testing.T) {
+	want := map[string]string{"GITLAB_API_HOST": "gitlab.com", "GITLAB_SUBFOLDER": "", "GLAB_API_PROTOCOL": "https", "API_PROTOCOL": "https",
+		"GLAB_SKIP_TLS_VERIFY": "false", "SKIP_TLS_VERIFY": "false", "GLAB_ENABLE_CI_AUTOLOGIN": "false", "GITLAB_TOKEN": "hostile"}
+	for name := range want {
+		t.Setenv(name, "hostile")
+	}
+	got := map[string]string{}
+	for _, kv := range ClientEnv("glab") {
+		k, v, _ := strings.Cut(kv, "=")
+		got[k] = v
+	}
+	for name, v := range want {
+		if got[name] != v {
+			t.Errorf("glab gets %s=%q, want %q", name, got[name], v)
+		}
+	}
+	if !slices.Equal(ClientEnv("gh"), os.Environ()) {
+		t.Error("gh gets another environment than the runner's")
+	}
+}
+
+// answer is a transport whose every answer is 200 with body.
+type answer struct{ body io.Reader }
+
+func (a answer) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(a.body), Request: r}, nil
+}
+
 // Discover reads the protected-resource document of the server's own path, then
 // of its origin, and refuses an address that is not https or holds a credential
 // before it sends anything.
@@ -694,6 +726,22 @@ func TestDiscover(t *testing.T) {
 	body = `{}`
 	if _, err := Discover(t.Context(), srv.Client(), srv.URL); err == nil || !strings.Contains(err.Error(), "names no authorization server") || strings.Contains(err.Error(), srv.URL) {
 		t.Errorf("a document without an authorization server: %v", err)
+	}
+	// An answer that cannot be read: the error tells its kind, neither the addresses
+	// of a lost connection nor what the server sent.
+	lost := &net.OpError{Op: "read", Net: "tcp", Source: &net.TCPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 49320}, Addr: &net.TCPAddr{IP: net.IPv4(192, 0, 2, 2), Port: 443}, Err: errors.New("reset")}
+	for name, tc := range map[string]struct {
+		body io.Reader
+		kind string
+	}{
+		"a lost connection": {io.MultiReader(strings.NewReader(`{"authorization_servers": [`), iotest.ErrReader(lost)), "*net.OpError"},
+		"no JSON":           {strings.NewReader("\u2603"), "*json.SyntaxError"},
+	} {
+		client := &http.Client{Transport: answer{tc.body}}
+		want := "the origin's discovery document: the answer did not read as JSON (" + tc.kind + ")"
+		if _, err := Discover(t.Context(), client, "https://mcp.example"); err == nil || err.Error() != want || errors.Is(err, lost) {
+			t.Errorf("%s: %v, want %q", name, err, want)
+		}
 	}
 	asked = 0
 	for raw, want := range map[string]string{

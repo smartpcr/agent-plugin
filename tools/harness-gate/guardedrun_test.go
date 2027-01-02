@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -946,6 +947,20 @@ func TestGuardedBatch5214Provided(t *testing.T) {
 	gone := httptest.NewServer(http.NotFoundHandler())
 	gone.Close()
 	defer srv.Close()
+	// It resets the connection in the middle of its answer.
+	reset := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{")
+		time.Sleep(100 * time.Millisecond) // the client has the header by then
+		if tcp, ok := conn.(*net.TCPConn); ok {
+			_ = tcp.SetLinger(0)
+		}
+		conn.Close()
+	}))
+	defer reset.Close()
 	for _, tc := range []struct {
 		name, url string
 		run       []string
@@ -954,6 +969,7 @@ func TestGuardedBatch5214Provided(t *testing.T) {
 		{"unset", "", []string{"DH-E-BOOT-5", "DH-E-EXT-3"}, "is unset: nobody provided it; DH-E-CONNECT-3, DH-E-UISET-5 start nothing\n", ""},
 		{"served", srv.URL, b.IDs, "the discovery document of " + guarded.HostedMCPInput + " loads\n", ""},
 		{"unreachable", gone.URL, nil, "preflight: service:hosted-oauth-mcp: fail (preflight: hosted-oauth-mcp): the discovery document of " + guarded.HostedMCPInput + " did not load\n", "no scenario is started: batch 52.14: fail (preflight: hosted-oauth-mcp)"},
+		{"reset in its answer", reset.URL, nil, "preflight: service:hosted-oauth-mcp: fail (preflight: hosted-oauth-mcp): the discovery document of " + guarded.HostedMCPInput + " did not load\n", "no scenario is started: batch 52.14: fail (preflight: hosted-oauth-mcp)"},
 	} {
 		g := &guardedRun{story: closure.M5Story, stage: "DH-S-52", lane: guarded.WSL, batch: &b, record: "r.txt", kind: closure.RunKindRehearsal}
 		var w bytes.Buffer
@@ -1259,6 +1275,25 @@ func TestGuardedBatch547CancelledUnasked(t *testing.T) {
 		if !errors.Is(err, context.Canceled) || run != nil || len(f.out) != 0 || strings.Count(w.String(), "\n") != tc.lines {
 			t.Errorf("%s: runs %v, records %+v: %v\n%s", tc.name, run, f.out, err, w.String())
 		}
+	}
+}
+
+// The runner asks the real glab in guarded.ClientEnv: a stand-in on PATH fails when
+// it is sent to another host.
+func TestGuardedBatch547ClientEnv(t *testing.T) {
+	dir := t.TempDir()
+	for name, text := range map[string]string{
+		"glab":     "#!/bin/sh\n[ \"$GITLAB_API_HOST\" = gitlab.com ]\n",
+		"glab.cmd": "@if not \"%GITLAB_API_HOST%\"==\"gitlab.com\" exit /b 1\r\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GITLAB_API_HOST", "other.example")
+	if err := (&guardedRun{}).askClient(t.Context(), "glab", "auth", "status"); err != nil {
+		t.Errorf("glab is asked in the inherited environment: %v", err)
 	}
 }
 

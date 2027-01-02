@@ -593,7 +593,7 @@ func (g *guardedRun) askClient(ctx context.Context, name string, args ...string)
 	if g.runClient != nil {
 		return g.runClient(ctx, name, args...)
 	}
-	return runQuietly(ctx, clientTimeout, os.Environ(), name, args...)
+	return runQuietly(ctx, clientTimeout, guarded.ClientEnv(name), name, args...)
 }
 
 // askIn is the guarded.RunIn that ends a program after limit.

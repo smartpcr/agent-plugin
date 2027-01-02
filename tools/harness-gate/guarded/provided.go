@@ -311,6 +311,42 @@ var codeHosts = map[string]struct{ host, input string }{
 	"glab": {"gitlab.com", GitLabRepoInput},
 }
 
+// glabEnv are the variables with which an inherited environment could send glab's
+// request to another host than --hostname names, unencrypted or with the certificate
+// unchecked, each with the value that keeps it at gitlab.com; "" removes it. A value
+// also wins over glab's configuration file. gh has no such variable.
+var glabEnv = map[string]string{
+	"GITLAB_API_HOST":          codeHosts["glab"].host,
+	"GITLAB_SUBFOLDER":         "",
+	"GLAB_API_PROTOCOL":        "https",
+	"API_PROTOCOL":             "https",
+	"GLAB_SKIP_TLS_VERIFY":     "false",
+	"SKIP_TLS_VERIFY":          "false",
+	"GLAB_ENABLE_CI_AUTOLOGIN": "false",
+	"GLAB_CHECK_UPDATE":        "false",
+	"CHECK_UPDATE":             "false",
+}
+
+// ClientEnv is the environment in which client is asked: the runner's own, and for
+// glab with glabEnv.
+func ClientEnv(client string) []string {
+	env := os.Environ()
+	if client != "glab" {
+		return env
+	}
+	env = slices.DeleteFunc(env, func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		_, set := glabEnv[strings.ToUpper(k)]
+		return set
+	})
+	for _, k := range slices.Sorted(maps.Keys(glabEnv)) {
+		if v := glabEnv[k]; v != "" {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
+}
+
 // CodeHostError is a failed question to a code host. Reason is one of the fixed
 // texts of P-279 (2), which alone may be recorded: Err is the client's own error.
 type CodeHostError struct {
@@ -490,7 +526,7 @@ func discovered(ctx context.Context, client *http.Client, doc string) error {
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, doc, nil)
 	if err != nil {
-		return err
+		return errors.New("the address makes no request")
 	}
 	res, err := client.Do(req)
 	if err != nil {
@@ -508,7 +544,9 @@ func discovered(ctx context.Context, client *http.Client, doc string) error {
 		Servers []string `json:"authorization_servers"`
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&meta); err != nil {
-		return fmt.Errorf("not JSON: %w", err)
+		// A connection lost in the body names both addresses, and a syntax error
+		// quotes the answer: here too only the kind is told.
+		return fmt.Errorf("the answer did not read as JSON (%T)", err)
 	}
 	if len(meta.Servers) == 0 {
 		return errors.New("names no authorization server")

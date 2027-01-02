@@ -889,6 +889,8 @@ judges it per stage and run kind, so `m5stage.go` dispatches its commands first.
     `rc` suffix are printed.
   - `github-test-repo` and `gitlab-test-repo` (`DH-E-XFORGE-3`) are `DSH_GITHUB_TEST_REPO`
     and `DSH_GITLAB_TEST_REPO`: `gh` and `glab` are asked for `auth status` and `repo view`.
+    Variables that would send `glab` to another host or turn its certificate check off,
+    such as `GITLAB_API_HOST` and `GLAB_SKIP_TLS_VERIFY`, are overridden for the check.
   - `tls-proxy` (`DH-E-XFORGE-3`) is the recording proxy of the sharing scenarios,
     `DSH_TLS_PROXY_URL`. Once it is named, `DSH_EXTRA_CA_CERTS`, `DSH_SCENARIO_M5_PROXY_LOG`
     and `DSH_SCENARIO_M5_PROXY_PROBE` must be set too. The runner sends the probe through
