@@ -244,8 +244,8 @@ func scenarioLog(t *testing.T, id string) (acceptance.Scenario, string) {
 	return s, out
 }
 
-// The scenario of step 56.10 logs each listing of its batch once, under the batch's
-// own label; the values a real run logs are held together by the batch's golden.
+// The scenario of step 56.10 has one log call for each listing of its batch, under the
+// batch's own label; the one of an import home runs once for each. The values a real run logs are held together by the batch's golden.
 func TestGuardedBatch5610ScenarioLogsItsListings(t *testing.T) {
 	const id = "DH-E-XINSPECT-4"
 	_, out := scenarioLog(t, id)

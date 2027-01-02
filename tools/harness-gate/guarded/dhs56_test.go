@@ -1,6 +1,7 @@
 package guarded
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -39,17 +40,54 @@ func TestImportRecordOfDHS56(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The entries of the golden's tries, as whole lines.
+	var steps1End, try2 string
+	for l := range strings.Lines(strings.ReplaceAll(string(golden), "\r\n", "\n")) {
+		if strings.Contains(l, `"serves":"try 2"`) {
+			try2 = l
+		}
+	}
+	steps1End = "\n    x_test.go:8:"
+	endedTry := func(n int) string {
+		for l := range strings.Lines(strings.ReplaceAll(string(golden), "\r\n", "\n")) {
+			if strings.Contains(l, `"serves":"try 1"`) {
+				if n == 1 {
+					return l
+				}
+				l = strings.Replace(l, `"try 1"`, fmt.Sprintf(`"try %d"`, n), 1)
+				return strings.ReplaceAll(l, "/s/two/", fmt.Sprintf("/s/two-%d/", n))
+			}
+		}
+		t.Fatal("the golden has no try 1")
+		return ""
+	}
 	for _, tc := range []struct{ name, old, new, want string }{
 		{"as written", "", "", ""},
-		{"a list grown by one too few", "conversations to import: 2", "conversations to import: 3", ListSessionsFirst + " (3 sessions after 1, want 3 more)"},
-		{"an empty export", "conversations to import: 2", "conversations to import: 0", ListToImport + " (none)"},
-		{"a second import that added one", `after the second import: ["ses_0","ses_1","ses_2"]`, `after the second import: ["ses_0","ses_1","ses_2","ses_3"]`, ListSessionsSecond + " (differs from before)"},
-		{"a session lost between the imports", `before the second import: ["ses_0",`, `before the second import: [`, ListSessionsAgain + " (differs from after the first import)"},
-		{"a path beside the home", "/s/home/blobs/ab", "/s/home2/ab", `"/s/home2/ab" is outside the scratch home`},
-		{"a path that climbs out", "/s/home/blobs/ab", "/s/home/../staged/ab", "is outside the scratch home"},
-		{"no path written", `["/s/home/sessions.db","/s/home/blobs/ab"]`, "[]", ListWritten + " (none)"},
-		{"no list of paths", `["/s/home/sessions.db","/s/home/blobs/ab"]`, "null", ListWritten + " (malformed)"},
-		{"the root as home", `"/s/home"`, `"/"`, ListScratchHome + " (malformed)"},
+		// The home rules of P-284 (6).
+		{"a path outside every home", "/s/one/home/blobs/ab", "/s/one/home2/ab", `steps 1-5: "/s/one/home2/ab" is in no listed home`},
+		{"a path that climbs out", "/s/one/home/blobs/ab", "/s/one/home/../staged/ab", "is in no listed home"},
+		{"a path in another try's home", `"written":["/s/two/home/sessions.db"]`, `"written":["/s/three/home/sessions.db"]`, `try 1: "/s/three/home/sessions.db" is in the home of try 2`},
+		{"no removal line", `import home removed: "/s/two/home"`, `import home kept: "/s/two/home"`, ListHomeRemoved + " (0 lines for the home of try 1)"},
+		{"another home removed", `import home removed: "/s/two/home"`, `import home removed: "/s/four/home"`, `"/s/four/home" is no listed home`},
+		{"a fourth try", try2, endedTry(2) + endedTry(3) + strings.Replace(try2, `"try 2"`, `"try 4"`, 1), "try 4: more than 3 tries"},
+		{"no counted try", try2, "", "try 1: no try counted"},
+		{"no try at all", endedTry(1) + try2, "", "steps 1-5: no try counted"},
+		{"a try left out", endedTry(1), "", "try 2: listed in the place of try 1"},
+		{"a try after the counted one", try2, try2 + endedTry(3), "try 2: a try follows the one that counted"},
+		{"one home for two tries", `"path":"/s/three/home"`, `"path":"/s/two/home"`, "try 2: its home is not apart from that of try 1"},
+		{"the root as home", `"path":"/s/one/home"`, `"path":"/"`, "steps 1-5: its path is malformed"},
+		{"no path written", `["/s/one/home/sessions.db","/s/one/home/blobs/ab"]`, "[]", "steps 1-5: no path written"},
+		// The set E and the session lists.
+		{"too few to import", `to import: ["conv-a","conv-b","conv-c"]`, `to import: ["conv-a","conv-b"]`, ListToImport + " (2 different ones of 2"},
+		{"no list to import", `to import: ["conv-a","conv-b","conv-c"]`, `to import: null`, ListToImport + " (malformed)"},
+		{"a planned conversation skipped", `{"conversation":"conv-d"`, `{"conversation":"conv-c"`, ListSkipped + ` ("conv-c"`},
+		{"a skipped conversation's title", `{"conversation":"conv-d"`, `{"title":"words","conversation":"conv-d"`, ListSkipped + " (malformed)"},
+		{"one conversation opened twice", `"regenerated":"conv-c"`, `"regenerated":"conv-a"`, ListOpened + " (want three different"},
+		{"a first import one short", `"written":["/s/one/home/sessions.db","/s/one/home/blobs/ab"],"beforeFirst":[],"afterFirst":["ses_0",`, `"written":["/s/one/home/sessions.db","/s/one/home/blobs/ab"],"beforeFirst":[],"afterFirst":[`, "steps 1-5: the first import lists 2 different sessions of 2, want 3"},
+		{"a second import that added one", `"afterSecond":["ses_0","ses_1","ses_2"]}` + steps1End, `"afterSecond":["ses_0","ses_1","ses_2","ses_3"]}` + steps1End, "steps 1-5: the session list changed"},
+		{"a kill before the first conversation", `"afterRestart":["ses_0"]`, `"afterRestart":[]`, "try 2: 0 sessions after the restart"},
+		{"a rest not imported", `"beforeSecond":["ses_0"],"afterSecond":["ses_0","ses_1","ses_2"]`, `"beforeSecond":["ses_0"],"afterSecond":["ses_0","ses_1"]`, "try 2: the second import did not add the rest"},
+		{"no staging file", `"staging":["/s/three/home/chat-import-staging/k2.zip"],`, "", "try 2: want the one staging file"},
 		{"a changed owner's home", "list after: 4 sessions", "list after: 5 sessions", ListOwnerAfter + " (differs from before)"},
 		{"no owner's list", "evidence: " + ListOwnerAfter, "note: " + ListOwnerAfter, ListOwnerAfter},
 	} {

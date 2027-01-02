@@ -4,14 +4,20 @@ package scenarios
 
 import (
 	"archive/zip"
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -35,11 +41,93 @@ type chatConversation struct {
 	length       int
 }
 
-func chatHasImage(c chatConversation) bool { return c.Image }
-func chatHasLink(c chatConversation) bool  { return c.Link != "" }
+func chatHasImage(c chatConversation) bool    { return c.Image }
+func chatHasLink(c chatConversation) bool     { return c.Link != "" }
+func chatHasBranch(c chatConversation) bool   { return c.Other != "" }
+func chatHasQuestion(c chatConversation) bool { return c.Question != "" }
 
-// chatHasBranch also asks for a first question to quote: a message is sent in it.
-func chatHasBranch(c chatConversation) bool { return c.Other != "" && c.Question != "" }
+// chatSkip is a conversation an import leaves out, by id and reason alone: the
+// importer also gives its title, which no record may hold.
+type chatSkip struct {
+	Conversation string `json:"conversation"`
+	Reason       string `json:"reason"`
+}
+
+// chatPlan is the plan of `dsh import chat --dry-run --json`.
+type chatPlan struct {
+	Conversations  []struct{ Conversation, Status, Title string }
+	Skipped        []chatSkip
+	OmittedByLimit int
+}
+
+// expected is E of P-284 (6), the conversations an import must store.
+func (p chatPlan) expected() []string {
+	var out []string
+	for _, c := range p.Conversations {
+		if c.Status == "import" {
+			out = append(out, c.Conversation)
+		}
+	}
+	return out
+}
+
+// chatChoice names three different conversations of a plan's E, one for each thing
+// the scenario opens a session to see.
+type chatChoice struct {
+	Image       string `json:"image"`
+	Search      string `json:"search"`
+	Regenerated string `json:"regenerated"`
+}
+
+// chatChoose is the second half of the preflight of service:vendor-chat-export: the
+// plan accounts for each of the listed conversations, and E holds three different
+// ones of export, one with an image, one with a web search and one with a
+// regenerated reply. One that has several of them stands for one only, so any choice
+// that fits is looked for. Its error names what no conversation is left for.
+func chatChoose(plan chatPlan, export map[string]chatConversation, listed int) (chatChoice, error) {
+	e := plan.expected()
+	if n := len(e) + len(plan.Skipped) + plan.OmittedByLimit; n != listed {
+		return chatChoice{}, fmt.Errorf("the plan accounts for %d conversations, the index lists %d", n, listed)
+	}
+	stored := map[string]chatConversation{}
+	for _, id := range e {
+		if c, ok := export[id]; ok {
+			stored[id] = c
+		}
+	}
+	whats := []string{"an image", "a web search", "a regenerated reply"}
+	kinds := make([][]chatConversation, len(whats))
+	for i, kind := range []func(chatConversation) bool{chatHasImage, chatHasLink, chatHasBranch} {
+		// The other two take at most two of a kind, so its first three are enough.
+		kinds[i] = chatKind(stored, kind)
+		kinds[i] = kinds[i][:min(len(whats), len(kinds[i]))]
+	}
+	var best []string
+	most := -1
+	var choose func(i, n int, ids []string)
+	choose = func(i, n int, ids []string) {
+		if i == len(kinds) {
+			if n > most {
+				most, best = n, slices.Clone(ids)
+			}
+			return
+		}
+		for _, c := range kinds[i] {
+			if !slices.Contains(ids, c.ID) {
+				choose(i+1, n+1, append(slices.Clone(ids), c.ID))
+			}
+		}
+		choose(i+1, n, append(slices.Clone(ids), ""))
+	}
+	choose(0, 0, nil)
+	var err error
+	for i, id := range best {
+		if id == "" {
+			err = errors.Join(err, fmt.Errorf("the %d conversations to import leave none with %s for a choice of three different ones", len(e), whats[i]))
+		}
+	}
+	return chatChoice{Image: best[0], Search: best[1], Regenerated: best[2]}, err
+}
 
 // chatKind is the conversations of export kind holds of, the shortest first: a page
 // shows a short one whole.
@@ -87,13 +175,19 @@ func (m chatMessage) text(kind string) string {
 	return b.String()
 }
 
-// chatExport is the preflight of service:vendor-chat-export: file is a ZIP with the
-// manifest and the index of an export, and its conversations hold one with an image,
-// one with a web search and one with a regenerated reply. Its errors quote no text.
-func chatExport(file string) (map[string]chatConversation, error) {
+// chatExport is the first half of the preflight of service:vendor-chat-export: file
+// is a ZIP with the manifest and the index of an export, which lists at least one
+// conversation. It returns those that read and how many different ones are listed.
+// Its errors quote no text.
+func chatExport(file string) (export map[string]chatConversation, listed int, err error) {
 	z, err := zip.OpenReader(file)
 	if err != nil {
-		return nil, fmt.Errorf("the archive does not open as a ZIP: %w", err)
+		// A PathError would put the archive's path in the record.
+		var at *fs.PathError
+		if errors.As(err, &at) {
+			err = at.Err
+		}
+		return nil, 0, fmt.Errorf("the archive does not open as a ZIP: %w", err)
 	}
 	defer z.Close()
 	entries := map[string]*zip.File{}
@@ -119,17 +213,22 @@ func chatExport(file string) (map[string]chatConversation, error) {
 		Version json.Number `json:"export_format_version"`
 	}
 	if err := read("manifest.json", &manifest); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if manifest.Version != "3" {
-		return nil, fmt.Errorf("the manifest has export format %q, want 3", manifest.Version)
+		return nil, 0, fmt.Errorf("the manifest has export format %q, want 3", manifest.Version)
 	}
 	var index []struct{ ID string }
 	if err := read("chat_session_index.json", &index); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	export := map[string]chatConversation{}
+	if len(index) == 0 {
+		return nil, 0, errors.New("the index lists no conversation")
+	}
+	export = map[string]chatConversation{}
+	ids := map[string]bool{}
 	for _, row := range index {
+		ids[row.ID] = true
 		var c struct {
 			Title    *string
 			Current  *int64 `json:"current_message_id"`
@@ -145,12 +244,7 @@ func chatExport(file string) (map[string]chatConversation, error) {
 		}
 		export[row.ID] = got
 	}
-	for what, kind := range map[string]func(chatConversation) bool{"an image": chatHasImage, "a web search": chatHasLink, "a regenerated reply": chatHasBranch} {
-		if len(chatKind(export, kind)) == 0 {
-			err = errors.Join(err, fmt.Errorf("none of the archive's %d conversations has %s", len(export), what))
-		}
-	}
-	return export, err
+	return export, len(ids), nil
 }
 
 // chatRead reads the branch of msgs the website shows: the line of parents from the
@@ -259,14 +353,138 @@ func chatLetters(s string) string {
 type chatHost struct {
 	uisetHost
 	c      *chromium
+	home   string
 	origin string
 }
 
-func chatWeb(t *testing.T, s *scenario.S, c *chromium, model string) *chatHost {
+// chatImportWithin bounds one import, its upload included.
+const chatImportWithin = 20 * time.Minute
+
+// chatWeb starts the host on home with the variables env and the import form turned
+// on, as a user's layer does, and signs c in.
+func chatWeb(t *testing.T, s *scenario.S, c *chromium, model, home string, env []string) *chatHost {
 	t.Helper()
-	h := uisetWeb(t, s.Home, []string{"DSH_HOME=" + s.Home}, s.Bin, writeLayer(t, s19NoOpen), writeLayer(t,
+	bundle, err := os.ReadFile(filepath.FromSlash("../../boot/profile/bundles/x.chat-import.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := uisetWeb(t, home, append([]string{"DSH_HOME=" + home}, env...), s.Bin, writeLayer(t, string(bundle)), writeLayer(t, s19NoOpen+"- id: x.chat-import\n  disabled: false\n"), writeLayer(t,
 		"- insert:\n    - id: claude\n      name: llm.claude-code\n- id: host.conversation\n  merge:\n    route: "+claudeCodeRoute.ID+"\n    models: ["+model+"]\n"))
-	return &chatHost{uisetHost: h, c: c, origin: c.signIn(t, h.link)}
+	// The scenario's cleanups remove the home before the test's own stop the host.
+	s.Cleanup(h.stop)
+	return &chatHost{uisetHost: h, c: c, home: home, origin: c.signIn(t, h.link)}
+}
+
+// kill ends the host's whole tree with no grace, as a crash does: the signal to the
+// terminal host alone would hang up the host's terminal, which it ends on in order.
+func (h *chatHost) kill(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := h.h.Process.StopTree(ctx, 0); err != nil {
+		t.Fatalf("killing the host: %v", err)
+	}
+}
+
+// leave takes the tab off the host's page, which would go on asking a host that is gone.
+func (h *chatHost) leave(t *testing.T) {
+	t.Helper()
+	if err := h.c.active(t).Navigate("about:blank"); err != nil {
+		t.Fatalf("leaving the page: %v", err)
+	}
+}
+
+// submit opens the import page, fills its form as the owner does and sends it.
+func (h *chatHost) submit(t *testing.T, archive, workspace string) {
+	t.Helper()
+	b := h.c.active(t)
+	if err := b.Navigate(h.origin + "/x/chat-import"); err != nil {
+		t.Fatalf("opening the import page: %v", err)
+	}
+	h.await(t, "the import form", `document.readyState === 'complete' && window.htmx && document.querySelector('#chat-import-form') && document.querySelector('#chat-import-status').dataset.state === ''`)
+	if err := b.ChooseFile("#chat-import-form input[name=file]", archive); err != nil {
+		t.Fatal("the form does not take the archive")
+	}
+	h.await(t, "the chosen file and workspace", fmt.Sprintf(`(() => { const f = document.querySelector('#chat-import-form').elements;
+  f.workspace.value = %[1]s; return f.workspace.value === %[1]s && f.file.files.length === 1; })()`, jsString(workspace)))
+	if err := b.Click("#chat-import-form button[type=submit]"); err != nil {
+		t.Fatalf("submitting the form: %v", err)
+	}
+}
+
+// chatPartly reads the status page, more often than the page itself does, until it
+// shows more than %d conversations handled and not all of them (true), or an import
+// that ended (false).
+const chatPartly = `(async (skipped) => { for (const end = Date.now() + %d; Date.now() < end; await new Promise((r) => setTimeout(r, 5))) {
+  const page = await (await fetch('/x/chat-import', { headers: { 'Accept': 'text/html' } })).text();
+  const s = new DOMParser().parseFromString(page, 'text/html').querySelector('#chat-import-status');
+  if (s.dataset.state === 'done' || s.dataset.state === 'failed') return false;
+  const p = s.querySelector('progress');
+  if (p && p.value > skipped && p.value < p.max) return true;
+} throw new Error('the import neither ended nor progressed'); })(%d)`
+
+// partly waits until the status page shows that the import has stored something and
+// has not finished; it is false for one that ended first. The page counts skipped
+// conversations as handled, so more than those must be.
+func (h *chatHost) partly(t *testing.T, skipped int) bool {
+	t.Helper()
+	return uisetEval[bool](t, h.c.active(t), fmt.Sprintf(chatPartly, chatImportWithin.Milliseconds(), skipped))
+}
+
+// chatResult is what the page reports of a finished import.
+type chatResult struct {
+	State, Alert string
+	Lines        []string // the sentences with its counts
+	Sessions     []string
+	Items        []string // the skipped conversations; private, for their titles
+}
+
+// result waits for the import's end and reads what the page reports.
+func (h *chatHost) result(t *testing.T) chatResult {
+	t.Helper()
+	if !uisetPoll(t, chatImportWithin, func() bool {
+		return h.holds(`['done', 'failed'].includes(document.querySelector('#chat-import-status')?.dataset.state)`)
+	}) {
+		t.Fatalf("the import did not end within %s", chatImportWithin)
+	}
+	var r chatResult
+	h.c.eval(t, `(() => { const s = document.querySelector('#chat-import-status'), texts = (q) => [...s.querySelectorAll(q)].map((e) => e.textContent.trim());
+  return { State: s.dataset.state, Alert: texts('p[role=alert]').join(' '), Lines: texts(':scope > p'), Sessions: texts('li a'),
+    Items: [...s.querySelectorAll('li')].filter((e) => !e.querySelector('a')).map((e) => e.textContent.trim()) }; })()`, &r)
+	return r
+}
+
+// check holds what the page reports against plan: it imported and already lists the
+// counts wanted, and leaves out what the plan does. A conversation of the plan that it
+// skipped is named by its id and the importer's reason.
+func (r chatResult) check(t *testing.T, what string, plan chatPlan, imported, already int) {
+	t.Helper()
+	if r.State != "done" || r.Alert != "" {
+		t.Errorf("%s ended %s: %s", what, r.State, r.Alert)
+	}
+	for _, item := range r.Items {
+		for _, c := range plan.Conversations {
+			if name := cmp.Or(c.Title, c.Conversation); strings.HasPrefix(item, name+": ") {
+				t.Errorf("%s skipped conversation %s, which the plan imports: %s", what, c.Conversation, item[strings.LastIndex(item, "(")+1:])
+			}
+		}
+	}
+	count := func(label string) int {
+		for _, l := range r.Lines {
+			if n, ok := strings.CutPrefix(l, label+": "); ok {
+				v, err := strconv.Atoi(n)
+				if err != nil {
+					t.Errorf("the page gives no number of %q", label)
+				}
+				return v
+			}
+		}
+		return 0
+	}
+	got := [5]int{count("Conversations imported"), len(r.Sessions), count("Conversations already imported before"), count("Conversations skipped"), count("Older conversations left out by the limit")}
+	if want := [5]int{imported, imported, already, len(plan.Skipped), plan.OmittedByLimit}; got != want {
+		t.Fatalf("%s reports %v imported, sessions, already imported, skipped and left out; want %v", what, got, want)
+	}
 }
 
 // workspace adds dir as a workspace, as the page does, and returns its id.
@@ -312,7 +530,7 @@ func (h *chatHost) ask(t *testing.T, s *scenario.S, sid, model, prompt string) (
 		t.Fatalf("choosing the model answered %d", status)
 	}
 	last := int64(-1)
-	for _, e := range storedHistory(t, s, s.Home, sid) {
+	for _, e := range storedHistory(t, s, h.home, sid) {
 		last = max(last, e.Seq)
 	}
 	h.c.openSession(t, h.origin, sid)
@@ -327,7 +545,7 @@ func (h *chatHost) ask(t *testing.T, s *scenario.S, sid, model, prompt string) (
 	}
 	var evs []protocol.Event
 	if !uisetPoll(t, attachTurn, func() bool {
-		evs = slices.DeleteFunc(storedHistory(t, s, s.Home, sid), func(e protocol.Event) bool { return e.Seq <= last })
+		evs = slices.DeleteFunc(storedHistory(t, s, h.home, sid), func(e protocol.Event) bool { return e.Seq <= last })
 		// A reader of an open turn sees it repaired as interrupted.
 		return len(ofType(evs, "turn/end")) > 0 && turnEnd(t, evs).Reason.Kind != "interrupted"
 	}) {

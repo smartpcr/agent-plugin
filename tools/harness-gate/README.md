@@ -884,15 +884,20 @@ judges it per stage and run kind, so `m5stage.go` dispatches its commands first.
   one, which reads from the system (`/proc`, or `netstat` and `tasklist`) which program
   sent each request to a code host. The scenario signs `gh` out and in again.
 - `guarded --batch 56.10` runs `DH-E-XINSPECT-4` in WSL only. It needs
-  `DSH_VENDOR_CHAT_EXPORT`, the path of a real vendor chat export: unset, or not a
-  file that opens as a ZIP, it ends `dropped (environment unavailable:
-  vendor-chat-export)` and imports nothing. The scenario logs the scratch home's session
-  list before and after each of the two imports, every path the imports wrote, and the
-  owner's session list before and after as a count and a hash. The gate fails the batch
-  when the first import adds another number of sessions than the archive has
-  conversations, the second changes the list, a path lies outside the scratch home, or
-  the owner's list changed. The record holds ids and counts, no title, text or path of
-  the archive. The person who provided the archive deletes it after the run.
+  `DSH_VENDOR_CHAT_EXPORT`, the path of a real vendor chat export. Unset, it ends
+  `dropped (environment unavailable: vendor-chat-export)`. Set but not an export with an
+  image, a web search and a regenerated reply in three different conversations, it ends
+  `fail (preflight: vendor-chat-export)`. Neither imports anything. The scenario imports
+  through the web form and again with `dsh import chat` on one scratch home, then kills
+  the host during a form import on a new home, at most three tries. It logs the
+  conversations to import, the skipped ones by id and reason, the owner's session list
+  before and after as a count and a hash, and an entry for each import home: the paths
+  written, the staging file of a killed import, the session list around each import, and
+  that the home is gone. The gate fails the batch when a home holds other sessions than
+  its imports owe, a path lies outside the home of its own step or try, a home has no
+  removal line, no try counted or there were more than three, or the owner's list
+  changed. The record holds no title, no text and not the archive's path. The person who
+  provided the archive deletes it after the run.
 - The evidence lint fails a record line holding a secret shape
   (`acceptance/secretscan.go`; named by line, never by value) and a row that ran
   outside the gate venue without a `Versions` (or `External versions`) and an

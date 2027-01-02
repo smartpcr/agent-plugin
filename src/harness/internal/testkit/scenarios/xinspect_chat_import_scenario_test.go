@@ -5,7 +5,9 @@ package scenarios
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -17,7 +19,6 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 )
 
 // svcVendorChatExport is service:vendor-chat-export (architecture.md TEC-3).
@@ -25,154 +26,185 @@ const svcVendorChatExport = "vendor-chat-export"
 
 // TestVendorChatExportIsImportedTwice is DH-E-XINSPECT-4
 // (docs/harness/areas/x-inspector-timeline.md; Stage 9.6, batch 56.10;
-// DH-D-XINSPECT-7).
+// DH-D-XINSPECT-7, P-284 (6)).
 //
 // Given an archive the tester exported from their own account on the vendor's chat
-// website, a scratch home with one workspace, a real browser and the signed-in
-// Claude Code route. When `dsh import chat` runs with --dry-run, then for real; the
-// sessions with an image, a web search and a regenerated reply are opened in the web
-// UI; a message is sent in one; the same archive is imported again; and, on copies
-// of the home as it was before, an import is killed part-way and run again. Then the
-// dry run leaves the home as it was; the session list grows by exactly the planned
-// conversations, with the website's titles and dates; the page shows the image, the
-// search as links and the branch the website showed; the model answers from the
-// imported history; the second import changes no list and counts every conversation
-// as already imported; and after the kill no half-written session is listed and the
-// second run completes the rest.
+// website, scratch homes, a real browser and the signed-in Claude Code route.
+// E is the set of conversations the dry run plans to import.
 //
-// Not covered: the contract imports through the web form, kills the host and looks
-// at a staging file. The harness has no such form and no staging file: the command
-// line is the one way in.
+// On scratch home 1, when (1) `dsh import chat --dry-run` runs, then the home is as
+// it was; when (2) the owner imports the archive through the web form of a host with
+// x.chat-import on, then the home has exactly E, with the website's titles and dates,
+// and the page reports the count and the plan's skipped and omitted figures; when (3)
+// three different sessions are opened, then they show the image, the search as links
+// and the branch the website showed; when (4) a message is sent in one, then the model
+// answers from the imported history; and when (5) `dsh import chat` imports the archive
+// again, then it writes nothing and counts all of E as already imported.
 //
-// Preflight: the archive exists, opens as a ZIP, has its manifest and holds the
-// three kinds of conversation. The batch's runner preflights the route. An unset
-// input records "dropped (environment unavailable: vendor-chat-export)" (D-M5-5), a
-// bad archive "fail (preflight: vendor-chat-export)".
+// (6) On a new, empty home, when the host is killed while its status page shows some
+// of E stored and not all, and is started again, then the home holds some whole
+// sessions of E and no staging file, and a second form import stores the rest. An
+// import that ended before the kill does not count: its home is recorded and deleted,
+// and another new one is tried, three in all.
 //
-// Cleanup: the hosts are stopped and the homes, the workspace and the staged copy
-// removed. The archive is private: nothing here logs a title or a text of it, and
-// the tester deletes it from the machine.
+// Preflight, all before the first import: the archive (chatExport, chatChoose) and
+// the browser here, the route by the batch's runner. An unset input records "dropped
+// (environment unavailable: vendor-chat-export)" (D-M5-5), a bad archive "fail
+// (preflight: vendor-chat-export)".
+//
+// Cleanup: the hosts are stopped and every home removed; the check that they are gone
+// runs last. The archive is private: nothing here logs its path, or a title or a text
+// of it, and the tester deletes it from the machine.
 //
 // Input: DSH_VENDOR_CHAT_EXPORT, the archive's path.
 //
 //dsh:scenario DH-E-XINSPECT-4
 func TestVendorChatExportIsImportedTwice(t *testing.T) {
-	scenario.Run(t, "DH-E-XINSPECT-4", scenario.Needs{Bin: true, Deadline: 60 * time.Minute}, func(s *scenario.S) {
+	scenario.Run(t, "DH-E-XINSPECT-4", scenario.Needs{Bin: true, Deadline: 90 * time.Minute}, func(s *scenario.S) {
+		// Cleanups run last first, so this one runs after the removal of each home.
+		var homes []string
+		s.Cleanup(func() {
+			for _, home := range homes {
+				if _, err := os.Lstat(home); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("the import home %s is still there (%v)", home, err)
+					continue
+				}
+				t.Logf("evidence: import home removed: %s", chatJSON(filepath.ToSlash(home)))
+			}
+		})
+		newHome := func(serves string) *chatHome {
+			home := scenario.Home(s)
+			homes = append(homes, home)
+			return &chatHome{dir: home, Path: filepath.ToSlash(home), Serves: serves}
+		}
+		record := func(h *chatHome) { t.Logf("evidence: import home: %s", chatJSON(h)) }
+
 		archive, err := filepath.Abs(m5Input(t, svcVendorChatExport, "DSH_VENDOR_CHAT_EXPORT", "a ZIP exported from the vendor's chat website"))
 		m5Preflight(t, svcVendorChatExport, err)
-		export, err := chatExport(archive)
+		export, listed, err := chatExport(archive)
 		m5Preflight(t, svcVendorChatExport, err)
-		t.Logf("preflight %s: %d conversations: %d with an image, %d with a web search, %d with a regenerated reply", svcVendorChatExport,
-			len(export), len(chatKind(export, chatHasImage)), len(chatKind(export, chatHasLink)), len(chatKind(export, chatHasBranch)))
-		drive := m5Chromium(t, s)
-		model := claudeCodeRoute.model(t)
-		t.Logf("evidence: scratch home: %q", filepath.ToSlash(s.Home))
+		digest := chatDigest(t, archive)
 		owner := chatOwnerSessions(t, s)
 		t.Logf("evidence: owner session list before: %s", owner)
 
-		staged := filepath.Join(s.TempDir(), "export.zip")
-		digest := chatStage(t, archive, staged)
-		before := homeListing(t, s.Home)
+		// (1)
+		one := newHome("steps 1-5")
+		before := homeListing(t, one.dir)
 		var dry chatDoc
-		chatImport(t, s, s.Home, staged, &dry, "--dry-run")
-		if got := homeListing(t, s.Home); got != before {
-			t.Errorf("the dry run changed the home from %q to %q", before, got)
+		m5Preflight(t, svcVendorChatExport, chatImport(t, s, one.dir, archive, &dry, nil, "--dry-run"))
+		if got := homeListing(t, one.dir); got != before {
+			t.Fatalf("the dry run changed the home from %q to %q", before, got)
 		}
-		planned := map[string]string{} // title by conversation
-		for _, c := range dry.Plan.Conversations {
-			if c.Status != "import" {
-				t.Errorf("the dry run on an empty home lists conversation %s as %s", c.Conversation, c.Status)
-			}
-			planned[c.Conversation] = c.Title
+		plan, e := dry.Plan, dry.Plan.expected()
+		if len(e) != len(plan.Conversations) {
+			t.Fatalf("the dry run on an empty home plans %d conversations and imports %d of them", len(plan.Conversations), len(e))
 		}
-		for _, k := range dry.Plan.Skipped {
-			t.Logf("skipped conversation %s: %s", k.Conversation, k.Reason)
-		}
-		t.Logf("evidence: conversations to import: %d", len(planned))
+		choice, err := chatChoose(plan, export, listed)
+		m5Preflight(t, svcVendorChatExport, err)
+		drive := m5Chromium(t, s)
+		model := claudeCodeRoute.model(t)
+		t.Logf("evidence: conversations to import: %s", chatJSON(e))
+		t.Logf("evidence: conversations skipped: %s", chatJSON(append([]chatSkip{}, plan.Skipped...)))
+		t.Logf("evidence: conversations left out by the limit: %d", plan.OmittedByLimit)
+		t.Logf("evidence: conversations opened: %s", chatJSON(choice))
 
-		// The workspace the sessions join is added in the web UI.
-		web := chatWeb(t, s, drive, model)
-		workspace := web.workspace(t, s.Workspace)
-		web.stop()
-		fresh := s.TempDir()
-		chatCopyDB(t, s.Home, fresh)
-
-		empty := chatSessions(t, s, s.Home)
-		t.Logf("evidence: session list before the first import: %s", chatIDs(empty))
-		var first chatDoc
-		took, written := chatWatched(t, s, func(tmp []string) time.Duration {
-			return chatImport(t, s, s.Home, staged, &first, append(tmp, "--workspace", workspace)...)
-		}, filepath.Dir(staged))
-		all := chatSessions(t, s, s.Home)
-		t.Logf("evidence: session list after the first import: %s", chatIDs(all))
-		if len(first.Result.Sessions) != len(planned) || len(all)-len(empty) != len(planned) {
-			t.Fatalf("the first import reports %d sessions and the list grew by %d, want the %d planned", len(first.Result.Sessions), len(all)-len(empty), len(planned))
+		// (2)
+		one.BeforeFirst = chatIDs(chatSessions(t, s, one.dir))
+		var web *chatHost
+		var workspace string
+		var first chatResult
+		one.Written = chatWatched(t, s, one.dir, func(env []string) {
+			web = chatWeb(t, s, drive, model, one.dir, env)
+			workspace = web.workspace(t, s.Workspace)
+			web.submit(t, archive, workspace)
+			first = web.result(t)
+		})
+		first.check(t, "the first import", plan, len(e), 0)
+		all := chatSessions(t, s, one.dir)
+		one.AfterFirst = chatIDs(all)
+		if len(one.BeforeFirst) != 0 || !slices.Equal(one.AfterFirst, slices.Sorted(slices.Values(first.Sessions))) {
+			t.Fatalf("the list went from %d to %d sessions, which are not the %d the page names", len(one.BeforeFirst), len(all), len(first.Sessions))
 		}
-		// Both the plan and the result list the conversations in the order imported.
-		sessions := map[string]string{} // by conversation
-		for i, c := range dry.Plan.Conversations {
-			id := first.Result.Sessions[i]
-			sessions[c.Conversation] = id
+		// Both the plan and the page list the conversations in the order imported.
+		sessions, titles := map[string]string{}, map[string]string{} // by conversation
+		for i, c := range plan.Conversations {
+			id := first.Sessions[i]
+			sessions[c.Conversation], titles[c.Conversation] = id, c.Title
 			at := slices.IndexFunc(all, func(x chatSession) bool { return x.ID == id })
-			if at < 0 {
-				t.Fatalf("the list lacks session %s, which the import reports", id)
-			}
-			if e := export[c.Conversation]; !e.Times[all[at].CreatedAt.UnixMilli()] {
+			if x := export[c.Conversation]; !x.Times[all[at].CreatedAt.UnixMilli()] {
 				t.Errorf("session %s has the date %s, which no message of conversation %s has", id, all[at].CreatedAt, c.Conversation)
-			} else if got, want := chatLetters(c.Title), chatLetters(e.Title); got == "" && want != "" || !strings.HasPrefix(want, got) {
+			} else if got, want := chatLetters(c.Title), chatLetters(x.Title); got == "" && want != "" || !strings.HasPrefix(want, got) {
 				t.Errorf("conversation %s is imported under another title than the website gives it", c.Conversation)
 			}
 		}
 
-		web = chatWeb(t, s, drive, model)
-		open := func(kind func(chatConversation) bool, what string) (chatConversation, string) {
-			for _, c := range chatKind(export, kind) {
-				if sid, ok := sessions[c.ID]; ok {
-					drive.openSession(t, web.origin, sid)
-					t.Logf("opened session %s, which has %s", sid, what)
-					web.await(t, "the title of the conversation with "+what, fmt.Sprintf(chatTitleSays, jsString("/sessions/"+sid), jsString(chatLetters(planned[c.ID]))))
-					return c, sid
-				}
-			}
-			t.Fatalf("no conversation with %s was imported", what)
-			return chatConversation{}, ""
+		// (3)
+		open := func(id, what string) chatConversation {
+			sid := sessions[id]
+			drive.openSession(t, web.origin, sid)
+			web.await(t, "the title of the conversation with "+what, fmt.Sprintf(chatTitleSays, jsString("/sessions/"+sid), jsString(chatLetters(titles[id]))))
+			return export[id]
 		}
-		open(chatHasImage, "an image")
+		open(choice.Image, "an image")
 		web.await(t, "the image", `(() => { const i = document.querySelector('#transcript img.fa-thumb'); i?.scrollIntoView(); return i?.complete && i.naturalWidth > 0; })()`)
-		c, _ := open(chatHasLink, "a web search")
+		c := open(choice.Search, "a web search")
 		web.await(t, "the search as a link", fmt.Sprintf(
 			`[...document.querySelectorAll('#transcript .t-assistant a[href]')].some((a) => a.href === new URL(%s).href)`, jsString(c.Link)))
-		c, sid := open(chatHasBranch, "a regenerated reply")
+		c = open(choice.Regenerated, "a regenerated reply")
 		web.await(t, "the branch the website showed", fmt.Sprintf(chatPageSays, jsString(c.Shown)))
 		if web.holds(fmt.Sprintf(chatPageSays, jsString(c.Other))) {
-			t.Errorf("session %s shows the reply the website had replaced", sid)
+			t.Errorf("session %s shows the reply the website had replaced", sessions[c.ID])
 		}
 
-		// The answer holds words only the imported history has, so it is compared,
+		// (4) The answer holds words only the imported history has, so it is compared,
 		// never logged.
-		answer, client := web.ask(t, s, sid, model, "Repeat the first message I sent in this conversation, word for word and in its own language, and write nothing else.")
-		if !strings.Contains(chatLetters(answer), c.Question) {
+		asked := slices.DeleteFunc(chatKind(export, chatHasQuestion), func(c chatConversation) bool { return sessions[c.ID] == "" })
+		if len(asked) == 0 {
+			t.Fatal("no imported conversation begins with a question long enough to recognise in an answer")
+		}
+		answer, client := web.ask(t, s, sessions[asked[0].ID], model, "Repeat the first message I sent in this conversation, word for word and in its own language, and write nothing else.")
+		if !strings.Contains(chatLetters(answer), asked[0].Question) {
 			t.Errorf("the model's answer of %d bytes does not repeat the imported conversation's first question", len(answer))
 		}
 		t.Logf("evidence: versions: Claude Code %s; Chromium %s", client, s19Version(t, drive.active(t)))
+		web.leave(t)
 		web.stop()
 
-		t.Logf("evidence: session list before the second import: %s", chatIDs(chatSessions(t, s, s.Home)))
+		// (5)
+		rows := chatSessions(t, s, one.dir)
+		one.BeforeSecond = chatIDs(rows)
 		var second chatDoc
-		_, again := chatWatched(t, s, func(tmp []string) time.Duration {
-			return chatImport(t, s, s.Home, staged, &second, append(tmp, "--workspace", workspace)...)
-		}, filepath.Dir(staged))
-		last := chatSessions(t, s, s.Home)
-		t.Logf("evidence: session list after the second import: %s", chatIDs(last))
-		if len(second.Result.Sessions) != 0 || second.Result.AlreadyImported != len(planned) || chatIDs(last) != chatIDs(all) {
-			t.Errorf("the second import reports %d sessions and %d already imported of %d, and the list went from %d to %d",
-				len(second.Result.Sessions), second.Result.AlreadyImported, len(planned), len(all), len(last))
+		one.Written = chatUnion(one.Written, chatWatched(t, s, one.dir, func(env []string) {
+			if err := chatImport(t, s, one.dir, archive, &second, env, "--workspace", workspace); err != nil {
+				t.Fatalf("the second import: %v", err)
+			}
+		}))
+		last := chatSessions(t, s, one.dir)
+		one.AfterSecond, one.Outcome = chatIDs(last), chatCounted
+		record(one)
+		if r := second.Result; len(r.Sessions) != 0 || r.AlreadyImported != len(e) || !slices.Equal(r.Skipped, plan.Skipped) || r.OmittedByLimit != plan.OmittedByLimit {
+			t.Errorf("the second import reports %d sessions, %d already imported, %d skipped and %d omitted; want 0, %d and the plan's %d and %d",
+				len(r.Sessions), r.AlreadyImported, len(r.Skipped), r.OmittedByLimit, len(e), len(plan.Skipped), plan.OmittedByLimit)
 		}
-		t.Logf("evidence: paths written by the imports: %s", chatJSON(chatUnion(written, again)))
+		if !slices.Equal(last, rows) {
+			t.Errorf("the second import changed the %d sessions or their events", len(rows))
+		}
 
-		chatKilled(t, s, fresh, staged, workspace, all, took)
+		// (6)
+		for n := 1; ; n++ {
+			if n > chatTries {
+				scenario.Cause(t, chatEnded)
+				t.Fatal(chatEnded)
+			}
+			try := newHome(fmt.Sprintf("try %d", n))
+			chatKilled(t, s, drive, model, try, archive, plan, all)
+			record(try)
+			if try.Outcome == chatCounted {
+				break
+			}
+		}
 
-		if got := chatStage(t, archive, staged); got != digest {
+		if chatDigest(t, archive) != digest {
 			t.Errorf("the archive changed during the run")
 		}
 		after := chatOwnerSessions(t, s)
@@ -181,6 +213,30 @@ func TestVendorChatExportIsImportedTwice(t *testing.T) {
 			t.Errorf("the owner's session list changed from %s to %s", owner, after)
 		}
 	})
+}
+
+// The outcomes of an import home (P-284 (6)), and how many homes step (6) may try.
+const (
+	chatCounted = "counted"
+	chatNoKill  = "ended before the kill"
+	chatEnded   = "the import " + chatNoKill
+	chatTries   = 3
+)
+
+// chatHome is the record's entry of an import home. Its lists are session ids; Staging
+// is what the staging folder held between the kill and the restart.
+type chatHome struct {
+	dir          string
+	Path         string   `json:"path"`
+	Serves       string   `json:"serves"`
+	Outcome      string   `json:"outcome"`
+	Written      []string `json:"written"`
+	Staging      []string `json:"staging,omitempty"`
+	BeforeFirst  []string `json:"beforeFirst"`
+	AfterFirst   []string `json:"afterFirst,omitempty"`
+	AfterRestart []string `json:"afterRestart,omitempty"`
+	BeforeSecond []string `json:"beforeSecond,omitempty"`
+	AfterSecond  []string `json:"afterSecond,omitempty"`
 }
 
 // chatPageSays is true when the letters (chatLetters) of the transcript hold %s,
@@ -192,12 +248,11 @@ const (
 
 // chatDoc is `dsh import chat --json`.
 type chatDoc struct {
-	Plan struct {
-		Conversations []struct{ Conversation, Status, Title string }
-		Skipped       []struct{ Conversation, Reason string }
-	}
+	Plan   chatPlan
 	Result struct {
 		Sessions        []string
+		Skipped         []chatSkip
+		OmittedByLimit  int
 		AlreadyImported int
 	}
 }
@@ -215,47 +270,46 @@ func chatProgram(s *scenario.S, home string, env []string, args ...string) launc
 
 // chatJSONRun runs the binary on home and decodes its JSON result into out. What it
 // printed may quote the archive, so a failure tells only its exit code.
-func chatJSONRun(t *testing.T, s *scenario.S, home string, env []string, out any, args ...string) time.Duration {
+func chatJSONRun(t *testing.T, s *scenario.S, home string, env []string, out any, args ...string) error {
 	t.Helper()
-	h, err := launcher.Run(t, 20*time.Minute, chatProgram(s, home, env, args...))
-	took := time.Since(h.Started)
+	h, err := launcher.Run(t, chatImportWithin, chatProgram(s, home, env, args...))
 	if err == nil {
 		err = json.Unmarshal([]byte(h.Stdout.String()), out)
 	}
 	if code := h.Process.ExitCode(); err != nil || code != 0 {
-		t.Fatalf("dsh %s %s exited %d after %s (result: %v)", args[0], args[1], code, took, err)
+		return fmt.Errorf("dsh %s %s exited %d (result: %v)", args[0], args[1], code, err)
 	}
-	return took
+	return nil
 }
 
-// chatImport runs `dsh import chat` on archive; an extra of the form NAME=value
-// goes into its environment, any other among its arguments.
-func chatImport(t *testing.T, s *scenario.S, home, archive string, out *chatDoc, extra ...string) time.Duration {
+// chatImport runs `dsh import chat` on archive.
+func chatImport(t *testing.T, s *scenario.S, home, archive string, out *chatDoc, env []string, extra ...string) error {
 	t.Helper()
-	isEnv := func(x string) bool { return strings.Contains(x, "=") }
-	env := slices.DeleteFunc(slices.Clone(extra), func(x string) bool { return !isEnv(x) })
-	return chatJSONRun(t, s, home, env, out, append([]string{"import", "chat", archive, "--json"}, slices.DeleteFunc(slices.Clone(extra), isEnv)...)...)
+	return chatJSONRun(t, s, home, env, out, append([]string{"import", "chat", archive, "--json"}, extra...)...)
 }
 
 func chatSessions(t *testing.T, s *scenario.S, home string) []chatSession {
 	t.Helper()
 	var rows []chatSession
-	chatJSONRun(t, s, home, nil, &rows, "session", "list", "--json")
+	if err := chatJSONRun(t, s, home, nil, &rows, "session", "list", "--json"); err != nil {
+		t.Fatal(err)
+	}
 	slices.SortFunc(rows, func(a, b chatSession) int { return strings.Compare(a.ID, b.ID) })
 	return rows
 }
 
-func chatJSON(v []string) string {
-	b, _ := json.Marshal(append([]string{}, v...))
+func chatJSON(v any) string {
+	b, _ := json.Marshal(v)
 	return string(b)
 }
 
-func chatIDs(rows []chatSession) string {
-	var ids []string
+// chatIDs is the ids of rows, sorted as they are; never nil.
+func chatIDs(rows []chatSession) []string {
+	ids := []string{}
 	for _, r := range rows {
 		ids = append(ids, r.ID)
 	}
-	return chatJSON(ids)
+	return ids
 }
 
 // chatOwnerSessions counts and digests the session list of the home the owner's own
@@ -276,37 +330,48 @@ func chatOwnerSessions(t *testing.T, s *scenario.S) string {
 	} else if !os.IsNotExist(err) {
 		t.Fatalf("the owner's home: %v", err)
 	}
-	return fmt.Sprintf("%d sessions, sha256 %x", len(rows), sha256.Sum256([]byte(chatIDs(rows))))
+	return fmt.Sprintf("%d sessions, sha256 %x", len(rows), sha256.Sum256([]byte(chatJSON(chatIDs(rows)))))
 }
 
-// chatStage copies the archive to staged and returns its digest.
-func chatStage(t *testing.T, archive, staged string) string {
+// chatDigest is the digest of the archive, which a failure does not name.
+func chatDigest(t *testing.T, archive string) string {
 	t.Helper()
-	b, err := os.ReadFile(archive)
-	if err == nil {
-		err = os.WriteFile(staged, b, 0o600)
-	}
+	f, err := os.Open(archive)
 	if err != nil {
-		t.Fatalf("staging the archive: %v", err)
+		t.Fatal("the archive does not open")
 	}
-	return sha256Digest(b)
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		t.Fatal("the archive does not read")
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
-// chatWatched runs f with a temporary directory of its own, whose variables f gets,
-// and returns what f returned and the files that f created or changed in the scratch
-// home, the workspace, that directory and dirs, sorted.
-func chatWatched(t *testing.T, s *scenario.S, f func(tmp []string) time.Duration, dirs ...string) (time.Duration, []string) {
+// chatWatched runs f with the variables of a temporary directory inside home, so that
+// what a host keeps there goes with the home, and returns the files that were created
+// or changed meanwhile in home, the scenario's own unused home and the workspace, sorted.
+func chatWatched(t *testing.T, s *scenario.S, home string, f func(env []string)) []string {
 	t.Helper()
-	tmp := s.TempDir()
-	dirs = append(dirs, s.Home, s.Workspace, tmp)
+	tmp := filepath.Join(home, "scenario-tmp")
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	stamps := func() map[string]string {
 		out := map[string]string{}
-		for _, dir := range dirs {
+		for _, dir := range []string{home, s.Home, s.Workspace} {
 			if err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+				// A running host removes files while they are listed.
+				if errors.Is(err, fs.ErrNotExist) {
+					return nil
+				}
 				if err != nil || d.IsDir() {
 					return err
 				}
 				info, err := d.Info()
+				if errors.Is(err, fs.ErrNotExist) {
+					return nil
+				}
 				if err == nil {
 					out[filepath.ToSlash(p)] = fmt.Sprint(info.Size(), info.ModTime().UnixNano())
 				}
@@ -318,81 +383,83 @@ func chatWatched(t *testing.T, s *scenario.S, f func(tmp []string) time.Duration
 		return out
 	}
 	before := stamps()
-	took := f([]string{"TMPDIR=" + tmp, "TMP=" + tmp, "TEMP=" + tmp})
+	f([]string{"TMPDIR=" + tmp, "TMP=" + tmp, "TEMP=" + tmp})
 	after := stamps()
 	maps.DeleteFunc(after, func(p, v string) bool { return before[p] == v })
-	return took, slices.Sorted(maps.Keys(after))
+	return slices.Sorted(maps.Keys(after))
 }
 
 func chatUnion(a, b []string) []string {
 	return slices.Compact(slices.Sorted(slices.Values(slices.Concat(a, b))))
 }
 
-// chatCopyDB copies the database of the home from, which no host runs on, to the
-// directory to.
-func chatCopyDB(t *testing.T, from, to string) {
+// chatKilled is one try of step (6) on the new home try, whose entry it completes: a
+// form import whose host is killed part-way, the restart, and the import of the rest.
+// all is the list of the undisturbed import, whose sessions have the same ids.
+func chatKilled(t *testing.T, s *scenario.S, c *chromium, model string, try *chatHome, archive string, plan chatPlan, all []chatSession) {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(from, "dsh.db*"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("the home has no database: %v", err)
-	}
-	for _, f := range files {
-		b, err := os.ReadFile(f)
-		if err == nil {
-			err = os.WriteFile(filepath.Join(to, filepath.Base(f)), b, 0o600)
+	try.BeforeFirst = chatIDs(chatSessions(t, s, try.dir))
+	staged := func() []string {
+		entries, err := os.ReadDir(filepath.Join(try.dir, "chat-import-staging"))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("listing the staging folder: %v", err)
 		}
-		if err != nil {
-			t.Fatalf("copying the home's database: %v", err)
+		var out []string
+		for _, e := range entries {
+			out = append(out, filepath.ToSlash(filepath.Join(try.dir, "chat-import-staging", e.Name())))
 		}
+		return out
 	}
-}
+	try.Written = chatWatched(t, s, try.dir, func(env []string) {
+		web := chatWeb(t, s, c, model, try.dir, env)
+		workspace := web.workspace(t, s.Workspace)
+		web.submit(t, archive, workspace)
+		partly := web.partly(t, len(plan.Skipped))
+		web.kill(t)
+		try.Staging = staged()
+		web.leave(t)
+		if left := chatSessions(t, s, try.dir); !partly || len(left) >= len(all) {
+			try.Outcome, try.AfterFirst = chatNoKill, chatIDs(left)
+			return
+		}
+		if len(try.Staging) != 1 {
+			t.Errorf("the killed import left %d staging files, want its own", len(try.Staging))
+		}
 
-// chatKilled imports staged into homes with the database in fresh and kills the import, each
-// time at another moment, until it dies with some conversations stored and some not.
-// The sessions then listed are whole, as many events as in all, the list of the
-// undisturbed import; a second run stores the rest. took is how long that one ran.
-func chatKilled(t *testing.T, s *scenario.S, fresh, staged, workspace string, all []chatSession, took time.Duration) {
-	t.Helper()
-	low, high := time.Duration(0), took
-	for range 30 {
-		// A run is a few milliseconds faster or slower than the one before, so a
-		// search that has closed in on a wrong moment opens again.
-		if high-low < 2*time.Millisecond {
-			low, high = max(0, low-20*time.Millisecond), high+20*time.Millisecond
+		web = chatWeb(t, s, c, model, try.dir, env)
+		left := chatSessions(t, s, try.dir)
+		try.AfterRestart = chatIDs(left)
+		if len(left) == 0 || len(left) >= len(all) {
+			t.Fatalf("after the restart the home has %d of %d sessions, want some and not all", len(left), len(all))
 		}
-		home := temphome.New(t).Root()
-		chatCopyDB(t, fresh, home)
-		at := (low + high) / 2
-		h := launcher.Spawn(t, chatProgram(s, home, nil, "import", "chat", staged, "--json", "--workspace", workspace))
-		ended := h.Await(at)
-		if ended && h.Process.ExitCode() != 0 {
-			t.Fatalf("the import to be killed exited %d by itself", h.Process.ExitCode())
-		}
-		if err := h.Stop(); err != nil {
-			t.Fatalf("killing the import: %v", err)
-		}
-		left := chatSessions(t, s, home)
-		if ended || len(left) >= len(all) {
-			high = at
-			continue
-		}
-		if len(left) == 0 {
-			low = at
-			continue
-		}
-		t.Logf("the import killed after %s left %d of %d sessions", at, len(left), len(all))
 		for _, x := range left {
-			if !slices.ContainsFunc(all, func(y chatSession) bool { return x.ID == y.ID && x.Events == y.Events }) {
+			if !slices.Contains(all, x) {
 				t.Errorf("the killed import left session %s with %d events, not whole", x.ID, x.Events)
 			}
 		}
-		var rest chatDoc
-		chatImport(t, s, home, staged, &rest, "--workspace", workspace)
-		if got := chatSessions(t, s, home); len(rest.Result.Sessions) != len(all)-len(left) || rest.Result.AlreadyImported != len(left) || chatIDs(got) != chatIDs(all) {
-			t.Errorf("the run after the kill stored %d, found %d and leaves %d sessions, want %d, %d and %d",
-				len(rest.Result.Sessions), rest.Result.AlreadyImported, len(got), len(all)-len(left), len(left), len(all))
+		if got := staged(); len(got) != 0 {
+			t.Errorf("the restarted host left %d staging files", len(got))
 		}
-		return
+		try.BeforeSecond = try.AfterRestart
+		web.submit(t, archive, workspace)
+		rest := web.result(t)
+		rest.check(t, "the import after the kill", plan, len(all)-len(left), len(left))
+		got := chatSessions(t, s, try.dir)
+		try.AfterSecond = chatIDs(got)
+		if !slices.Equal(got, all) {
+			t.Errorf("the import after the kill leaves %d sessions, not the %d of an undisturbed import", len(got), len(all))
+		}
+		if got := staged(); len(got) != 0 {
+			t.Errorf("the import after the kill left %d staging files", len(got))
+		}
+		try.Outcome = chatCounted
+		web.leave(t)
+		web.stop()
+	})
+	try.Written = chatUnion(try.Written, try.Staging)
+	if try.Outcome == chatNoKill {
+		if !uisetPoll(t, 10*time.Second, func() bool { return os.RemoveAll(try.dir) == nil }) {
+			t.Fatalf("the home of %s was not deleted", try.Serves)
+		}
 	}
-	t.Errorf("no kill, the last ones about %s after the start, hit the import with some of its %d conversations stored", high, len(all))
 }

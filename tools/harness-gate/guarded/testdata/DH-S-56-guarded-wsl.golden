@@ -1,12 +1,15 @@
 === RUN   TestVendorChatExportIsImportedTwice
-    x_test.go:1: evidence: scratch home: "/s/home"
-    x_test.go:2: evidence: owner session list before: 4 sessions, sha256 9f2c
-    x_test.go:3: evidence: versions: Claude Code 2.1.346; Chromium 159.0.8154.59
-    x_test.go:4: evidence: conversations to import: 2
-    x_test.go:5: evidence: session list before the first import: ["ses_0"]
-    x_test.go:6: evidence: session list after the first import: ["ses_0","ses_1","ses_2"]
-    x_test.go:7: evidence: session list before the second import: ["ses_0","ses_1","ses_2"]
-    x_test.go:8: evidence: session list after the second import: ["ses_0","ses_1","ses_2"]
-    x_test.go:8: evidence: paths written by the imports: ["/s/home/sessions.db","/s/home/blobs/ab"]
-    x_test.go:9: evidence: owner session list after: 4 sessions, sha256 9f2c
+    x_test.go:1: evidence: owner session list before: 4 sessions, sha256 9f2c
+    x_test.go:2: evidence: conversations to import: ["conv-a","conv-b","conv-c"]
+    x_test.go:3: evidence: conversations skipped: [{"conversation":"conv-d","reason":"chatimport/malformed"}]
+    x_test.go:4: evidence: conversations left out by the limit: 0
+    x_test.go:5: evidence: conversations opened: {"image":"conv-b","search":"conv-a","regenerated":"conv-c"}
+    x_test.go:6: evidence: versions: Claude Code 2.1.358; Chromium 159.0.8154.59
+    x_test.go:7: evidence: import home: {"path":"/s/one/home","serves":"steps 1-5","outcome":"counted","written":["/s/one/home/sessions.db","/s/one/home/blobs/ab"],"beforeFirst":[],"afterFirst":["ses_0","ses_1","ses_2"],"beforeSecond":["ses_0","ses_1","ses_2"],"afterSecond":["ses_0","ses_1","ses_2"]}
+    x_test.go:8: evidence: import home: {"path":"/s/two/home","serves":"try 1","outcome":"ended before the kill","written":["/s/two/home/sessions.db"],"beforeFirst":[],"afterFirst":["ses_0","ses_1","ses_2"]}
+    x_test.go:9: evidence: import home: {"path":"/s/three/home","serves":"try 2","outcome":"counted","written":["/s/three/home/chat-import-staging/k2.zip","/s/three/home/sessions.db"],"staging":["/s/three/home/chat-import-staging/k2.zip"],"beforeFirst":[],"afterRestart":["ses_0"],"beforeSecond":["ses_0"],"afterSecond":["ses_0","ses_1","ses_2"]}
+    x_test.go:10: evidence: owner session list after: 4 sessions, sha256 9f2c
+    x_test.go:11: evidence: import home removed: "/s/one/home"
+    x_test.go:11: evidence: import home removed: "/s/two/home"
+    x_test.go:11: evidence: import home removed: "/s/three/home"
 --- PASS: TestVendorChatExportIsImportedTwice (181.20s)
