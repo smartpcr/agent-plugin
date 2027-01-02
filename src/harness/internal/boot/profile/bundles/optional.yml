@@ -764,3 +764,12 @@
   reason: >-
     The owner's progress strip, session-panel section and routes of the task
     tree; it needs the tree, so the optional bundle x.timeline inserts it.
+# The chat import's web form (X3, DH-D-XINSPECT-7, C227, P-284) takes a private
+# file of up to 512 MiB over the web; only the default-off optional bundle
+# x.chat-import mounts it.
+- name: x.chatimport
+  owner: X3
+  reason: >-
+    The owner's upload form for a DeepSeek website export and the importer it
+    runs; only the optional bundle x.chat-import, turned on by a layer the user
+    adds, inserts it.

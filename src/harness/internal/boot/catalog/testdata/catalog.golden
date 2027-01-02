@@ -183,6 +183,7 @@ workflow.tools              A11   tools.Config              -                   
 x.autoreview                X     autoreview.Config         permission.reviewer                                                 -     all
 x.browser.cdp               X     browsercdp.Config         -                                                                   -     all
 x.browser.mcp               X     browsermcp.Config         -                                                                   -     all
+x.chatimport                X     chatimport.Config         x.chatimport                                                        -     all
 x.computer.mcp              X     computermcp.Config        -                                                                   -     all
 x.feature-guide             X     featureguide.Config       -                                                                   -     all
 x.forge.bind                X     bind.Config               forge.bind                                                          -     all

@@ -1,0 +1,9 @@
+lanerun: build 6b47a96497042dd890e003c7d8d66509dc89be86
+lanerun: lock C:\ProgramData\dsh-lanes\lanes.lock
+lanerun: queue C:\ProgramData\dsh-lanes\queue head none
+lanerun: queue state released 265 2027-01-02T00:38:35.489Z lane lock free
+lanerun: acquired after 0.0 s
+lanerun: command C:\Windows\System32\wsl.exe -e bash -lc "cd /home/dsh/src/s97-f16a95a-wsl && unset RUNNER_TEMP && export PATH=/home/dsh/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.linux-amd64/bin:$PATH DSH_PYTHON=/home/dsh/opt/cpython-3.12.16/bin/python3 TMPDIR=/home/dsh/lane-tmp && exec /home/dsh/src/s97-f16a95a-wsl/../harness-gate-f16a95a lanerun --hold 235m --end-on-stdin-eof --log /home/dsh/src/s97-f16a95a-wsl/../lanerun-wsl-f16a95a-20270102T0040Z-inner.txt -- bash /home/dsh/src/s97-f16a95a-wsl/tools/harness-gate/lanes/wsl.sh"
+lanerun: hold 4h0m0s
+lanerun: exit 1
+sha256: df23918985da49e1a06e131277402522f4a1aac2b82a10aeb203af51141ddc41

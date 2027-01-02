@@ -101,11 +101,15 @@ func (s *Store) OnDegraded(fn func(store.Degraded)) (stop func()) { return s.not
 // committed without; it runs once the append returned its lock.
 func (w *writer) dropDerived(b store.Batch, cause error) {
 	w.dropped.Add(uint64(len(b.Checkpoints)))
-	keys := make([]string, len(b.Checkpoints))
-	for i, c := range b.Checkpoints {
+	w.s.notices.Send(store.Degraded{Session: w.id, Reason: store.DegradedDerived, Keys: derivedKeys(b.Checkpoints), Err: cause})
+}
+
+func derivedKeys(rows []store.Checkpoint) []string {
+	keys := make([]string, len(rows))
+	for i, c := range rows {
 		keys[i] = store.DerivedKey(c)
 	}
-	w.s.notices.Send(store.Degraded{Session: w.id, Reason: store.DegradedDerived, Keys: keys, Err: cause})
+	return keys
 }
 
 // UpsertDerived implements store.DerivedWriter: in one write transaction of this

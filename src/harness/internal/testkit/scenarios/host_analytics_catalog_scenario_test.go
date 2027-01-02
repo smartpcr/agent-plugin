@@ -17,7 +17,7 @@ import (
 // event's fields and every value each may take. The scenario restates it, so a
 // change to the catalogue fails here until the row is read again.
 var analyticsCatalogue = map[string]map[string][]string{
-	"ui.page_view": {"view": {"about", "directory", "files", "gallery", "home", "inspector", "keymap", "other", "schedules", "session", "settings", "setup", "side", "team", "trajectory"}},
+	"ui.page_view": {"view": {"about", "directory", "files", "gallery", "home", "import", "inspector", "keymap", "other", "schedules", "session", "settings", "setup", "side", "team", "trajectory"}},
 	"ui.shortcut":  {"command": {"composer.newline", "composer.send", "composer.submit", "nav.focus", "custom"}},
 }
 

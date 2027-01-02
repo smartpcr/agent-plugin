@@ -902,6 +902,209 @@ func TestUploadBodyStallsOrFails(t *testing.T) {
 	}
 }
 
+// readBodyServer serves routes on a loopback port, so that a body arrives over a
+// real connection.
+func readBodyServer(t *testing.T, routes *web.Routes) string {
+	t.Helper()
+	srv := httptest.NewServer(routes)
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// uploadTo sends a form of p1 with a file of n bytes, and tail after the form's
+// closing boundary, with no declared length unless declared.
+func uploadTo(t *testing.T, target string, n int, tail string, declared bool) (int, web.Problem) {
+	t.Helper()
+	var b bytes.Buffer
+	mw := multipart.NewWriter(&b)
+	mw.WriteField(web.TokenField, "form-p1")
+	fw, _ := mw.CreateFormFile("file", "a.bin")
+	fw.Write(bytes.Repeat([]byte("x"), n))
+	mw.Close()
+	b.WriteString(tail)
+	var body io.Reader = &b
+	if !declared {
+		body = io.MultiReader(&b)
+	}
+	return sendUpload(t, target, mw.FormDataContentType(), body)
+}
+
+func sendUpload(t *testing.T, target, contentType string, body io.Reader) (int, web.Problem) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, target, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("Origin", testOrigin)
+	resp, err := http.DefaultClient.Do(jsonReq(req))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var p web.Problem
+	if resp.StatusCode >= http.StatusBadRequest {
+		if err := json.NewDecoder(resp.Body).Decode(&p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return resp.StatusCode, p
+}
+
+// readParts reads every part of rq's form to its end.
+func readParts(rq *web.Request) error {
+	for {
+		part, err := rq.Multipart().NextPart()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(io.Discard, part); err != nil {
+			return err
+		}
+	}
+}
+
+// A handler that reads its form through ReadBody learns there that the body is
+// refused, and its answer after an accepted body is sent even past its deadline;
+// a route that does not call it is answered as before in both cases.
+func TestReadBodyVerdictReachesTheHandler(t *testing.T) {
+	routes, r, _ := table(t, web.Config{MaxFormBytes: 1024})
+	type seen struct{ first, second *web.Problem }
+	got := make(chan seen, 1)
+	reading := route("test.reading", http.MethodPost, "/reading", web.Upload)
+	reading.Handle = func(rq *web.Request) web.Response {
+		first := rq.ReadBody(func() error { return readParts(rq) })
+		again := rq.ReadBody(func() error { t.Error("the form was read twice"); return nil })
+		got <- seen{first, again}
+		if first != nil {
+			return first
+		}
+		return web.NoContent()
+	}
+	late := route("test.late", http.MethodPost, "/late", web.Upload)
+	// The form must be read before the deadline on a busy machine too.
+	late.Limits.HandlerTimeout = 5 * time.Second
+	late.Handle = func(rq *web.Request) web.Response {
+		if p := rq.ReadBody(func() error { return readParts(rq) }); p != nil {
+			return p
+		}
+		<-rq.Context().Done()
+		return web.NoContent()
+	}
+	plain := route("test.plain", http.MethodPost, "/plain", web.Upload)
+	plain.Handle = func(rq *web.Request) web.Response {
+		if err := readParts(rq); err != nil {
+			t.Errorf("the plain route's form: %v", err)
+		}
+		return web.NoContent()
+	}
+	plainLate := route("test.plainlate", http.MethodPost, "/plainlate", web.Upload)
+	plainLate.Limits.HandlerTimeout = 5 * time.Second
+	plainLate.Handle = func(rq *web.Request) web.Response {
+		if err := readParts(rq); err != nil {
+			t.Errorf("the plain late route's form: %v", err)
+		}
+		<-rq.Context().Done()
+		return web.NoContent()
+	}
+	register(t, r, routes, reading, late, plain, plainLate)
+	base := readBodyServer(t, routes)
+
+	over := strings.Repeat("z", 2048)
+	if code, _ := uploadTo(t, base+"/reading", 64, over, false); code != http.StatusRequestEntityTooLarge {
+		t.Errorf("bytes past the limit after the form: %d, want 413", code)
+	}
+	if s := <-got; s.first == nil || s.first.Status != http.StatusRequestEntityTooLarge || s.second != s.first {
+		t.Errorf("ReadBody gave the handler %+v, then %+v; want one 413", s.first, s.second)
+	}
+	if code, p := uploadTo(t, base+"/reading", 64, "within the limit", false); code != http.StatusNoContent {
+		t.Errorf("bytes within the limit after the form: %d %+v, want 204", code, p)
+	}
+	if s := <-got; s.first != nil || s.second != nil {
+		t.Errorf("ReadBody of a good body = %+v, then %+v; want nil", s.first, s.second)
+	}
+	if code, p := uploadTo(t, base+"/late", 64, "", true); code != http.StatusNoContent {
+		t.Errorf("an accepted body answered past the deadline: %d %+v, want the handler's 204", code, p)
+	}
+	if code, _ := uploadTo(t, base+"/plain", 64, over, false); code != http.StatusRequestEntityTooLarge {
+		t.Errorf("the plain route past the limit: %d, want 413", code)
+	}
+	if code, _ := uploadTo(t, base+"/plainlate", 64, "", true); code != http.StatusServiceUnavailable {
+		t.Errorf("the plain route past its deadline: %d, want 503", code)
+	}
+}
+
+// ReadBody refuses a body that is cut off, one that stalls past the handler's
+// time and one whose route is removed meanwhile, and returns only after the
+// form's reading has; a success the handler answers all the same is replaced.
+func TestReadBodyRefusesAnUnfinishedBody(t *testing.T) {
+	routes, r, _ := table(t, web.Config{MaxFormBytes: 1024})
+	entered := make(chan struct{}, 3)
+	verdicts := make(chan *web.Problem, 3)
+	up := func(name string, timeout time.Duration) web.Route {
+		d := route("test."+name, http.MethodPost, "/"+name, web.Upload)
+		d.Limits.HandlerTimeout = timeout
+		d.Handle = func(rq *web.Request) web.Response {
+			returned := false
+			p := rq.ReadBody(func() error {
+				defer func() { returned = true }()
+				entered <- struct{}{}
+				return readParts(rq)
+			})
+			if !returned {
+				t.Errorf("%s: ReadBody returned before the form's reading", name)
+			}
+			verdicts <- p
+			return web.NoContent()
+		}
+		return d
+	}
+	register(t, r, routes, up("cut", time.Minute), up("stall", 200*time.Millisecond))
+	fiber, err := load(t, r, "removed route", func(ctx *cordis.Context) error {
+		_, err := routes.Handle(ctx, up("removed", time.Minute))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := readBodyServer(t, routes)
+	var b bytes.Buffer
+	mw := multipart.NewWriter(&b)
+	mw.WriteField(web.TokenField, "form-p1")
+	fw, _ := mw.CreateFormFile("file", "a.bin")
+	fw.Write(bytes.Repeat([]byte("x"), 64))
+
+	for _, c := range []struct {
+		name   string
+		status int
+	}{{"cut", http.StatusBadRequest}, {"stall", http.StatusServiceUnavailable}, {"removed", http.StatusServiceUnavailable}} {
+		pr, pw := io.Pipe()
+		t.Cleanup(func() { pw.Close() })
+		go func() {
+			pw.Write(b.Bytes())
+			if c.name == "cut" {
+				pw.Close()
+			}
+		}()
+		settled := make(chan struct{})
+		go func() {
+			defer close(settled)
+			<-entered
+			if c.name == "removed" {
+				fiber.Dispose()
+			}
+		}()
+		code, _ := sendUpload(t, base+"/"+c.name, mw.FormDataContentType(), pr)
+		if p := <-verdicts; code != c.status || p == nil || p.Status != c.status {
+			t.Errorf("%s: answered %d, ReadBody gave %+v; want %d", c.name, code, p, c.status)
+		}
+		<-settled
+	}
+}
+
 // badSeeker is a download body whose Seek fails.
 type badSeeker struct{ io.Reader }
 

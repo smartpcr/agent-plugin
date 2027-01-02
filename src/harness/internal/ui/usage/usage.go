@@ -5,8 +5,8 @@
 //
 // The browser sends no analytics request (DH-ADR-UICORE-9). Component installs
 // a counter on the route table every shell page and command is served through:
-// a Page route's answer delivered to the browser is a page view, and an
-// admitted request the keymap script marked as a key's command
+// a Page route's answer delivered to the browser is a page view, unless a page's
+// timer asked for it (web.HeaderRefresh), and an admitted request the keymap script marked as a key's command
 // (web.HeaderShortcut) is a shortcut use. Each is recorded through report.Key,
 // which sends it only while sharing is on for analytics; otherwise it is
 // dropped where it was counted. No route, principal, session or text is
@@ -56,6 +56,7 @@ var views = map[string]string{
 	"schedule.new":           "schedules",
 	"schedule.read":          "schedules",
 	"trajectory.open":        "trajectory",
+	"chatimport.status":      "import",
 	"debug.index":            "inspector",
 	"debug.tree":             "inspector",
 	"debug.http":             "inspector",

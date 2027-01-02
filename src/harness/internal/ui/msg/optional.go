@@ -16,6 +16,7 @@ var optional = map[string][2]Key{
 	"x.autoreview":            {FeatureGuideAutoreview, FeatureGuideAutoreviewDesc},
 	"x.session-recall":        {FeatureGuideSessionRecall, FeatureGuideSessionRecallDesc},
 	"x.timeline":              {FeatureGuideTimeline, FeatureGuideTimelineDesc},
+	"x.chat-import":           {FeatureGuideChatImport, FeatureGuideChatImportDesc},
 	"x.ralph":                 {FeatureGuideRalph, FeatureGuideRalphDesc},
 }
 

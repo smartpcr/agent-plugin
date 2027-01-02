@@ -244,6 +244,8 @@ terminal.list GET /api/terminals/{sid} other:403
 terminal.list GET /api/terminals/{sid} shared:403
 trajectory.open GET /sessions/{sid}/trajectory other:403
 trajectory.open GET /sessions/{sid}/trajectory shared:403
+trajectory.overview GET /sessions/{sid}/trajectory/overview other:403
+trajectory.overview GET /sessions/{sid}/trajectory/overview shared:403
 trajectory.record GET /sessions/{sid}/trajectory/records/{rid} other:403
 trajectory.record GET /sessions/{sid}/trajectory/records/{rid} shared:403
 trajectory.rows GET /sessions/{sid}/trajectory/rows other:403

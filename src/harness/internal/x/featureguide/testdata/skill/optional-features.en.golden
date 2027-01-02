@@ -14,6 +14,7 @@ Optional features in this installation:
 
 - x.autoreview (off): Automatic tool call review. Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs.
 - x.browser (partly): Web browser. Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure.
+- x.chat-import (off): Chat import. Lets you import the chats you exported from a chat website through a page of the web app. While an import runs, a copy of the file is kept in the folder chat-import-staging of the harness home.
 - x.computermcp (off): Computer use. Lets the model see and control the desktop through an MCP server you install.
 - x.feature-guide (on): Optional feature guide. Lets the model tell you which optional feature fits what you ask for and where to switch it on.
 - x.forge (off): Pull request status. Shows the state, checks and review of the pull or merge requests a session works on, read through your own gh or glab, with the controls of its Git worktree. It changes nothing on the code host.

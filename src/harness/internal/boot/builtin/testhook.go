@@ -22,8 +22,10 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/retention"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/probe"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
@@ -458,6 +460,59 @@ var testUploadHold = cordis.Define(TestUploadHoldName, func(ctx *cordis.Context,
 	return err
 }, cordis.WithInject(attachments.Key.Name()))
 
+// TestRetentionRoundName is the catalogue name of the testhook item that runs a
+// retention round, under the home's duty lease and whether or not one is due,
+// each time the file Dir/RetentionRoundArm exists, which it removes first. A
+// built-binary test so has its round after its own files are in place.
+const TestRetentionRoundName = "storage.testkit-retention-round"
+
+// RetentionRoundArm is the retention-round item's file under its Dir.
+const RetentionRoundArm = "arm"
+
+// TestRetentionRoundConfig is the retention-round item's configuration: its
+// directory, an absolute path.
+type TestRetentionRoundConfig struct {
+	Dir string `json:"dir"`
+}
+
+var testRetentionRound = cordis.Define(TestRetentionRoundName, func(ctx *cordis.Context, cfg TestRetentionRoundConfig) error {
+	if !filepath.IsAbs(cfg.Dir) {
+		return fmt.Errorf("%s: dir %q is not an absolute path", TestRetentionRoundName, cfg.Dir)
+	}
+	c, err := retention.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	st, err := session.StoreKey.Get(ctx)
+	if err != nil {
+		return err
+	}
+	duty, ok := st.(retention.DutyRunner)
+	if !ok {
+		return fmt.Errorf("%s: the session store %T runs no duties", TestRetentionRoundName, st)
+	}
+	log := ctx.Logger()
+	_, err = ctx.Effect(TestRetentionRoundName+".rounds", func() (cordis.Disposer, error) {
+		life, cancel := context.WithCancel(ctx.Lifetime())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			armed := func() bool { return os.Remove(filepath.Join(cfg.Dir, RetentionRoundArm)) == nil }
+			for procwait.Poll(life, armed) == nil {
+				_, err := duty.RunDuty(life, retention.DutyName, 0, func(ctx context.Context) error {
+					_, err := c.Run(ctx)
+					return err
+				})
+				if err != nil {
+					log.Warnf("%s: %v", TestRetentionRoundName, err)
+				}
+			}
+		}()
+		return func() error { cancel(); <-done; return nil }, nil
+	})
+	return err
+}, cordis.WithInject(session.StoreKey.Name(), retention.Key.Name()))
+
 func init() {
 	extra = append(extra,
 		catalog.Item{Name: TestShellsName, Component: testShells, Provides: []string{shellexec.Key.Name()}},
@@ -474,6 +529,7 @@ func init() {
 		catalog.Item{Name: TestAskName, Component: testAsk, Config: reflect.TypeFor[TestAskConfig]()},
 		catalog.Item{Name: TestMarkName, Component: testMark, Config: reflect.TypeFor[TestMarkConfig]()},
 		catalog.Item{Name: TestUploadHoldName, Component: testUploadHold, Config: reflect.TypeFor[TestUploadHoldConfig]()},
+		catalog.Item{Name: TestRetentionRoundName, Component: testRetentionRound, Config: reflect.TypeFor[TestRetentionRoundConfig]()},
 		// The probe of the two-process edits (DH-E-BOOT-2): records each start.
 		catalog.Item{Name: probe.Name, Component: probe.Component, Config: reflect.TypeFor[probe.Config]()},
 		// The crash component of the HOST-4 legs: fails at load, or panics or

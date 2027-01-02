@@ -99,6 +99,8 @@ var optional = []struct {
 	{"x.session-recall", []string{"x.recall.tools"}},
 	// DH-D-XINSPECT-4, -5 (C225): the task tree, and the reports with their own switch.
 	{"x.timeline", []string{"x.timeline.tree", "x.timeline.reports", "x.timeline.ui"}},
+	// DH-D-XINSPECT-7 (C227, P-284): the chat import's web form.
+	{"x.chat-import", []string{"x.chatimport"}},
 }
 
 func TestOptionalBundlesAreDefaultOff(t *testing.T) {

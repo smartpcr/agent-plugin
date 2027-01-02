@@ -25,6 +25,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
@@ -136,6 +138,31 @@ func TestImportMatchesGolden(t *testing.T) {
 				t.Errorf("the home holds %d other bytes as the image", len(got))
 			}
 		})
+	}
+}
+
+// An imported session has its title before anything opens it: in the stored row
+// the navigation reads, which is up to the end of the log. A conversation without
+// a title of its own shows its first question.
+func TestImportStoresTheTitle(t *testing.T) {
+	p := newPlace(t)
+	res := must(p.importer(Config{}).Run(t.Context(), os.DirFS(fixture), p.options(), nil))
+	var titles []string
+	for _, id := range res.Sessions {
+		r := must(p.store.OpenRead(t.Context(), string(id)))
+		head := event.Seq(len(must(r.Read(t.Context(), 0, 0, store.ReadOptions{}))))
+		st, v := views.StoredState(title.TitleFold(title.Config{}), r.Header(), must(r.Checkpoints(t.Context())), head)
+		if v.State != views.Current {
+			t.Errorf("the title of %s is %v", id, v.State)
+		}
+		titles = append(titles, st.Text)
+		if err := r.Close(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}
+	slices.Sort(titles)
+	if want := []string{"Four questions", "Tides in Lisbon", "What do these show? [file:"}; !slices.Equal(titles, want) {
+		t.Errorf("titles = %q; want %q", titles, want)
 	}
 }
 
