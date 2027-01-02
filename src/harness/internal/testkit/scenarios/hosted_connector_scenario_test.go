@@ -95,6 +95,9 @@ func hostedAnswers(ctx context.Context, svc hostedService) error {
 	if err != nil {
 		return errors.New("the address of the hosted MCP server is no URL")
 	}
+	if req.URL.User != nil { // the client would send it
+		return errors.New("the address of the hosted MCP server holds a credential")
+	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return errors.New("the hosted MCP server does not answer")
@@ -655,11 +658,20 @@ func TestHostedCleanupSignsOutAfterARestart(t *testing.T) {
 
 // TestHostedServiceAnswers: a service that refuses a request without a credential
 // answers; one that fails or is gone does not, and the error keeps its address back.
+// An address that holds a credential is not asked.
 func TestHostedServiceAnswers(t *testing.T) {
 	status := http.StatusUnauthorized
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
-	defer srv.Close()
-	svc := hostedService{URL: srv.URL}
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(srv.Close)
+	svc := hostedService{URL: strings.Replace(srv.URL, "://", "://user:marker@", 1)}
+	if err := hostedAnswers(t.Context(), svc); err == nil || strings.Contains(err.Error(), "marker") || asked.Load() != 0 {
+		t.Errorf("an address with a credential: %v after %d requests, want an error without it and no request", err, asked.Load())
+	}
+	svc.URL = srv.URL
 	if err := hostedAnswers(t.Context(), svc); err != nil {
 		t.Errorf("a service that refuses: %v, want none", err)
 	}
