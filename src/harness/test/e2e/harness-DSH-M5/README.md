@@ -1441,11 +1441,13 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   the body of #1082 under *Filtered e2e command (P-195)*.
 - `inspector_timeline_recall_and_chat_import_chat_import_guarded_rehearsal` (prefix `cgr`) proves Stage 9.6
   (`DH-E-XINSPECT-4` and guarded batch 56.10, P-284) by running that scenario test itself on the built `dsh` in a real
-  Chromium, and by reading the lists of sessions, files and homes it prints. With `DSH_VENDOR_CHAT_EXPORT` set it takes
-  that export and the signed-in Claude Code. Without it a generated ZIP of 1,009 conversations stands in for the export,
-  and `claudestandin` with a local server for Claude Code. Such a run proves the scenario test and the product, **not**
-  that a real export imports: the evidence row of `DH-E-XINSPECT-4` stays `dropped (environment unavailable:
-  vendor-chat-export)`, and the suite checks that it says so. Scenarios 1 and 2 share one run. Scenario 2 adds a run
+  Chromium, and by reading the lists of sessions, files and homes it prints. A generated ZIP of 1,009 conversations
+  always stands in for the export, `claudestandin` with a local server for Claude Code, and a home of the suite for the
+  owner's. The suite never reads `DSH_VENDOR_CHAT_EXPORT`: it first points the variable at a decoy export, and fails if a
+  run takes that. A real export is imported only by the guarded batch that an operator starts (`harness-gate guarded
+  --story harness:DSH-M5 --batch 56.10 --lane wsl`, see `tools/harness-gate/README.md`). So the suite proves the scenario
+  test and the product, **not** that a real export imports: the evidence row of `DH-E-XINSPECT-4` stays `dropped
+  (environment unavailable: vendor-chat-export)`, and the suite checks that it says so. Scenarios 1 and 2 share one run. Scenario 2 adds a run
   whose kill never fires, for the three tries, and gives the lists of the real run to the gate's own reader. Scenario 3
   asks the preflight's choice through a test added with `go test -overlay`, then runs the scenario test on exports with
   the two refused plans. Scenario 4 takes one service away at a time. Scenario 5 reads the gate's committed batch record

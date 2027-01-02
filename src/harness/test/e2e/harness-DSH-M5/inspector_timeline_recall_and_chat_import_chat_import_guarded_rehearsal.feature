@@ -1,14 +1,16 @@
 @story-harness:DSH-M5 @phase-inspector-timeline-recall-and-chat-import @stage-chat-import-guarded-rehearsal @setup-inline
 Feature: Chat Import Guarded Rehearsal
   Stage 9.6 authors DH-E-XINSPECT-4 and its guarded batch 56.10. The suite runs that scenario test itself, on the built
-  dsh in a real Chromium. With DSH_VENDOR_CHAT_EXPORT set it takes that export and the signed-in Claude Code; without it
-  a generated export and a local client play the two services, and the stage's own row stays "dropped".
+  dsh in a real Chromium. A generated export and a local client always play the vendor's two services: the suite never
+  reads DSH_VENDOR_CHAT_EXPORT. Only an operator's guarded batch 56.10 takes a real export, and until one does the
+  stage's own row stays "dropped".
 
   Scenario: Real export imported twice
-    Given the vendor's chat export, or its stand-in where nobody provides one
+    Given a generated export and a local Claude client that stand in for the vendor's services
     And the browser and the Claude Code route pass their preflights before the first import
     When "DH-E-XINSPECT-4" runs on the built dsh
     Then it passed for that dsh and nothing was skipped
+    And the export, the client and the owner's home were the suite's own, not this host's
     And its E is what a dry run of this export marks "import", with the same skipped and omitted figures
     And the form's import stored exactly E in an empty home, and the command's import added none
     And the scenario's own checks cover "the form of a host with x.chat-import on, the page's report held to the plan, the command reporting all of E as already imported"
@@ -16,10 +18,11 @@ Feature: Chat Import Guarded Rehearsal
     And the three conversations opened are different ones of E
 
   Scenario: Host killed during a form import of the real export
-    Given the vendor's chat export, or its stand-in where nobody provides one
+    Given a generated export and a local Claude client that stand in for the vendor's services
     And the browser and the Claude Code route pass their preflights before the first import
     When "DH-E-XINSPECT-4" runs on the built dsh
     Then it passed for that dsh and nothing was skipped
+    And the export, the client and the owner's home were the suite's own, not this host's
     And each of at most 3 tries began with an empty home of its own, and only the last one counted
     And the killed host left a proper, non-empty part of E and one staging file
     And after the restart the same part was listed, and the second form import stored exactly the rest

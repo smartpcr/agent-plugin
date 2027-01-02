@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,10 +29,11 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 )
 
-// The e2e suite of Stage 9.6 (DH-S-56, P-284). It runs DH-E-XINSPECT-4 itself. Where
-// nobody provides an export, a generated one and the committed Claude Code stand-in
-// (internal/testkit/claudestandin) play the two services; such a run gives the scenario
-// no result, which the committed "dropped" row says.
+// The e2e suite of Stage 9.6 (DH-S-56, P-284). It runs DH-E-XINSPECT-4 itself, always on
+// a generated export and the committed Claude Code stand-in (internal/testkit/claudestandin).
+// It never reads DSH_VENDOR_CHAT_EXPORT, a person's private chats: only the operator's
+// guarded batch 56.10 does. So it gives the scenario no result, which the committed
+// "dropped" row says.
 
 const (
 	cgrName    = "inspector_timeline_recall_and_chat_import_chat_import_guarded_rehearsal"
@@ -39,7 +41,8 @@ const (
 	cgrID      = "DH-E-XINSPECT-4"
 	cgrTest    = "TestVendorChatExportIsImportedTwice"
 	cgrReader  = "TestImportRecordOfDHS56"
-	cgrInput   = "DSH_VENDOR_CHAT_EXPORT"
+	cgrInput   = "DSH_VENDOR_CHAT_EXPORT" // the scenario's input, which the suite sets and never reads
+	cgrDecoy   = "named-by-the-host"      // the export the suite's own environment names, which no run may take
 	cgrKit     = "src/harness/internal/testkit/scenarios"
 	cgrGolden  = "tools/harness-gate/guarded/testdata/DH-S-56-guarded-wsl.golden"
 	cgrPartly  = `return p.State != "done" && p.Done > 0 && p.Done < n, nil`
@@ -248,6 +251,7 @@ func cgrClaude(t testing.TB) *httptest.Server {
 		answer := "I have no earlier message."
 		if m := cgrBlock.FindStringSubmatch(run.Stdin); m != nil && strings.Contains(run.Stdin, "Repeat the first message") {
 			answer = m[1]
+			cgrAsked.Add(1)
 			// A model takes seconds. An answer at once ends the turn while the browser is
 			// still on its way to the page that Send leads to.
 			time.Sleep(cgrThinks)
@@ -279,31 +283,27 @@ type cgrSkip struct{ Conversation, Reason string }
 
 type cgrState struct {
 	pcgState
-	archive  string // the export under test
-	provided bool
-	plans    []cgrPlan
-	ends     map[string]*pcgRun
-	homes    []cgrHome
-	gone     []string
+	archive string // the export under test
+	plans   []cgrPlan
+	ends    map[string]*pcgRun
+	homes   []cgrHome
+	gone    []string
 }
 
 var (
 	cgrServer *httptest.Server
-	cgrOwner  string // the home that stands for the owner's own
+	cgrAsked  atomic.Int64 // how often the stand-in was asked about an imported conversation
+	cgrOwner  string       // the home that stands for the owner's own
 )
 
 func (s *cgrState) given() {
-	s.archive = os.Getenv(cgrInput)
-	if s.provided = strings.TrimSpace(s.archive) != ""; s.provided {
-		s.tb.Logf("%s is provided; its path is not printed", cgrInput)
-		return
-	}
+	s.export(cgrDecoy, cgrTalk{id: cgrDecoy + "-1", has: "i"}, cgrTalk{id: cgrDecoy + "-2", has: "s"}, cgrTalk{id: cgrDecoy + "-3", has: "r"})
 	talks := []cgrTalk{{id: "conv-image", has: "i"}, {id: "conv-search", has: "s"}, {id: "conv-again", has: "r"}, {id: "conv-broken", broken: true}}
 	for i := range cgrFillers {
 		talks = append(talks, cgrTalk{id: fmt.Sprintf("conv-%04d", i)})
 	}
 	s.archive = s.export("large", talks...)
-	s.tb.Logf("%s is unset: a generated export of %d conversations stands in for service:vendor-chat-export and claudestandin for Claude Code", cgrInput, len(talks))
+	s.tb.Logf("a generated export of %d conversations stands in for service:vendor-chat-export and claudestandin for Claude Code", len(talks))
 }
 
 // kit builds the scenarios' tests once with files in the place of, or beside, the package's.
@@ -337,9 +337,9 @@ func (s *cgrState) overlay(name, dir string, files map[string]string) string {
 	return overlay
 }
 
-// env is the environment of a run of the scenarios. real keeps the signed-in client and
-// the owner's own home, which only a provided export is given.
-func (s *cgrState) env(real bool, set ...string) []string {
+// env is the environment of a run of the scenarios: the stand-in client, the suite's own
+// "owner" home and no export but one that set names.
+func (s *cgrState) env(set ...string) []string {
 	set = append([]string{"DSH_BIN=" + s.build("dsh", "src/harness", "./cmd/dsh"), "DSH_REQUIRE_SCENARIOS=" + cgrID,
 		"DSH_SCENARIO_ROUTES=claude-code", "DSH_SCENARIO_CLAUDE_CODE_MODEL=sonnet",
 		`DSH_SCENARIO_PREFLIGHT_LAYER=[{insert: [{id: route, name: "llm.{route}"}, {id: human.secrets, name: human.secrets}]}]`,
@@ -350,14 +350,15 @@ func (s *cgrState) env(real bool, set ...string) []string {
 	if !has("DSH_BROWSER") {
 		set = append(set, "DSH_BROWSER="+s.chrome().Path)
 	}
-	if !real {
-		client := s.build("claude", "src/harness", "./internal/testkit/claudestandin")
-		set = append(set, "PATH="+filepath.Dir(client)+string(os.PathListSeparator)+os.Getenv("PATH"), "DSH_HOME="+s.owner())
-		if !has("CLAUDESTANDIN_URL") {
-			set = append(set, "CLAUDESTANDIN_URL="+cgrServer.URL)
-		}
+	client := s.build("claude", "src/harness", "./internal/testkit/claudestandin")
+	set = append(set, "PATH="+filepath.Dir(client)+string(os.PathListSeparator)+os.Getenv("PATH"), "DSH_HOME="+s.owner())
+	if !has("CLAUDESTANDIN_URL") {
+		set = append(set, "CLAUDESTANDIN_URL="+cgrServer.URL)
 	}
-	env := slices.DeleteFunc(ldrGoEnv(), func(kv string) bool { n, _, _ := strings.Cut(kv, "="); return has(n) })
+	env := slices.DeleteFunc(ldrGoEnv(), func(kv string) bool {
+		n, _, _ := strings.Cut(kv, "=")
+		return has(n) || strings.EqualFold(n, cgrInput)
+	})
 	return append(env, set...)
 }
 
@@ -410,22 +411,28 @@ func (s *cgrState) passed(tests ...string) {
 
 func (s *cgrState) preflights() {
 	s.chrome()
-	s.runKit("route preflight", s.scenarioKit(), "^TestSignedInRoutePreflight$", 6*time.Minute, s.env(s.provided))
+	s.runKit("route preflight", s.scenarioKit(), "^TestSignedInRoutePreflight$", 6*time.Minute, s.env())
 	s.passed("TestSignedInRoutePreflight")
 }
 
 func (s *cgrState) rehearse() {
-	limit := 12 * time.Minute
-	if s.provided {
-		limit = 20 * time.Minute
-	}
-	s.runKit(cgrID, s.scenarioKit(), "^"+cgrTest+"$", limit, s.env(s.provided, cgrInput+"="+s.archive))
+	s.runKit(cgrID, s.scenarioKit(), "^"+cgrTest+"$", 12*time.Minute, s.env(cgrInput+"="+s.archive))
 }
 
 func (s *cgrState) passedHere() {
 	s.onlyPassed(cgrTest)
 	s.reportRows(cgrID)
 	s.homes, s.gone = s.listings()
+}
+
+// ownServices requires that the run took nothing of this host's: not the export its
+// environment names, not its Claude Code and not its owner's home.
+func (s *cgrState) ownServices() {
+	for key, r := range pcgRuns {
+		s.need(!strings.Contains(r.out, cgrDecoy), "%s took the export that the environment names", key)
+	}
+	s.need(cgrAsked.Load() > 0, "the stand-in was never asked about the imported conversation")
+	s.need(len(s.lines(`: evidence: owner session list before: (4 sessions), `)) == 1, "the owner's home is not the suite's, which has 4 sessions")
 }
 
 // evidence decodes the one listing of the last run under name.
@@ -464,7 +471,7 @@ func (s *cgrState) planned() (ids, sessions []string) {
 }
 
 func (s *cgrState) dryRun() {
-	code, out, _, err := ldrExec(5*time.Minute, pcgTmp, s.env(s.provided), pcgBins["dsh"], "--home", filepath.Join(pcgTmp, "dry"), "import", "chat", s.archive, "--dry-run", "--json")
+	code, out, _, err := ldrExec(5*time.Minute, pcgTmp, s.env(), pcgBins["dsh"], "--home", filepath.Join(pcgTmp, "dry"), "import", "chat", s.archive, "--dry-run", "--json")
 	s.must(err)
 	var doc struct {
 		Plan struct {
@@ -491,7 +498,7 @@ func (s *cgrState) dryRun() {
 	s.evidence("conversations left out by the limit", &omitted)
 	s.need(slices.Equal(skipped, doc.Plan.Skipped) && omitted == doc.Plan.OmittedByLimit, "the run has %d skipped and %d omitted, the dry run %d and %d",
 		len(skipped), omitted, len(doc.Plan.Skipped), doc.Plan.OmittedByLimit)
-	s.need(s.provided || len(skipped) > 0 && omitted > 0, "the generated export gives %d skipped and %d omitted, want some of each", len(skipped), omitted)
+	s.need(len(skipped) > 0 && omitted > 0, "the generated export gives %d skipped and %d omitted, want some of each", len(skipped), omitted)
 	s.tb.Logf("E has %d conversations; %d skipped, %d omitted", len(ids), len(skipped), omitted)
 }
 
@@ -522,7 +529,7 @@ func (s *cgrState) covered(list string) {
 // proved reads the checks' own tests and leaves the scenario's run the last one.
 func (s *cgrState) proved(test string) {
 	main := s.last
-	s.runKit("checks", s.scenarioKit(), "^(TestChatSessionsAreKnownByConversation|TestChatKillTrigger)$", 3*time.Minute, s.env(false))
+	s.runKit("checks", s.scenarioKit(), "^(TestChatSessionsAreKnownByConversation|TestChatKillTrigger)$", 3*time.Minute, s.env())
 	s.passed(test)
 	s.last = main
 }
@@ -586,7 +593,7 @@ func (s *cgrState) neverKilled(most int, reason string) {
 		s.tb.Fatalf("%s no longer holds %q once", file, cgrPartly)
 	}
 	bin := s.kit("cgr-late", map[string]string{file: strings.Replace(string(b), cgrPartly, "return false, nil", 1)})
-	s.runKit("no kill in time", bin, "^"+cgrTest+"$", 6*time.Minute, s.env(false, cgrInput+"="+s.small()))
+	s.runKit("no kill in time", bin, "^"+cgrTest+"$", 6*time.Minute, s.env(cgrInput+"="+s.small()))
 	homes, gone := s.listings()
 	var got, want []string
 	for _, h := range homes {
@@ -612,7 +619,7 @@ func (s *cgrState) gateJudges() {
 // gate runs tests of the gate's own module.
 func (s *cgrState) gate(key, pkg, run, env string, flags ...string) {
 	args := append([]string{"-C", "tools/harness-gate", "test", "-v", "-count=1", "-timeout=5m"}, flags...)
-	code, so, se, err := ldrExec(6*time.Minute, pcgRoot, append(ldrGoEnv(), env), "go", append(args, "-run="+run, pkg)...)
+	code, so, se, err := ldrExec(6*time.Minute, pcgRoot, append(ldrGoEnv(), cgrInput+"=", env), "go", append(args, "-run="+run, pkg)...)
 	s.must(err)
 	s.last = &pcgRun{code, so + se}
 	s.tb.Logf("harness-gate, %s: exit %d", key, code)
@@ -648,7 +655,7 @@ func (s *cgrState) plansOf(rows *godog.Table) error {
 func (s *cgrState) choose() {
 	b, err := json.Marshal(s.plans)
 	s.must(err)
-	s.runKit("choice", s.scenarioKit(), "^(TestE2ECgrChoice|TestChatExportChoice)$", 3*time.Minute, s.env(false, "CGR_PLANS="+string(b)))
+	s.runKit("choice", s.scenarioKit(), "^(TestE2ECgrChoice|TestChatExportChoice)$", 3*time.Minute, s.env("CGR_PLANS="+string(b)))
 	s.passed("TestE2ECgrChoice", "TestChatExportChoice")
 }
 
@@ -692,7 +699,7 @@ func (s *cgrState) exportEnds(plan, outcome, naming string) error {
 		for _, h := range s.plans[i].Has {
 			talks = append(talks, cgrTalk{id: "conv-" + h[0], has: h[1], broken: h[0] == s.plans[i].Skipped})
 		}
-		s.runKit(plan, s.scenarioKit(), "^"+cgrTest+"$", 5*time.Minute, s.env(false, cgrInput+"="+s.export(strings.ReplaceAll(plan, " ", "-"), talks...)))
+		s.runKit(plan, s.scenarioKit(), "^"+cgrTest+"$", 5*time.Minute, s.env(cgrInput+"="+s.export(strings.ReplaceAll(plan, " ", "-"), talks...)))
 		s.ended(plan, outcome, naming)
 	})
 }
@@ -701,12 +708,12 @@ func (s *cgrState) withoutEach() {
 	text := filepath.Join(pcgTmp, "text.zip")
 	s.must(os.WriteFile(text, []byte("not an archive"), 0o600))
 	for key, set := range map[string][]string{
-		"no export is named":       {cgrInput + "="},
+		"no export is named":       nil,
 		"the export is no ZIP":     {cgrInput + "=" + text},
 		"the export lists nothing": {cgrInput + "=" + s.export("empty")},
 		"no browser starts":        {cgrInput + "=" + s.small(), "DSH_BROWSER=" + filepath.Join(pcgTmp, "no-browser")},
 	} {
-		s.runKit(key, s.scenarioKit(), "^"+cgrTest+"$", 5*time.Minute, s.env(false, set...))
+		s.runKit(key, s.scenarioKit(), "^"+cgrTest+"$", 5*time.Minute, s.env(set...))
 		s.ends[key] = s.last
 	}
 }
@@ -725,7 +732,7 @@ func (s *cgrState) endsAre(rows *godog.Table) error {
 }
 
 func (s *cgrState) routeFails(row string) {
-	s.runKit("signed-out route", s.scenarioKit(), "^TestSignedInRoutePreflight$", 6*time.Minute, s.env(false, "CLAUDESTANDIN_URL="+cgrServer.URL+"/signed-out"))
+	s.runKit("signed-out route", s.scenarioKit(), "^TestSignedInRoutePreflight$", 6*time.Minute, s.env("CLAUDESTANDIN_URL="+cgrServer.URL+"/signed-out"))
 	s.need(s.last.code != 0 && len(s.lines(`^(--- FAIL: TestSignedInRoutePreflight \()`)) == 1, "the route preflight exits %d on a signed-out client:\n%s", s.last.code, fsdTail(s.last.out, 30))
 	const test = "TestGuardedBatch5610RouteFailsItsPreflight"
 	b, err := os.ReadFile(filepath.Join(pcgRoot, "tools/harness-gate/guardedrun50_test.go"))
@@ -807,10 +814,11 @@ func InitializeScenario_inspector_timeline_recall_and_chat_import_chat_import_gu
 		ctx.Step(expr, func(a string) error { return s.tb.run(func() { f(a) }) })
 	}
 
-	step("the vendor's chat export, or its stand-in where nobody provides one", s.given)
+	step("a generated export and a local Claude client that stand in for the vendor's services", s.given)
 	step("the browser and the Claude Code route pass their preflights before the first import", s.preflights)
 	step(`"DH-E-XINSPECT-4" runs on the built dsh`, s.rehearse)
 	step("it passed for that dsh and nothing was skipped", s.passedHere)
+	step("the export, the client and the owner's home were the suite's own, not this host's", s.ownServices)
 	step(`its E is what a dry run of this export marks "import", with the same skipped and omitted figures`, s.dryRun)
 	step("the form's import stored exactly E in an empty home, and the command's import added none", s.importedOnce)
 	with(`^the scenario's own checks cover "([^"]+)"$`, s.covered)
@@ -861,6 +869,9 @@ func TestE2E_inspector_timeline_recall_and_chat_import_chat_import_guarded_rehea
 			t.Errorf("removing %s: %v", pcgTmp, err)
 		}
 	})
+	// Whatever export this host names is out of reach from here on, for every child too.
+	t.Setenv(cgrInput, filepath.Join(pcgTmp, cgrDecoy+".zip"))
+	cgrAsked.Store(0)
 	cgrServer = cgrClaude(t)
 	t.Logf("the host is %s/%s", runtime.GOOS, runtime.GOARCH)
 	suite := godog.TestSuite{
