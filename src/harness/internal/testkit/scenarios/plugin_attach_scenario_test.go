@@ -338,6 +338,7 @@ func attachDetached(evs []protocol.Event, id string, reasons ...string) bool {
 //dsh:scenario DH-E-BOOT-5
 func TestAgentAttachesAPluginAfterConsent(t *testing.T) {
 	scenario.Run(t, "DH-E-BOOT-5", scenario.Needs{Bin: true, Env: []string{"DSH_SCENARIO_CLAUDE_CODE_MODEL"}, OS: []string{"linux"}, Deadline: 30 * time.Minute}, func(s *scenario.S) {
+		xcPreflight(t, "claude-code", "claude", "--version")
 		c := newChromium(t)
 		nonce := time.Now().UnixNano() % 1_000_000_000
 		name, marker := fmt.Sprintf("boot5x%d", nonce), fmt.Sprintf("boot5-answer-%d", nonce)
@@ -430,6 +431,7 @@ func attachCopies(t *testing.T, home string) []string {
 //dsh:scenario DH-E-EXT-3
 func TestAuthoredPluginNeedsApprovalToRun(t *testing.T) {
 	scenario.Run(t, "DH-E-EXT-3", scenario.Needs{Bin: true, Env: []string{"DSH_SCENARIO_CLAUDE_CODE_MODEL"}, OS: []string{"linux"}, Deadline: 40 * time.Minute}, func(s *scenario.S) {
+		xcPreflight(t, "claude-code", "claude", "--version")
 		c := newChromium(t)
 		nonce := time.Now().UnixNano() % 1_000_000_000
 		name := fmt.Sprintf("ext3x%d", nonce)

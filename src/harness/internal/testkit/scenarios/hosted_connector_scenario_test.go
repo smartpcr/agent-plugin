@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -82,6 +83,27 @@ func hostedFromEnv(t *testing.T) hostedService {
 		Anchor: in("ANCHOR", "another application that page keeps listing"),
 		Tool:   in("TOOL", "a tool listing the account's items"), Args: in("ARGS", "its arguments, JSON"), Item: in("ITEM", "text its answer holds"),
 	}
+}
+
+// hostedAnswers is the check of service:hosted-oauth-mcp: its address answers a
+// request without a credential within hostedWait, a refusal included. Its error
+// never holds the address.
+func hostedAnswers(ctx context.Context, svc hostedService) error {
+	ctx, cancel := context.WithTimeout(ctx, hostedWait)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, svc.URL, nil)
+	if err != nil {
+		return errors.New("the address of the hosted MCP server is no URL")
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return errors.New("the hosted MCP server does not answer")
+	}
+	defer res.Body.Close()
+	if res.StatusCode >= http.StatusInternalServerError {
+		return fmt.Errorf("the hosted MCP server answered %d", res.StatusCode)
+	}
+	return nil
 }
 
 // hostedRig is a web host with the service's connector on and a session on the
@@ -569,7 +591,9 @@ func uisetHosted(t *testing.T, s *scenario.S, c *chromium, svc hostedService) {
 //dsh:scenario DH-E-CONNECT-3
 func TestHostedAccountLinkedUsedAndUnlinked(t *testing.T) {
 	scenario.Run(t, "DH-E-CONNECT-3", scenario.Needs{Bin: true, Env: hostedInputs, Deadline: 30 * time.Minute}, func(s *scenario.S) {
-		connectHosted(t, s, newRemoteChromium(t, hostedBrowser), hostedFromEnv(t))
+		svc := hostedFromEnv(t)
+		m5Preflight(t, "hosted-oauth-mcp", hostedAnswers(s.Context(), svc))
+		connectHosted(t, s, newRemoteChromium(t, hostedBrowser), svc)
 	})
 }
 
@@ -582,7 +606,9 @@ func TestHostedAccountLinkedUsedAndUnlinked(t *testing.T) {
 //dsh:scenario DH-E-UISET-5
 func TestConnectionsSectionLinksAHostedAccount(t *testing.T) {
 	scenario.Run(t, "DH-E-UISET-5", scenario.Needs{Bin: true, Env: hostedInputs, Deadline: 30 * time.Minute}, func(s *scenario.S) {
-		uisetHosted(t, s, newRemoteChromium(t, hostedBrowser), hostedFromEnv(t))
+		svc := hostedFromEnv(t)
+		m5Preflight(t, "hosted-oauth-mcp", hostedAnswers(s.Context(), svc))
+		uisetHosted(t, s, newRemoteChromium(t, hostedBrowser), svc)
 	})
 }
 
@@ -625,6 +651,28 @@ func TestHostedCleanupSignsOutAfterARestart(t *testing.T) {
 	if body, err := io.ReadAll(resp.Body); err != nil || strings.Contains(string(body), svc.App) {
 		t.Errorf("after the cleanup the service lists %q (%v)", body, err)
 	}
+}
+
+// TestHostedServiceAnswers: a service that refuses a request without a credential
+// answers; one that fails or is gone does not, and the error keeps its address back.
+func TestHostedServiceAnswers(t *testing.T) {
+	status := http.StatusUnauthorized
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+	defer srv.Close()
+	svc := hostedService{URL: srv.URL}
+	if err := hostedAnswers(t.Context(), svc); err != nil {
+		t.Errorf("a service that refuses: %v, want none", err)
+	}
+	fails := func(what string) {
+		t.Helper()
+		if err := hostedAnswers(t.Context(), svc); err == nil || strings.Contains(err.Error(), srv.URL) {
+			t.Errorf("%s: %v, want an error without the address", what, err)
+		}
+	}
+	status = http.StatusBadGateway
+	fails("a service that fails")
+	srv.Close()
+	fails("a service that is gone")
 }
 
 // TestHostedListingNeedsItsLoadedList: only the signed-in account's page, with

@@ -41,8 +41,9 @@ The scenario lists match [test/harness/acceptance-index.yaml](../../../../test/h
   result is recorded at its DH-S-58 step in [DH-S-58.md](DH-S-58.md). `gate` rows (in-process, golden,
   TEC-2 services) are admitted at any time.
 - **Authoring.** Every indexed scenario is authored, as a `//dsh:scenario <id>` test under
-  `//go:build scenario` with a preflight and a cleanup call, by its owning build stage before its
-  batch or run starts (M5-W-5).
+  `//go:build scenario` that reaches a preflight and a cleanup call, by its owning build stage
+  before its batch or run starts (M5-W-5). The test calls each in its own body or through functions
+  of its own package, in any test file of that directory (P-285 (4)).
 
 ## Outcome vocabulary (architecture.md sec. 0.1)
 

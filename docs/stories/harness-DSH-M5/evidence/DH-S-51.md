@@ -41,4 +41,8 @@ Not performed: the manual check of steps 51.1, 51.2 and 51.3 (one turn per compo
 | Default | Raised in | Confirmed | By | Commit |
 | --- | --- | --- | --- | --- |
 
+## Open items
+
+- No person has made a manual check of this stage (impl.md sec. 1.3); a register row records what an agent saw. The checks owed are build blockers, listed under Story status (P-285) in README.md.
+
 ## ClosureRecord

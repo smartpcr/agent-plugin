@@ -43,4 +43,8 @@ A `later` row is authored by this stage and runs at its DH-S-58 step; its result
 | Default | Raised in | Confirmed | By | Commit |
 | --- | --- | --- | --- | --- |
 
+## Open items
+
+- No person has made a manual check of this stage (impl.md sec. 1.3); a register row records what an agent saw. The checks owed are build blockers, listed under Story status (P-285) in README.md.
+
 ## ClosureRecord

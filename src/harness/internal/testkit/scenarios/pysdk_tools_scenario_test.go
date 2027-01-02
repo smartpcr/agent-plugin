@@ -5,9 +5,11 @@ package scenarios
 import (
 	"bufio"
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -115,8 +117,8 @@ type pysdkToolsStep struct {
 // not run and its result told the model approval/rejected; the blocked call's
 // cancellation event is set and, after a new client resumes the session, the
 // call's tool/result is tools/outcome-unknown.
-// Cleanup: the home and workspace are removed by scenario.Run; the client's close
-// ladder stops each dsh it started.
+// Cleanup: the client's close ladder stops each dsh it started, and one that a
+// driver cut off left is killed; the home and workspace are removed by scenario.Run.
 //
 // Inputs: DSH_PYTHON; DSH_SCENARIO_PYSDK4_LAYER; DSH_SCENARIO_CLAUDE_CODE_MODEL.
 //
@@ -127,9 +129,15 @@ func TestPythonClientToolsOnRealModel(t *testing.T) {
 		Env: []string{"DSH_PYTHON", "DSH_SCENARIO_PYSDK4_LAYER", "DSH_SCENARIO_CLAUDE_CODE_MODEL"},
 	}, func(s *scenario.S) {
 		python := need(t, "DSH_PYTHON", "CPython 3 with pip")
-		if out, err := exec.CommandContext(s.Context(), python, "-m", "pip", "--version").CombinedOutput(); err != nil {
-			t.Fatalf("fail (preflight: python-runtime): %s -m pip --version: %v\n%s", python, err, out)
-		}
+		xcPreflight(t, "python-runtime", python, "-m", "pip", "--version")
+		// A driver that is cut off closes no client, so its hosts are still there.
+		s.Cleanup(func() {
+			left, err := extProcs(s.Bin, s.Home)
+			if err != nil {
+				t.Errorf("listing the hosts the driver left: %v", err)
+			}
+			sdk2Kill(slices.Collect(maps.Keys(left))...)
+		})
 		layer := layerInput(t, "DSH_SCENARIO_PYSDK4_LAYER", "a layer registering the claude-code route", map[string]string{"workspace": s.Workspace})
 		profileLayer(t, s.Home, "sdk", strings.TrimRight(layer, "\n")+"\n- id: wire.sdk\n  merge:\n    clientTools: true\n")
 		cfg, err := json.Marshal(map[string]any{

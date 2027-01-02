@@ -104,6 +104,61 @@ func TestMissingScenarioTestsCalls(t *testing.T) {
 	}
 }
 
+// A test also reaches a preflight and a cleanup through the functions of its own
+// package, in any test file of its directory and to any depth (P-285 (4)). A comment, a
+// function that is not called, one of another package, a method, and a name of which one
+// build's declaration does without, do not count.
+func TestMissingScenarioTestsThroughHelpers(t *testing.T) {
+	const (
+		file   = "//go:build scenario\n\npackage scenarios\n\nimport \"testing\"\n\n"
+		direct = "{\n\tPreflight(t)\n\tt.Cleanup(nil)\n}\n"
+		both   = "missing preflight, missing cleanup"
+	)
+	for _, c := range []struct {
+		name, body string
+		others     map[string]string // the directory's other test files
+		want       string
+	}{
+		{name: "one helper in another file", body: "{ start(t) }\n\nfunc start(t *testing.T) {\n\tt.Cleanup(nil)\n\tcheck(t)\n}\n",
+			others: map[string]string{"services_test.go": "package scenarios\n\nfunc check(t *testing.T) { routePreflight(t) }\n"}},
+		{name: "a generic helper", body: "{ start[int](t) }\n\nfunc start[P any](t *testing.T) " + direct},
+		{name: "helpers that call neither", body: "{ start(t) }\n\nfunc start(t *testing.T) { check(t) }\n\nfunc check(t *testing.T) {}\n", want: both},
+		{name: "a comment", body: "{ start(t) }\n\n// start runs the preflight.\nfunc start(t *testing.T) {\n\t// preflight(t)\n\tt.Cleanup(nil)\n}\n", want: "missing preflight"},
+		{name: "a helper that is only passed on", body: "{ run(t, start) }\n\nfunc run(t *testing.T, f func(*testing.T)) { f(t) }\n\nfunc start(t *testing.T) " + direct, want: both},
+		{name: "a local function of a helper's name", body: "{\n\tstart := func(*testing.T) {}\n\tstart(t)\n}\n\nfunc start(t *testing.T) " + direct, want: both},
+		{name: "a method and another package", body: "{\n\trig{}.start(t)\n\tother.start(t)\n}\n\ntype rig struct{}\n\nfunc (rig) start(t *testing.T) " + direct + "\nfunc start(t *testing.T) " + direct, want: both},
+		{name: "the external test package", body: "{ start(t) }\n", others: map[string]string{"x_test.go": "package scenarios_test\n\nfunc start(t *testing.T) " + direct}, want: both},
+		{name: "one build of two", body: "{ start(t) }\n", others: map[string]string{
+			"start_linux_test.go":   "package scenarios\n\nfunc start(t *testing.T) " + direct,
+			"start_windows_test.go": "package scenarios\n\nfunc start(t *testing.T) { t.Cleanup(nil) }\n",
+		}, want: "missing preflight"},
+		{name: "helpers that call each other", body: "{ ping(t) }\n\nfunc ping(t *testing.T) { pong(t) }\n\nfunc pong(t *testing.T) { ping(t) }\n", want: both},
+		{name: "a cycle with both calls", body: "{ ping(t) }\n\nfunc ping(t *testing.T) { pong(t) }\n\nfunc pong(t *testing.T) {\n\tping(t)\n\tPreflight(t)\n\tt.Cleanup(nil)\n}\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeTestFile(t, filepath.Join(dir, "a_scenario_test.go"), file+"//dsh:scenario DH-E-XHOOKS-1\nfunc TestA(t *testing.T) "+c.body)
+			for name, text := range c.others {
+				writeTestFile(t, filepath.Join(dir, name), text)
+			}
+			got, err := MissingScenarioTests(&Index{Stages: []Stage{{ID: "DH-S-58", Scenarios: []Entry{{ID: "DH-E-XHOOKS-1"}}}}}, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var s, want string
+			for _, u := range got {
+				s += u.String()
+			}
+			if c.want != "" {
+				want = "DH-E-XHOOKS-1: " + c.want + " (a_scenario_test.go: TestA)"
+			}
+			if s != want {
+				t.Errorf("MissingScenarioTests = %q, want %q", s, want)
+			}
+		})
+	}
+}
+
 // A directive on anything go test does not run as a test is an error naming the file,
 // never an authored scenario, even when the function calls a preflight and a cleanup.
 func TestMissingScenarioTestsNotATest(t *testing.T) {

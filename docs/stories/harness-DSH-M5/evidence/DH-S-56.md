@@ -36,7 +36,7 @@ A `later` row is authored by this stage and runs at its DH-S-58 step; its result
 
 | Step | Check | Seen | Operator | Commit | Label |
 | --- | --- | --- | --- | --- | --- |
-| 56.1 | Every credential is masked in the HTTP capture | `testdata/masked_capture.golden` read after `-update`: the `Authorization`, `Cookie` and `X-Api-Key` headers and the `api_key` and `token` query parameters each hold `***`, and no `cred-` string remains. JSON, form, multipart and XML bodies and the addresses in headers are checked as stored by `TestStoredBodyIsMaskedInItsFormat` and `TestStoredAddressHeaderIsMaskedByParameter`. Test data on loopback only. A built host's own keyed request is checked by `TestInspectListsAKeyedLoopbackModelRequest`, and in a real browser by DH-E-XINSPECT-1 at 58.15, both against a server of the test (P-283); no request to a vendor's endpoint has been looked at. | Engineer agent, Stage 9.1 |  | golden review |
+| 56.1 | Every credential is masked in the HTTP capture | `testdata/masked_capture.golden` read after `-update`: the `Authorization`, `Cookie` and `X-Api-Key` headers and the `api_key` and `token` query parameters each hold `***`, and no `cred-` string remains. JSON, form, multipart and XML bodies and the addresses in headers are checked as stored by `TestStoredBodyIsMaskedInItsFormat` and `TestStoredAddressHeaderIsMaskedByParameter`. Test data on loopback only. A built host's own keyed request is checked by `TestInspectListsAKeyedLoopbackModelRequest`, and in a real browser by DH-E-XINSPECT-1 at 58.15, both against a server of the test (P-283); no request to a vendor's endpoint has been looked at. | Engineer agent, Stage 9.1 | 7225a583f2fd4aaa6003de9a13e2e3b1166f2340 | golden review |
 
 ## Owner defaults (M2-C-4)
 
@@ -100,5 +100,8 @@ gone (checked by hand). The runner's secret scan of the file passed.
 The six steps of P-284 (6) have no run on a real export. That run needs a person's own export from
 the vendor's chat website, with an image, a web search and a regenerated reply in three different
 conversations, and the signed-in Claude Code route on the WSL lane.
+
+- No person has made a manual check of this stage (impl.md sec. 1.3); a register row records what an agent saw. The checks owed are build blockers, listed under Story status (P-285) in README.md.
+- The counted batch 56.10 was not run, because DH-S-48 is open: [DH-S-58.md, Entry refusals (P-285), Stage 11.1](DH-S-58.md#stage-111).
 
 ## ClosureRecord
