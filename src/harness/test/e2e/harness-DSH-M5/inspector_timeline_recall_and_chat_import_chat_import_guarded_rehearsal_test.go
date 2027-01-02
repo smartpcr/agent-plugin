@@ -221,9 +221,6 @@ func (s *cgrState) small() string {
 	return s.export("small", cgrTalk{id: "conv-image", has: "i"}, cgrTalk{id: "conv-search", has: "s"}, cgrTalk{id: "conv-again", has: "r"}, cgrTalk{id: "conv-plain"})
 }
 
-// cgrThinks is how long the stand-in takes to answer the imported conversation.
-const cgrThinks = 6 * time.Second
-
 // cgrBlock is a user's turn of the conversation the route hands its client.
 var cgrBlock = regexp.MustCompile(`(?s)<user>\s*(.*?)\s*</user>`)
 
@@ -252,9 +249,6 @@ func cgrClaude(t testing.TB) *httptest.Server {
 		if m := cgrBlock.FindStringSubmatch(run.Stdin); m != nil && strings.Contains(run.Stdin, "Repeat the first message") {
 			answer = m[1]
 			cgrAsked.Add(1)
-			// A model takes seconds. An answer at once ends the turn while the browser is
-			// still on its way to the page that Send leads to.
-			time.Sleep(cgrThinks)
 		} else if strings.Contains(run.Stdin, "the word ready") {
 			answer = "ready"
 		}
