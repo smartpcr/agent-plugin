@@ -153,12 +153,18 @@ type Request struct {
 	form      any
 	requestID string
 	multipart *multipart.Reader
+	parts     *formReader // what multipart reads
 	body      *bodyReader
 	access    access.Service
 	decision  access.Decision
 	resources []access.Resource
 	tabs      *Tabs
 	language  *Language
+	// endRead ends the connection's read (stopRead).
+	endRead func()
+	// verdict is what ReadBody found, once bodyRead.
+	verdict  *Problem
+	bodyRead bool
 }
 
 // tabID is the tab the request names: the tab header, else the tab= query.
@@ -271,6 +277,67 @@ func FormAs[T any](rq *Request) (T, *Problem) {
 // Multipart is an Upload's body after its _token part; nil on other kinds.
 func (rq *Request) Multipart() *multipart.Reader { return rq.multipart }
 
+// ReadBody runs read, the handler's reading of the form, then reads the HTTP body
+// to its end, and returns why the request is refused, or nil once the whole body
+// was accepted. An Upload that starts work which outlives the request calls it
+// first: the end of the multipart form is not the end of the body, so without it
+// the pipeline may still refuse the request after the handler succeeded. After a
+// nil the handler's answer is sent as it is, however late it comes.
+//
+// The connection's read ends with the request's context, so a stalled client
+// fails read; ReadBody never returns before read has. The multipart reader gives
+// read a plain io.EOF only for the form's closing boundary, and another error when
+// the body ends before it. An error of read means the body could not be read; a reason of the handler's own to refuse is kept by the
+// handler, which answers it. A second call gives the first one's answer. The
+// refusal is the 413 of a body over the route's limit, a 503 when the handler's
+// time has passed or the route is being removed, or the 400 of a broken body, a
+// form without its closing boundary among them.
+func (rq *Request) ReadBody(read func() error) *Problem {
+	if !rq.bodyRead {
+		// A panic in read leaves a refusal behind.
+		rq.bodyRead, rq.verdict = true, bodyProblem(nil)
+		rq.verdict = rq.readBody(read)
+	}
+	return rq.verdict
+}
+
+func (rq *Request) readBody(read func() error) *Problem {
+	inTime := rq.parts.demand()
+	err := rq.readHere(read)
+	rest := rq.body.overflow(rq.ctx, rq.endRead)
+	if rest != nil && rest.Status == http.StatusRequestEntityTooLarge {
+		return rest
+	}
+	switch cause := context.Cause(rq.ctx); {
+	case errors.Is(cause, errHandlerTimeout):
+		return handlerTimedOut()
+	case errors.Is(cause, ErrUnloaded):
+		return &Problem{Status: http.StatusServiceUnavailable, Key: msgRouteChanged, RetryAfter: 1}
+	case cause != nil:
+		return bodyProblem(cause)
+	case err != nil || !inTime:
+		return bodyProblem(err)
+	}
+	return rest
+}
+
+// readHere runs read on this goroutine, with the connection's read ended when the
+// context ends. It waits for a stop under way, which must not reach the next
+// request of the connection.
+func (rq *Request) readHere(read func() error) error {
+	stopped := make(chan struct{})
+	release := context.AfterFunc(rq.ctx, func() {
+		defer close(stopped)
+		rq.endRead()
+	})
+	defer func() {
+		if !release() {
+			<-stopped
+		}
+	}()
+	return read()
+}
+
 // URL is a copy of the request URL; a Download subtree route reads the path below
 // its pattern from it.
 func (rq *Request) URL() url.URL { return *rq.http.URL }
@@ -310,6 +377,7 @@ var errHandlerTimeout = errors.New("web: the handler timeout passed")
 // activation, then Handle, and the rendering of its Response.
 func (r *Routes) serve(w http.ResponseWriter, req *http.Request, e *entry) {
 	rq := &Request{ctx: req.Context(), http: req, route: &e.route, requestID: newRequestID(), access: r.accessService(), tabs: r.tabs.Load(), language: r.language.Load()}
+	rq.endRead = r.stopRead(w, rq)
 	w.Header().Set(HeaderRequestID, rq.requestID)
 	w.Header().Set("Cache-Control", "no-store")
 	switch e.route.Kind {
@@ -344,7 +412,12 @@ func (r *Routes) serve(w http.ResponseWriter, req *http.Request, e *entry) {
 		// The rest of the body is read under the handler's deadline and the
 		// route's lifetime: 413 past the limit replaces any answer; a failed or
 		// unfinished body replaces a success, never a refusal the handler chose.
-		if p := rq.body.overflow(rq.ctx, r.stopRead(w, rq)); p != nil {
+		// A handler that called ReadBody has had the body read and judged.
+		p := rq.verdict
+		if !rq.bodyRead {
+			p = rq.body.overflow(rq.ctx, rq.endRead)
+		}
+		if p != nil {
 			if _, refused := resp.(*Problem); !refused || p.Status == http.StatusRequestEntityTooLarge {
 				resp = p
 			}
@@ -383,6 +456,10 @@ func (r *Routes) admit(w http.ResponseWriter, rq *Request, e *entry) *Problem {
 		}
 		token = values.Get(TokenField)
 	case Upload:
+		if rq.body != nil {
+			rq.parts = newFormReader(rq.body)
+			req.Body = rq.parts
+		}
 		mr, err := req.MultipartReader()
 		if err != nil {
 			return &Problem{Status: http.StatusBadRequest, Code: CodeBadRequest, Key: msgUploadNotMultipart}
@@ -441,6 +518,88 @@ func (r *Routes) tokenValid(peer listen.Peer, token string) bool {
 	}
 	want := peer.FormToken()
 	return want != "" && subtle.ConstantTimeCompare([]byte(token), []byte(want)) == 1
+}
+
+// errFormOpen ends a body whose multipart form was not closed.
+var errFormOpen = errors.New("the body ended before the form's closing boundary")
+
+// formReader is an Upload's body as its multipart reader reads it. That reader
+// gives its plain io.EOF for the form's closing boundary, but also for a body that
+// stops after another boundary or inside a part's header. Once ReadBody has made
+// it strict, the body's end is therefore errFormOpen, so only a closing boundary
+// that the multipart reader itself accepts gives io.EOF. Until then, and on a
+// route that does not call ReadBody, it passes on the body's bytes and its end.
+//
+// The end always comes in a read of its own: the multipart reader keeps the first
+// error it is given, and a short form arrives whole, with its io.EOF, while its
+// token is read.
+type formReader struct {
+	io.ReadCloser
+	strict bool
+	ended  bool   // the body's own io.EOF was passed on
+	over   bool   // the body was read to its end
+	broke  bool   // the body's first line break was read
+	last   byte   // the last byte read before it
+	nl     []byte // the form's line break, as its first line has it
+}
+
+func newFormReader(body io.ReadCloser) *formReader {
+	return &formReader{ReadCloser: body, nl: []byte("\r\n")}
+}
+
+// demand makes f strict. It reports whether that came in time: a form that ends in
+// the middle of its token part has already given its reader the io.EOF.
+func (f *formReader) demand() bool {
+	if f == nil {
+		return true
+	}
+	f.strict = true
+	return !f.ended
+}
+
+func (f *formReader) Read(p []byte) (int, error) {
+	if !f.over {
+		n, err := f.ReadCloser.Read(p)
+		f.note(p[:n])
+		if err != io.EOF {
+			return n, err
+		}
+		f.over = true
+		if n > 0 {
+			return n, nil
+		}
+	}
+	if !f.strict {
+		f.ended = true
+		return 0, io.EOF
+	}
+	// A closing boundary may be the body's last bytes, without a line break, which
+	// the multipart reader takes only right before an io.EOF. So one is added.
+	if len(f.nl) == 0 {
+		return 0, errFormOpen
+	}
+	n := copy(p, f.nl)
+	f.nl = f.nl[n:]
+	return n, nil
+}
+
+// note learns from b, the body's next bytes, which line break the form uses.
+func (f *formReader) note(b []byte) {
+	if f.broke || len(b) == 0 {
+		return
+	}
+	i := bytes.IndexByte(b, '\n')
+	if i > 0 {
+		f.last = b[i-1]
+	}
+	if i < 0 {
+		f.last = b[len(b)-1]
+		return
+	}
+	f.broke = true
+	if f.last != '\r' {
+		f.nl = []byte("\n")
+	}
 }
 
 // firstToken reads an Upload's first part, which must be the _token field.
@@ -711,7 +870,7 @@ func (r *Routes) activate(rq *Request, e *entry) *Problem {
 	}
 	tooLong := func() *Problem {
 		if errors.Is(context.Cause(ctx), errHandlerTimeout) {
-			return &Problem{Status: http.StatusServiceUnavailable, Key: msgHandlerTimeout, RetryAfter: 1}
+			return handlerTimedOut()
 		}
 		return nil
 	}
@@ -749,8 +908,13 @@ func (r *Routes) activate(rq *Request, e *entry) *Problem {
 	return nil
 }
 
+func handlerTimedOut() *Problem {
+	return &Problem{Status: http.StatusServiceUnavailable, Key: msgHandlerTimeout, RetryAfter: 1}
+}
+
 // handle runs Handle under the handler timeout serve set on rq.ctx and recovers a
-// panic as 500.
+// panic as 500. An answer after the timeout is a 503, unless ReadBody accepted
+// the body: what the handler then started must not be answered as refused.
 func (r *Routes) handle(rq *Request, e *entry) (resp Response) {
 	defer func() {
 		if v := recover(); v != nil {
@@ -759,11 +923,12 @@ func (r *Routes) handle(rq *Request, e *entry) (resp Response) {
 		}
 	}()
 	resp = e.route.Handle(rq)
-	if errors.Is(context.Cause(rq.ctx), errHandlerTimeout) {
+	accepted := rq.bodyRead && rq.verdict == nil
+	if !accepted && errors.Is(context.Cause(rq.ctx), errHandlerTimeout) {
 		switch resp.(type) {
 		case hijackResponse, upgradeResponse:
 		default:
-			return &Problem{Status: http.StatusServiceUnavailable, Key: msgHandlerTimeout, RetryAfter: 1}
+			return handlerTimedOut()
 		}
 	}
 	if resp == nil {

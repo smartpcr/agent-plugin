@@ -7,18 +7,22 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"regexp"
 	"slices"
+	"sync"
 	"sync/atomic"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
@@ -51,14 +55,82 @@ func (im *importer) Plan(ctx context.Context, src fs.FS, o Options) (Plan, error
 }
 
 func (im *importer) Run(ctx context.Context, src fs.FS, o Options, progress func(done, total int)) (Result, error) {
-	res := Result{Sessions: []session.ID{}, Skipped: []Skip{}}
-	if !im.busy.CompareAndSwap(false, true) {
-		return res, herr.New(ReasonBusy, "another chat import is running")
+	slot, err := im.Reserve()
+	if err != nil {
+		return noResult(), err
 	}
-	defer im.busy.Store(false)
+	defer slot.Release()
+	return slot.Run(ctx, src, o, progress)
+}
+
+func noResult() Result { return Result{Sessions: []session.ID{}, Skipped: []Skip{}} }
+
+// Slot is the import slot of one importer, held from Reserve until Release. It
+// runs one import at a time.
+type Slot struct {
+	im *importer
+
+	mu       sync.Mutex
+	running  bool
+	released bool
+}
+
+func (im *importer) Reserve() (*Slot, error) {
+	if !im.busy.CompareAndSwap(false, true) {
+		return nil, herr.New(ReasonBusy, "another chat import is running")
+	}
+	return &Slot{im: im}, nil
+}
+
+// Release frees the slot, during a run at the end of that run. Only the first
+// call does anything, so a late one never frees the slot of the next holder.
+func (s *Slot) Release() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.released {
+		s.released = true
+		s.freeIfOver()
+	}
+}
+
+// freeIfOver frees the importer once the slot is released and runs nothing.
+func (s *Slot) freeIfOver() {
+	if s.released && !s.running {
+		s.im.busy.Store(false)
+	}
+}
+
+// Run is Importer.Run in the slot, which stays held. During another run of the
+// slot, and after its release, it is ReasonBusy.
+func (s *Slot) Run(ctx context.Context, src fs.FS, o Options, progress func(done, total int)) (Result, error) {
+	res := noResult()
+	err := s.runInto(ctx, &res, src, o, progress)
+	return res, err
+}
+
+// runInto is Run with the result kept in res as it grows, so that one that
+// panics leaves the sessions it stored there.
+func (s *Slot) runInto(ctx context.Context, res *Result, src fs.FS, o Options, progress func(done, total int)) error {
+	s.mu.Lock()
+	refused := s.released || s.running
+	s.running = s.running || !refused
+	s.mu.Unlock()
+	if refused {
+		return herr.New(ReasonBusy, "the import slot is in use or was released")
+	}
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.running = false
+		s.freeIfOver()
+	}()
+	return s.im.run(ctx, res, src, o, progress)
+}
+
+func (im *importer) run(ctx context.Context, res *Result, src fs.FS, o Options, progress func(done, total int)) error {
 	ws, err := im.deps.Workspaces.Get(ctx, o.Workspace)
 	if err != nil {
-		return res, err
+		return err
 	}
 	rest, err := im.each(ctx, src, o, func(ar *archive, r row, c *converted) error {
 		if c == nil {
@@ -76,7 +148,7 @@ func (im *importer) Run(ctx context.Context, src fs.FS, o Options, progress func
 		return err
 	}, progress)
 	res.Skipped, res.OmittedByLimit = rest.skipped, rest.omitted
-	return res, err
+	return err
 }
 
 // sessionID is the id of the session that stores the conversation of key.
@@ -316,7 +388,7 @@ func (im *importer) store(ctx context.Context, ar *archive, r row, c *converted,
 	var joinErr error
 	if err == nil {
 		h := store.Header{ID: r.key(), CreatedAt: c.created, Cwd: ws.Path}
-		err = im.storeEvents(ctx, h, c.recs, sqlite.ImportOptions{NewID: id, Also: func(ctx context.Context, tx *sql.Tx) error {
+		err = im.storeEvents(ctx, h, c.recs, sqlite.ImportOptions{NewID: id, Derived: titleRow(h, c.recs), Also: func(ctx context.Context, tx *sql.Tx) error {
 			joinErr = im.deps.Workspaces.AttachTx(ctx, tx, ws.ID, session.ID(id))
 			return joinErr
 		}})
@@ -333,6 +405,25 @@ func (im *importer) store(ctx context.Context, ar *archive, r row, c *converted,
 		return "", fmt.Errorf("add conversation %s to the workspace: %w", r.id, err)
 	}
 	return "", notStored(r, c, err)
+}
+
+// titleRow is the title fold's row at the end of recs. The navigation reads a
+// session's title there and never folds the log, so without the row an imported
+// session has no title until it is opened.
+func titleRow(h store.Header, recs []event.Record) []store.Checkpoint {
+	if len(recs) == 0 {
+		return nil
+	}
+	evs := make([]event.Event, len(recs))
+	for i, r := range recs {
+		evs[i] = event.Of(r)
+	}
+	fold := title.TitleFold(title.Config{})
+	state, err := json.Marshal(views.Refold(fold, h, evs))
+	if err != nil {
+		return nil // opening the session writes the row
+	}
+	return []store.Checkpoint{{Key: fold.Key, StateVersion: fold.Version, Seq: recs[len(recs)-1].Seq, State: string(state)}}
 }
 
 // conflict is why the home already has a session id: it is this conversation
@@ -378,8 +469,11 @@ func (im *importer) storeEvents(ctx context.Context, h store.Header, recs []even
 		defer close(written)
 		pw.CloseWithError(sqlite.WriteExport(pw, h, recs))
 	}()
+	// Deferred, so that a panic of the store ends the writer too.
+	defer func() {
+		pr.CloseWithError(errImportEnded)
+		<-written
+	}()
 	_, err := im.deps.Store.Import(ctx, pr, o)
-	pr.CloseWithError(errImportEnded)
-	<-written
 	return err
 }

@@ -79,7 +79,7 @@ var (
 	}).Parse(cells +
 		`{{define "x/stats/page"}}<section class="debug" id="session-stats" data-session="{{.Session}}" data-head="{{.Head}}" aria-labelledby="session-stats-title"><h1 id="session-stats-title">{{t "inspect.stats"}}</h1>` +
 		`{{with .Log}}<p><a href="{{.}}">{{t "inspect.log"}}</a></p>{{end}}` +
-		`{{if .Pending}}<p role="status" hx-get="{{.Retry}}" hx-trigger="every 5s" hx-select="#session-stats" hx-target="#session-stats" hx-swap="outerHTML">{{t "inspect.pending"}}</p>{{else}}` +
+		`{{if .Pending}}<p role="status" hx-get="{{.Retry}}" hx-trigger="every 5s" ` + web.RefreshAttr + ` hx-select="#session-stats" hx-target="#session-stats" hx-swap="outerHTML">{{t "inspect.pending"}}</p>{{else}}` +
 		`<table>{{template "x/stats/head"}}<tbody>` +
 		`<tr id="stats-total" data-input="{{.Total.Usage.Input}}" data-cache-read="{{.Total.Usage.CacheRead}}" data-cache-write="{{.Total.Usage.CacheWrite}}" data-output="{{.Total.Usage.Output}}"><th scope="row" colspan="3">{{t "inspect.stats.total"}}</th>{{template "x/stats/cells" .Total}}</tr>` +
 		`{{with .Outside}}<tr id="stats-outside"><th scope="row" colspan="3">{{t "inspect.stats.outside"}}</th>{{template "x/stats/cells" .}}</tr>{{end}}` +

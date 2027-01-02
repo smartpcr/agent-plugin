@@ -121,6 +121,11 @@ func TestPagesShowTheTreeAndTheMaskedTraffic(t *testing.T) {
 	if _, body := a.do(t, http.MethodGet, inspect.IndexPath, "text/html"); !strings.Contains(body, "debug-http-link") || strings.Contains(body, "debug-profile") {
 		t.Errorf("the index must link the HTTP page and draw no profile form:\n%s", body)
 	}
+	for _, path := range []string{inspect.TreePath, inspect.HTTPPath} {
+		if _, body := a.do(t, http.MethodGet, path, "text/html"); !strings.Contains(body, `hx-trigger="every 5s" `+web.RefreshAttr) {
+			t.Errorf("%s does not mark its polls as timed:\n%s", path, body)
+		}
+	}
 	for _, path := range []string{inspect.HTTPPath, inspect.HTTPPath + "?id=1"} {
 		status, body := a.do(t, http.MethodGet, path, "text/html")
 		if status != http.StatusOK || !strings.Contains(body, "api_key=***") || !strings.Contains(body, "page=7") || strings.Contains(body, "cred-page") {

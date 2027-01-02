@@ -165,6 +165,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/autoreview"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/browsercdp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/browsermcp"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/chatimport"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/computermcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/forge"
 	forgebind "github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/bind"
@@ -549,7 +550,9 @@ func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computer
 //   - x.recall.tools (DH-D-XINSPECT-6, C226), the model's search over the earlier
 //     sessions of its workspace, inserted by bundles/x.session-recall.yml;
 //   - x.timeline.tree and x.timeline.reports (DH-D-XINSPECT-4, -5, C225), the
-//     weighted task tree and its timed reports, inserted by bundles/x.timeline.yml.
+//     weighted task tree and its timed reports, inserted by bundles/x.timeline.yml;
+//   - x.chatimport (DH-D-XINSPECT-7, C227), the owner's form that imports a DeepSeek
+//     website export, inserted by bundles/x.chat-import.yml.
 func X() []catalog.Item {
 	return append([]catalog.Item{
 		browsercdp.Item(),
@@ -571,6 +574,7 @@ func X() []catalog.Item {
 		inspectprofile.Item(),
 		xstats.Item(),
 		recall.Item(),
+		chatimport.Item(),
 	}, append(append(xinspect.Items(), loops()...), timelines()...)...)
 }
 

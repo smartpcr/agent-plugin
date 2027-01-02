@@ -66,6 +66,10 @@ type ImportOptions struct {
 	// session of this home that was itself imported under that id
 	// (imported_from), never a native one; otherwise the import is refused.
 	KeepCreator bool
+	// Derived are rows of pure folds over the file's events, stored with the
+	// session, so that a list shows it before anything opens it. A row the
+	// database refuses is dropped and reported (store.DegradedDerived).
+	Derived []store.Checkpoint
 	// Also, when set, runs last in the import's transaction, for rows that must
 	// become visible together with the session. An error of it, returned
 	// unchanged, stores nothing.
@@ -271,7 +275,7 @@ func (s *Store) Import(ctx context.Context, r io.Reader, o ImportOptions) (store
 	if n := len(recs); n > 0 && recs[n-1].Time > 0 {
 		last = s.eventNanos(recs[n-1].Time)
 	}
-	var alsoErr error
+	var alsoErr, dropped error
 	err = s.write(ctx, func(tx *sql.Tx) error {
 		if err := absent(ctx, tx, h.ID); err != nil {
 			return err
@@ -303,6 +307,9 @@ func (s *Store) Import(ctx context.Context, r io.Reader, o ImportOptions) (store
 		if err := s.indexRecords(ctx, tx, uid, recs); err != nil {
 			return err
 		}
+		if dropped, err = derivedInSavepoint(ctx, tx, uid, o.Derived); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET bytes = ? WHERE uid = ?`, size, uid); err != nil || o.Also == nil {
 			return err
 		}
@@ -311,6 +318,9 @@ func (s *Store) Import(ctx context.Context, r io.Reader, o ImportOptions) (store
 	})
 	if err := passFn(alsoErr, err); err != nil {
 		return store.Header{}, err
+	}
+	if dropped != nil {
+		s.notices.Send(store.Degraded{Session: h.ID, Reason: store.DegradedDerived, Keys: derivedKeys(o.Derived), Err: dropped})
 	}
 	return h, nil
 }

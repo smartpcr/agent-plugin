@@ -167,6 +167,9 @@ type Importer interface {
 	// an error, a cancellation included, the result lists the sessions stored
 	// before it, which stay.
 	Run(ctx context.Context, src fs.FS, o Options, progress func(done, total int)) (Result, error)
+	// Reserve takes the one import slot, which Run takes too, for an import
+	// that is prepared before it runs. It is ReasonBusy while another has it.
+	Reserve() (*Slot, error)
 }
 
 // Store is what the importer needs of the session store.

@@ -1,0 +1,14 @@
+# x.chat-import: the web form that imports a DeepSeek website export (X3,
+# DH-D-XINSPECT-7, C227, P-284), an optional bundle (DH-ADR-BUNDLE-1): one group,
+# disabled by default, that no shipped profile stacks. A layer that stacks it and
+# sets `disabled: false` on x.chat-import gives the owner the import page. While
+# an import runs, a copy of the uploaded file is in <home>/chat-import-staging;
+# `dsh import chat` works with and without this bundle. The limits are the
+# command's defaults unless a layer sets them.
+- insert:
+    - id: x.chat-import
+      group: true
+      disabled: true
+      children:
+        - id: import
+          name: x.chatimport
