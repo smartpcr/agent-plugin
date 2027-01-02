@@ -552,6 +552,52 @@ func chatLetters(s string) string {
 	}, strings.ToLower(s))
 }
 
+// chatTitleCut is the fewest bytes of a title the importer cut: it keeps at most 80, and
+// gives up to 3 of them for a whole character and 1 for a space at the end.
+const chatTitleCut = 80 - 3 - 1
+
+// titled reports whether title, a stored or a planned one, is the one the website gives
+// c. Only a title as long as a cut one may lack an end, so the first words of the first
+// question, which a session without a title shows, do not pass for it.
+func (c chatConversation) titled(title string) bool {
+	// The importer drops what does not show and makes each run of spaces one.
+	shown := func(s string) string {
+		return strings.Map(func(r rune) rune {
+			if unicode.IsSpace(r) || !unicode.IsGraphic(r) {
+				return -1
+			}
+			return r
+		}, s)
+	}
+	got, want := shown(title), shown(c.Title)
+	return got == want || len(title) >= chatTitleCut && strings.HasPrefix(want, got)
+}
+
+// chatTitles is the stored title of each of the sessions ids in home, by session: that of
+// its last title event, "" without one. `dsh session list` has no title, and the one of
+// the SDK's session/list is a preview of the first question. No failure quotes a title.
+func chatTitles(t *testing.T, s *scenario.S, home string, ids []string) map[string]string {
+	t.Helper()
+	c, stop := historyHost(t, s, home)
+	titles := map[string]string{}
+	for _, id := range ids {
+		var page protocol.SessionHistoryResult
+		if err := c.Call(s.Context(), "session/history", protocol.SessionHistoryParams{SessionID: id, Types: []string{"session/title"}}, &page); err != nil {
+			t.Fatalf("the title of session %s: %v", id, err)
+		}
+		if page.More {
+			t.Fatalf("session %s has more title events than a page holds", id)
+		}
+		var last struct{ Title string }
+		if n := len(page.Events); n > 0 && json.Unmarshal(page.Events[n-1].Data, &last) != nil {
+			t.Fatalf("the title event of session %s does not read", id)
+		}
+		titles[id] = last.Title
+	}
+	stop()
+	return titles
+}
+
 // chatHost is the web host of DH-E-XINSPECT-4 on the signed-in route. Its failures
 // name what was awaited and quote neither the page nor the condition.
 type chatHost struct {

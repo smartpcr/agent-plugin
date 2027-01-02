@@ -126,15 +126,21 @@ func TestVendorChatExportIsImportedTwice(t *testing.T) {
 		if len(one.BeforeFirst) != 0 || !slices.Equal(one.AfterFirst, want) {
 			t.Fatalf("the list went from %d to %d sessions, which are not those of the %d conversations to import", len(one.BeforeFirst), len(all), len(e))
 		}
+		titles := chatTitles(t, s, one.dir, want)
 		planned, imported := map[string]chatPlanned{}, map[string]chatConversation{} // by conversation
 		for _, c := range e {
 			id := c.session()
 			planned[c.Conversation], imported[c.Conversation] = c, export[c.Conversation]
 			at := slices.IndexFunc(all, func(x chatSession) bool { return x.ID == id })
-			if x := export[c.Conversation]; !x.Times[all[at].CreatedAt.UnixMilli()] {
+			x := export[c.Conversation]
+			if !x.Times[all[at].CreatedAt.UnixMilli()] {
 				t.Errorf("session %s has the date %s, which no message of conversation %s has", id, all[at].CreatedAt, c.Conversation)
-			} else if got, want := chatLetters(c.Title), chatLetters(x.Title); got == "" && want != "" || !strings.HasPrefix(want, got) {
-				t.Errorf("conversation %s is imported under another title than the website gives it", c.Conversation)
+			}
+			if !x.titled(titles[id]) {
+				t.Errorf("session %s stores conversation %s under another title than the website gives it", id, c.Conversation)
+			}
+			if !x.titled(c.Title) {
+				t.Errorf("the plan gives conversation %s another title than the website does", c.Conversation)
 			}
 		}
 
@@ -142,7 +148,7 @@ func TestVendorChatExportIsImportedTwice(t *testing.T) {
 		open := func(id, what string) chatConversation {
 			sid := planned[id].session()
 			drive.openSession(t, web.origin, sid)
-			web.await(t, "the title of the conversation with "+what, fmt.Sprintf(chatTitleSays, jsString("/sessions/"+sid), jsString(chatLetters(planned[id].Title))))
+			web.await(t, "the title of the conversation with "+what, fmt.Sprintf(chatTitleSays, jsString("/sessions/"+sid), jsString(chatLetters(titles[sid]))))
 			return export[id]
 		}
 		open(choice.Image, "an image")

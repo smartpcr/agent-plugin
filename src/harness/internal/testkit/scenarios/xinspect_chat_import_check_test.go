@@ -297,6 +297,33 @@ func TestChatShortTextsAreEnough(t *testing.T) {
 	}
 }
 
+// A session has the website's title whole, or cut where the importer cuts a long one. One
+// that is missing, of another conversation or only the first words of it is a fault.
+func TestChatTitleIsTheWebsites(t *testing.T) {
+	long := strings.Repeat("tide ", 30)
+	for name, tc := range map[string]struct {
+		website, stored string
+		same            bool
+	}{
+		"the same":                   {"Tides in Lisbon", "Tides in Lisbon", true},
+		"other spaces":               {" Tides\n in\u200e  Lisbon ", "Tides in Lisbon", true},
+		"none on the website":        {"", "", true},
+		"cut at the limit":           {long, long[:79], true},
+		"cut before a character":     {strings.Repeat("潮", 40), strings.Repeat("潮", 26), true},
+		"missing":                    {"Tides in Lisbon", "", false},
+		"missing, without a letter":  {"👍", "", false},
+		"only its first words":       {"When is high tide in Lisbon?", "When is high tide in", false},
+		"cut long before the limit":  {long, long[:60], false},
+		"another one":                {"Tides in Lisbon", "Four questions", false},
+		"another one of that length": {long, strings.Repeat("wave ", 16), false},
+		"one the website lacks":      {"", "Tides in Lisbon", false},
+	} {
+		if got := (chatConversation{Title: tc.website}).titled(tc.stored); got != tc.same {
+			t.Errorf("%s: the title counts as the website's: %v, want %v", name, got, tc.same)
+		}
+	}
+}
+
 // Step (6) kills the host while some of E is stored and not all, however many others the
 // plan skips: a skipped conversation is none of the progress. Only an import that ended
 // well makes a try that does not count; one that failed ends the row with its reason.
