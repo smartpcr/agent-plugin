@@ -242,6 +242,13 @@ type guardedRun struct {
 	sshHost string
 	// runClient runs a code host's client; nil runs the program (askClient).
 	runClient func(ctx context.Context, name string, args ...string) error
+	// runVersion answers with what a program prints, runIn runs one in an
+	// environment of its own; nil runs the program (askVersion, askIn).
+	runVersion func(ctx context.Context, name string, args ...string) (string, error)
+	runIn      guarded.RunIn
+	// checkProxy checks the recording proxy with the signed-in clients; nil is
+	// guarded.RecordingProxy.
+	checkProxy func(ctx context.Context, in func(string) (string, bool), clients []string) error
 	// keychain stores, reads back, deletes and verifies gone one probe item in
 	// the OS keychain; nil runs the product's backend (keychainPreflight).
 	keychain func(ctx context.Context) error
@@ -451,53 +458,134 @@ func (g *guardedRun) batchRun(ids []string, stageIDs func(string) ([]string, err
 }
 
 // provided is run less each ID whose outside service nobody provided, recorded
-// dropped (closure.DroppedEnvironment). A provided service must serve its
-// discovery document, or its client be signed in and see the test repository,
-// else the batch starts nothing (TEC-5 rule 3). A service no started ID needs is
-// not asked. The address is never printed: only its input's name is.
+// dropped (closure.DroppedEnvironment). Every other service that a started ID needs
+// must pass its own preflight (askService), else the batch starts nothing and records
+// no dropped row (TEC-5 rule 3); a service no started ID needs is not asked. A
+// cancelled run returns its own error and records nothing. Each
+// service has one line of its own, a failed one included (P-279 (2)). No line and no
+// error holds an input's value: only its name.
 func (g *guardedRun) provided(ctx context.Context, run []string, lookup func(string) (string, bool), w io.Writer) ([]string, error) {
 	start, dropped := g.batch.Unprovided(run, lookup)
-	var errs []error
+	var (
+		out     []guarded.Excluded
+		errs    []error
+		clients []string // the code hosts' clients that passed their own preflight
+	)
 	for _, name := range slices.Sorted(maps.Keys(g.batch.Provided)) {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		svc := g.batch.Provided[name]
-		if ids := dropped[name]; len(ids) > 0 {
-			fmt.Fprintf(w, "preflight: service:%s: %s is unset: nobody provided it; %s start nothing\n", name, svc.Input, strings.Join(ids, ", "))
+		of := func(ids []string) []string {
+			return slices.DeleteFunc(slices.Clone(svc.IDs), func(id string) bool { return !slices.Contains(ids, id) })
+		}
+		drop := func(ids []string) {
 			for _, id := range ids {
-				g.out = append(g.out, guarded.Excluded{ID: id, Row: closure.DroppedEnvironment(name)})
+				out = append(out, guarded.Excluded{ID: id, Row: closure.DroppedEnvironment(name)})
 			}
-			continue
-		}
-		if !slices.ContainsFunc(svc.IDs, func(id string) bool { return slices.Contains(start, id) }) {
-			fmt.Fprintf(w, "preflight: service:%s: not asked: no scenario that needs it starts\n", name)
-			continue
-		}
-		if svc.Program {
-			fmt.Fprintf(w, "preflight: service:%s: %s is set; its scenario checks it\n", name, svc.Input)
-			continue
 		}
 		v, _ := lookup(svc.Input)
-		var err error
-		what := "the discovery document of " + svc.Input + " loads"
-		if svc.Client == "" {
-			_, err = guarded.Discover(ctx, http.DefaultClient, v)
-		} else {
-			err = guarded.CodeHost(ctx, svc.Client, v, g.askClient)
-			what = svc.Client + " is signed in and sees the repository of " + svc.Input
-		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("batch %s: %s: %s: %w", g.batch.Step, closure.PreflightFailure(name), svc.Input, err))
+		if strings.TrimSpace(v) == "" {
+			fmt.Fprintf(w, "preflight: service:%s: %s is unset: nobody provided it; %s start nothing\n", name, svc.Input, strings.Join(of(run), ", "))
+			drop(dropped[name])
 			continue
 		}
+		needed := of(start)
+		if len(needed) == 0 {
+			fmt.Fprintf(w, "preflight: service:%s: %s is set; not asked: no scenario that needs it starts\n", name, svc.Input)
+			continue
+		}
+		what, err := g.askService(ctx, svc, v, lookup, clients)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if no, ok := errors.AsType[guarded.UnsupportedCodex](err); ok {
+			fmt.Fprintf(w, "preflight: service:%s: %s names no supported Codex: %s; %s start nothing\n", name, svc.Input, no, strings.Join(needed, ", "))
+			start = slices.DeleteFunc(start, func(id string) bool { return slices.Contains(needed, id) })
+			drop(needed)
+			continue
+		}
+		if err != nil {
+			reason := err.Error()
+			if svc.Discovered() {
+				reason = "the discovery document of " + svc.Input + " did not load"
+			}
+			fmt.Fprintf(w, "preflight: service:%s: %s: %s\n", name, closure.PreflightFailure(name), reason)
+			errs = append(errs, fmt.Errorf("batch %s: %s: %w", g.batch.Step, closure.PreflightFailure(name), err))
+			continue
+		}
+		if svc.Client != "" {
+			clients = append(clients, svc.Client)
+		}
 		fmt.Fprintf(w, "preflight: service:%s: %s\n", name, what)
+	}
+	if ctx.Err() != nil { // the last service may have been settled without a question
+		return nil, ctx.Err()
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, fmt.Errorf("no scenario is started: %w", err)
 	}
+	g.out = append(g.out, out...)
 	return start, nil
 }
 
-// clientTimeout bounds each question to a code host's client.
-const clientTimeout = time.Minute
+// askService is the preflight of svc, whose input holds v: what it showed, or why it
+// failed, in a text that may be recorded.
+func (g *guardedRun) askService(ctx context.Context, svc guarded.ProvidedService, v string, lookup func(string) (string, bool), clients []string) (string, error) {
+	switch {
+	case svc.Program:
+		return g.askCodex(ctx, v)
+	case svc.Proxy:
+		check := g.checkProxy
+		if check == nil {
+			check = func(ctx context.Context, in func(string) (string, bool), clients []string) error {
+				return guarded.RecordingProxy(ctx, in, clients, g.askIn(clientTimeout))
+			}
+		}
+		return "the proxy recorded the probe and one request of each signed-in client", check(ctx, lookup, clients)
+	case svc.Client != "":
+		err := guarded.CodeHost(ctx, svc.Client, v, g.askClient)
+		if e, ok := errors.AsType[*guarded.CodeHostError](err); ok {
+			err = errors.New(e.Reason)
+		}
+		return svc.Client + " is signed in and sees the repository of " + svc.Input, err
+	}
+	if _, err := guarded.Discover(ctx, http.DefaultClient, v); err != nil {
+		return "", fmt.Errorf("%s: %w", svc.Input, err)
+	}
+	return "the discovery document of " + svc.Input + " loads", nil
+}
+
+// askCodex checks the Codex at path, its sign-in and one real answer, in that order
+// (P-279 (4)).
+func (g *guardedRun) askCodex(ctx context.Context, path string) (string, error) {
+	version, err := guarded.CodexProgram(ctx, path, g.askVersion)
+	if err != nil {
+		return "", err
+	}
+	if err := g.askClient(ctx, path, "login", "status"); err != nil {
+		return "", fmt.Errorf("login status of Codex %s failed", version)
+	}
+	dir, err := os.MkdirTemp(g.scratch, "codex-answer-")
+	if err == nil {
+		defer os.RemoveAll(dir)
+		err = os.Mkdir(filepath.Join(dir, "work"), 0o700)
+	}
+	if err != nil {
+		return "", errors.New("no scratch directory could be made for its answer")
+	}
+	if err := guarded.CodexAnswer(ctx, path, dir, g.askIn(answerTimeout)); err != nil {
+		return "", errors.New("Codex " + version + " is signed in but " + err.Error())
+	}
+	return "Codex " + version + " is signed in and answered a real prompt", nil
+}
+
+// clientTimeout bounds each question to a code host's client and to Codex about
+// itself; answerTimeout bounds Codex's one real answer.
+const (
+	clientTimeout = time.Minute
+	answerTimeout = 5 * time.Minute
+)
 
 // askClient runs a code host's client and tells only how it ended: its output
 // names the account.
@@ -505,11 +593,43 @@ func (g *guardedRun) askClient(ctx context.Context, name string, args ...string)
 	if g.runClient != nil {
 		return g.runClient(ctx, name, args...)
 	}
+	return runQuietly(ctx, clientTimeout, guarded.ClientEnv(name), name, args...)
+}
+
+// askIn is the guarded.RunIn that ends a program after limit.
+func (g *guardedRun) askIn(limit time.Duration) guarded.RunIn {
+	if g.runIn != nil {
+		return g.runIn
+	}
+	return func(ctx context.Context, env []string, name string, args ...string) error {
+		return runQuietly(ctx, limit, env, name, args...)
+	}
+}
+
+// runQuietly runs a program without input and discards its output.
+func runQuietly(ctx context.Context, limit time.Duration, env []string, name string, args ...string) error {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = append(slices.Clone(env), "GH_PROMPT_DISABLED=1", "NO_PROMPT=1")
+	err := cmd.Run()
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
+// askVersion is what a program prints within clientTimeout.
+func (g *guardedRun) askVersion(ctx context.Context, name string, args ...string) (string, error) {
+	if g.runVersion != nil {
+		return g.runVersion(ctx, name, args...)
+	}
 	ctx, cancel := context.WithTimeout(ctx, clientTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "NO_PROMPT=1")
-	return cmd.Run()
+	cmd.WaitDelay = 5 * time.Second // a grandchild that holds the pipe does not hold the runner
+	out, err := cmd.Output()
+	return string(out), err
 }
 
 // pickScenario is the scenario test of id, or, when the batch runs id in a

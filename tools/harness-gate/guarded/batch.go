@@ -260,7 +260,8 @@ var Batches = map[string]Batch{
 	},
 	// harness:DSH-M5 Stage 7.5 (e2e-scenarios.md "DH-S-54"): worktrees on real Git,
 	// isolated children, a session started in a worktree from a browser, and one
-	// pull and one merge request, whose test repositories a person provides.
+	// pull and one merge request, whose test repositories and recording proxy a
+	// person provides.
 	"54.7": {
 		Step: "54.7", Story: closure.M5Story, Stage: "DH-S-54",
 		IDs:         []string{"DH-E-XFORGE-1", "DH-E-XFORGE-2", "DH-E-XFORGE-4", "DH-E-SUBAGENT-7", "DH-E-XFORGE-3"},
@@ -272,6 +273,7 @@ var Batches = map[string]Batch{
 			"codex":            {Input: CodexInput, IDs: []string{"DH-E-SUBAGENT-7"}, Account: "signed-in-route", Program: true},
 			"github-test-repo": {Input: GitHubRepoInput, IDs: []string{"DH-E-XFORGE-3"}, Account: "code host test account", Client: "gh"},
 			"gitlab-test-repo": {Input: GitLabRepoInput, IDs: []string{"DH-E-XFORGE-3"}, Account: "code host test account", Client: "glab"},
+			"tls-proxy":        {Input: TLSProxyInput, IDs: []string{"DH-E-XFORGE-3"}, Account: "code host test account", Proxy: true},
 		},
 		Listings: map[string][]string{
 			"DH-E-XFORGE-1":   worktreeListings,

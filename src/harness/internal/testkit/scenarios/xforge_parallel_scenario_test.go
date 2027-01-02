@@ -117,6 +117,7 @@ func TestParallelSessionsCommitInTheirOwnWorktrees(t *testing.T) {
 		OS: []string{"linux", "windows"}, Deadline: 45 * time.Minute, Bin: true, Programs: []string{"git"},
 	}, func(s *scenario.S) {
 		onRoutes(t, s, func(t *testing.T, r clientRoute, home, ws string) {
+			xcPreflight(t, r.Client, isoPrograms[r.Client], "--version")
 			repo := filepath.Join(ws, "parallel")
 			if err := os.MkdirAll(repo, 0o755); err != nil {
 				t.Fatal(err)

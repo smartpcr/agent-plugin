@@ -3,7 +3,9 @@ package guarded
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/closure"
@@ -515,9 +518,9 @@ func TestBatchOfDHS52(t *testing.T) {
 }
 
 // The DH-S-54 batch runs the plan's IDs on both lanes and records the macOS rows
-// as not run; DH-E-XFORGE-3 starts only when both test repositories are named,
-// and is dropped once, for the first that is not; DH-E-SUBAGENT-7 starts only when
-// a Codex executable is named.
+// as not run; DH-E-XFORGE-3 starts only when both test repositories and the
+// recording proxy are named, and is dropped once, for the first that is not;
+// DH-E-SUBAGENT-7 starts only when a Codex executable is named.
 func TestBatchOfDHS54(t *testing.T) {
 	b := Batches["54.7"]
 	if want := closure.M5GuardedBatches["54.7"].Scenarios; !slices.Equal(b.IDs, want) {
@@ -529,13 +532,14 @@ func TestBatchOfDHS54(t *testing.T) {
 	if start, dropped := b.Unprovided(b.IDs, func(string) (string, bool) { return "", false }); slices.Contains(start, "DH-E-SUBAGENT-7") || !slices.Equal(dropped["codex"], []string{"DH-E-SUBAGENT-7"}) {
 		t.Errorf("no Codex named: starts %v and drops %v", start, dropped)
 	}
-	for _, tc := range []struct{ github, gitlab, dropped string }{
-		{"", "", "github-test-repo"},
-		{"", "a/b", "github-test-repo"},
-		{"a/b", "", "gitlab-test-repo"},
-		{"a/b", "a/b", ""},
+	for _, tc := range []struct{ github, gitlab, proxy, dropped string }{
+		{"", "", "", "github-test-repo"},
+		{"", "a/b", "http://p:1", "github-test-repo"},
+		{"a/b", "", "http://p:1", "gitlab-test-repo"},
+		{"a/b", "a/b", "", "tls-proxy"},
+		{"a/b", "a/b", "http://p:1", ""},
 	} {
-		in := map[string]string{GitHubRepoInput: tc.github, GitLabRepoInput: tc.gitlab, CodexInput: "/opt/codex"}
+		in := map[string]string{GitHubRepoInput: tc.github, GitLabRepoInput: tc.gitlab, TLSProxyInput: tc.proxy, CodexInput: "/opt/codex"}
 		start, dropped := b.Unprovided(b.IDs, func(n string) (string, bool) { v, ok := in[n]; return v, ok })
 		if slices.Contains(start, "DH-E-XFORGE-3") != (tc.dropped == "") || tc.dropped != "" && (len(dropped) != 1 || !slices.Equal(dropped[tc.dropped], []string{"DH-E-XFORGE-3"})) {
 			t.Errorf("%+v: starts %v and drops %v", tc, start, dropped)
@@ -615,6 +619,23 @@ func TestMissingListingsPerRepository(t *testing.T) {
 	}
 }
 
+// The runner's Codex floor and version pattern are the codex provider's own, so a
+// version the provider refuses never passes the preflight.
+func TestCodexFloorIsTheProviders(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", "..", "src", "harness", "internal", "delegate", "subagent", "codex", "codex.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		fmt.Sprintf("var Floor = clientroute.Version{Major: %d, Minor: %d, Patch: %d}", codexFloor[0], codexFloor[1], codexFloor[2]),
+		"var versionLine = regexp.MustCompile(`" + codexVersion.String() + "`)",
+	} {
+		if !strings.Contains(string(src), want) {
+			t.Errorf("the codex provider does not declare %s", want)
+		}
+	}
+}
+
 // CodeHost asks the client about its sign-in, then about the repository, tells
 // neither the repository nor more than how the client ended, and asks nothing of
 // a name that is no repository.
@@ -650,6 +671,36 @@ func TestCodeHost(t *testing.T) {
 	}
 }
 
+// Nothing that glab inherits sends it to another host or turns its certificate check
+// off; any other program keeps the runner's environment.
+func TestClientEnv(t *testing.T) {
+	want := map[string]string{"GITLAB_API_HOST": "gitlab.com", "GITLAB_SUBFOLDER": "", "GLAB_API_PROTOCOL": "https", "API_PROTOCOL": "https",
+		"GLAB_SKIP_TLS_VERIFY": "false", "SKIP_TLS_VERIFY": "false", "GLAB_ENABLE_CI_AUTOLOGIN": "false", "GITLAB_TOKEN": "hostile"}
+	for name := range want {
+		t.Setenv(name, "hostile")
+	}
+	got := map[string]string{}
+	for _, kv := range ClientEnv("glab") {
+		k, v, _ := strings.Cut(kv, "=")
+		got[k] = v
+	}
+	for name, v := range want {
+		if got[name] != v {
+			t.Errorf("glab gets %s=%q, want %q", name, got[name], v)
+		}
+	}
+	if !slices.Equal(ClientEnv("gh"), os.Environ()) {
+		t.Error("gh gets another environment than the runner's")
+	}
+}
+
+// answer is a transport whose every answer is 200 with body.
+type answer struct{ body io.Reader }
+
+func (a answer) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(a.body), Request: r}, nil
+}
+
 // Discover reads the protected-resource document of the server's own path, then
 // of its origin, and refuses an address that is not https or holds a credential
 // before it sends anything.
@@ -675,6 +726,22 @@ func TestDiscover(t *testing.T) {
 	body = `{}`
 	if _, err := Discover(t.Context(), srv.Client(), srv.URL); err == nil || !strings.Contains(err.Error(), "names no authorization server") || strings.Contains(err.Error(), srv.URL) {
 		t.Errorf("a document without an authorization server: %v", err)
+	}
+	// An answer that cannot be read: the error tells its kind, neither the addresses
+	// of a lost connection nor what the server sent.
+	lost := &net.OpError{Op: "read", Net: "tcp", Source: &net.TCPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 49320}, Addr: &net.TCPAddr{IP: net.IPv4(192, 0, 2, 2), Port: 443}, Err: errors.New("reset")}
+	for name, tc := range map[string]struct {
+		body io.Reader
+		kind string
+	}{
+		"a lost connection": {io.MultiReader(strings.NewReader(`{"authorization_servers": [`), iotest.ErrReader(lost)), "*net.OpError"},
+		"no JSON":           {strings.NewReader("\u2603"), "*json.SyntaxError"},
+	} {
+		client := &http.Client{Transport: answer{tc.body}}
+		want := "the origin's discovery document: the answer did not read as JSON (" + tc.kind + ")"
+		if _, err := Discover(t.Context(), client, "https://mcp.example"); err == nil || err.Error() != want || errors.Is(err, lost) {
+			t.Errorf("%s: %v, want %q", name, err, want)
+		}
 	}
 	asked = 0
 	for raw, want := range map[string]string{

@@ -2,6 +2,8 @@ package guarded
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +12,9 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -28,10 +33,20 @@ type ProvidedService struct {
 	// test repository there: its sign-in and its view of the repository are the
 	// preflight (CodeHost). Empty means Input is an address Discover asks.
 	Client string
-	// Program is set when Input is the path of a program its scenario checks
-	// itself before it does anything: the runner only asks that it is named.
+	// Program is set when Input is the path of a Codex executable: its version, its
+	// sign-in and one real answer are the preflight (CodexProgram, CodexAnswer).
 	Program bool
+	// Proxy is set when Input is the address of the recording proxy: RecordingProxy
+	// is the preflight, after the code hosts' own.
+	Proxy bool
 }
+
+// Discovered reports whether Input is an address Discover asks.
+func (s ProvidedService) Discovered() bool { return s.Client == "" && !s.Program && !s.Proxy }
+
+// RunIn runs a program in env and tells only how it ended:
+// context.DeadlineExceeded when its limit ended it.
+type RunIn func(ctx context.Context, env []string, name string, args ...string) error
 
 // CodexInput names the native, signed-in Codex executable of DH-E-SUBAGENT-7.
 const CodexInput = "DSH_SCENARIO_CODEX_PATH"
@@ -289,27 +304,182 @@ func explained(before, after string, left [][2]string, trees bool) bool {
 	return len(is) == 0
 }
 
-// codeHosts are the clients of CodeHost with the host each is asked about.
-var codeHosts = map[string]string{"gh": "github.com", "glab": "gitlab.com"}
+// codeHosts are the clients of CodeHost with the host each is asked about and the
+// input that names the test repository there.
+var codeHosts = map[string]struct{ host, input string }{
+	"gh":   {"github.com", GitHubRepoInput},
+	"glab": {"gitlab.com", GitLabRepoInput},
+}
+
+// glabEnv are the variables with which an inherited environment could send glab's
+// request to another host than --hostname names, unencrypted or with the certificate
+// unchecked, each with the value that keeps it at gitlab.com; "" removes it. A value
+// also wins over glab's configuration file. gh has no such variable.
+var glabEnv = map[string]string{
+	"GITLAB_API_HOST":          codeHosts["glab"].host,
+	"GITLAB_SUBFOLDER":         "",
+	"GLAB_API_PROTOCOL":        "https",
+	"API_PROTOCOL":             "https",
+	"GLAB_SKIP_TLS_VERIFY":     "false",
+	"SKIP_TLS_VERIFY":          "false",
+	"GLAB_ENABLE_CI_AUTOLOGIN": "false",
+	"GLAB_CHECK_UPDATE":        "false",
+	"CHECK_UPDATE":             "false",
+}
+
+// ClientEnv is the environment in which client is asked: the runner's own, and for
+// glab with glabEnv.
+func ClientEnv(client string) []string {
+	env := os.Environ()
+	if client != "glab" {
+		return env
+	}
+	env = slices.DeleteFunc(env, func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		_, set := glabEnv[strings.ToUpper(k)]
+		return set
+	})
+	for _, k := range slices.Sorted(maps.Keys(glabEnv)) {
+		if v := glabEnv[k]; v != "" {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
+}
+
+// CodeHostError is a failed question to a code host. Reason is one of the fixed
+// texts of P-279 (2), which alone may be recorded: Err is the client's own error.
+type CodeHostError struct {
+	Reason string
+	Err    error
+}
+
+func (e *CodeHostError) Error() string { return e.Err.Error() }
+func (e *CodeHostError) Unwrap() error { return e.Err }
 
 var repoName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+$`)
 
 // CodeHost asks client, through run, whether it is signed in and sees repo. It
-// only reads, and its errors name the question, never the repository, the
-// account or what the client printed.
+// only reads, and its error, a *CodeHostError, names the question, never the
+// repository, the account or what the client printed.
 func CodeHost(ctx context.Context, client, repo string, run func(ctx context.Context, name string, args ...string) error) error {
-	host, ok := codeHosts[client]
+	at, ok := codeHosts[client]
 	if !ok {
-		return fmt.Errorf("no code host is asked with %q", client)
+		err := fmt.Errorf("no code host is asked with %q", client)
+		return &CodeHostError{Reason: err.Error(), Err: err}
 	}
 	if repo = strings.TrimSpace(repo); !repoName.MatchString(repo) {
-		return errors.New("the test repository is not named <owner>/<name>")
+		return &CodeHostError{Reason: at.input + " is not named <owner>/<name>", Err: errors.New("the test repository is not named <owner>/<name>")}
 	}
-	if err := run(ctx, client, "auth", "status", "--hostname", host); err != nil {
-		return fmt.Errorf("%s auth status: %w", client, err)
+	if err := run(ctx, client, "auth", "status", "--hostname", at.host); err != nil {
+		return &CodeHostError{Reason: client + " auth status failed", Err: fmt.Errorf("%s auth status: %w", client, err)}
 	}
-	if err := run(ctx, client, "repo", "view", "https://"+host+"/"+repo); err != nil {
-		return fmt.Errorf("%s repo view: %w", client, err)
+	if err := run(ctx, client, "repo", "view", "https://"+at.host+"/"+repo); err != nil {
+		return &CodeHostError{Reason: client + " repo view failed", Err: fmt.Errorf("%s repo view: %w", client, err)}
+	}
+	return nil
+}
+
+// codexFloor and codexVersion are the codex provider's Floor and versionLine
+// (src/harness/internal/delegate/subagent/codex), which this module cannot import.
+var (
+	codexFloor   = []int{0, 153, 4}
+	codexVersion = regexp.MustCompile(`^codex-cli (\d+)\.(\d+)\.(\d+)\S*$`)
+)
+
+// codexPrintable is a version that may be printed whole: codexVersion, as the
+// provider's, takes any text after the numbers.
+var codexPrintable = regexp.MustCompile(`^\d+\.\d+\.\d+(-(alpha|beta|rc)(\.\d+)*)?$`)
+
+// UnsupportedCodex is why a named program is no Codex the scenarios can use, as the
+// file itself shows: nobody supplied the service, so its scenarios are dropped.
+type UnsupportedCodex string
+
+func (e UnsupportedCodex) Error() string { return string(e) }
+
+// CodexProgram sorts the program at path (P-279 (4)): the version of a supported
+// Codex, an UnsupportedCodex, or another error when it cannot be checked, which says
+// nothing about what was supplied. Every reason is a fixed text without the path;
+// run answers with the program's standard output.
+func CodexProgram(ctx context.Context, path string, run func(ctx context.Context, name string, args ...string) (string, error)) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", errors.New("the path is not absolute")
+	}
+	head, err := firstBytes(path, 2)
+	if err != nil {
+		return "", errors.New("the file cannot be read")
+	}
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".cmd", ".bat", ".ps1":
+		return "", UnsupportedCodex("it is a shim")
+	}
+	if head == "#!" {
+		return "", UnsupportedCodex("it is a script")
+	}
+	out, err := run(ctx, path, "--version")
+	if err != nil {
+		return "", errors.New("--version did not succeed within a minute")
+	}
+	line := strings.TrimSpace(out)
+	m := codexVersion.FindStringSubmatch(line)
+	if m == nil {
+		return "", errors.New("--version printed no codex-cli version")
+	}
+	version := strings.TrimPrefix(line, "codex-cli ")
+	if !codexPrintable.MatchString(version) {
+		version = strings.Join(m[1:], ".")
+	}
+	got := make([]int, len(codexFloor))
+	for i := range got {
+		got[i], _ = strconv.Atoi(m[i+1]) // digits only: a number out of range is the largest int
+	}
+	if slices.Compare(got, codexFloor) < 0 {
+		return "", UnsupportedCodex(fmt.Sprintf("version %s is below %d.%d.%d", version, codexFloor[0], codexFloor[1], codexFloor[2]))
+	}
+	return version, nil
+}
+
+// firstBytes is the start of the file at path, at most n bytes.
+func firstBytes(path string, n int64) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	head, err := io.ReadAll(io.LimitReader(f, n))
+	return string(head), err
+}
+
+// CodexAnswer asks the signed-in Codex at path for one real answer, a word made for
+// this question, in dir's empty directory work (P-279 (4)). The vendor keys are
+// taken out of its environment, so that the sign-in answers (D-M5-3). Its error is a
+// fixed text: neither the answer, nor Codex's output, nor the path.
+func CodexAnswer(ctx context.Context, path, dir string, run RunIn) error {
+	var random [8]byte
+	_, _ = rand.Read(random[:]) // never fails (crypto/rand)
+	word := "ready-" + hex.EncodeToString(random[:])
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		return strings.EqualFold(k, "CODEX_API_KEY") || strings.EqualFold(k, "OPENAI_API_KEY")
+	})
+	answer := filepath.Join(dir, "answer.txt")
+	err := run(ctx, env, path, "exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", "--color", "never",
+		"--cd", filepath.Join(dir, "work"), "--output-last-message", answer, "Answer with exactly the word "+word+" and use no tool.")
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errors.New("gave no answer within five minutes")
+	}
+	if _, ended := errors.AsType[*exec.ExitError](err); ended {
+		return errors.New("ended with an error")
+	}
+	if err != nil {
+		return errors.New("could not be started")
+	}
+	got, err := os.ReadFile(answer)
+	if err != nil || strings.TrimSpace(string(got)) == "" {
+		return errors.New("wrote no answer")
+	}
+	if !strings.Contains(string(got), word) {
+		return errors.New("gave another answer")
 	}
 	return nil
 }
@@ -356,7 +526,7 @@ func discovered(ctx context.Context, client *http.Client, doc string) error {
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, doc, nil)
 	if err != nil {
-		return err
+		return errors.New("the address makes no request")
 	}
 	res, err := client.Do(req)
 	if err != nil {
@@ -374,7 +544,9 @@ func discovered(ctx context.Context, client *http.Client, doc string) error {
 		Servers []string `json:"authorization_servers"`
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&meta); err != nil {
-		return fmt.Errorf("not JSON: %w", err)
+		// A connection lost in the body names both addresses, and a syntax error
+		// quotes the answer: here too only the kind is told.
+		return fmt.Errorf("the answer did not read as JSON (%T)", err)
 	}
 	if len(meta.Servers) == 0 {
 		return errors.New("names no authorization server")

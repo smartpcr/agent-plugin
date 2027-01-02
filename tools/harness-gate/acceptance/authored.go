@@ -26,8 +26,8 @@ const (
 	MissingCleanup   = "missing cleanup"
 )
 
-// Unauthored is an indexed M5 scenario with no authored test, or whose test lacks
-// a preflight or a cleanup call; Reason holds each that applies, in that order.
+// Unauthored is an indexed M5 scenario with no authored test, or whose test reaches
+// no preflight or no cleanup call; Reason holds each that applies, in that order.
 type Unauthored struct {
 	ID     string
 	Stage  string // the index key that runs it
@@ -46,12 +46,14 @@ func (u Unauthored) String() string {
 // MissingScenarioTests is the M5 authoring check (M5-W-5, implementation-plan Stage
 // 1.2): every scenario x indexes under an M5 key (DH-S-49..DH-S-59) has a
 // "//dsh:scenario <id>" TestXxx in a *_scenario_test.go file below dir under
-// "//go:build scenario", and that test's body calls a preflight (a function or method
-// whose name contains "preflight") and a cleanup (one whose name contains "cleanup",
-// such as t.Cleanup), case-insensitively. It returns the scenarios that fail, in index
-// order. Entries under earlier keys keep the scenario-index gate's rules. A missing dir
-// authors nothing; a scenario file that does not parse, or lacks the exact build
-// constraint, is an error.
+// "//go:build scenario", and that test reaches a preflight (a function or method whose
+// name contains "preflight") and a cleanup (one whose name contains "cleanup", such as
+// t.Cleanup), case-insensitively. It reaches one when its body calls it, or calls by
+// plain name a function of its own package that reaches it, in any test file of the
+// directory and to any depth (reachCalls, P-285 (4)). It returns the scenarios that
+// fail, in index order. Entries under earlier keys keep the scenario-index gate's rules.
+// A missing dir authors nothing; a scenario file that lacks the exact build constraint,
+// or a test file beside one that does not parse, is an error.
 func MissingScenarioTests(x *Index, dir string) ([]Unauthored, error) {
 	tests, err := scanAuthored(dir)
 	if err != nil {
@@ -125,6 +127,7 @@ func scanAuthored(dir string) (map[string]authoredTest, error) {
 	}
 	slices.Sort(names)
 	var errs []error
+	packages := map[string]map[string]map[string][]*testFunc{} // by directory, package and function name
 	for _, p := range names {
 		src, err := os.ReadFile(p)
 		if err != nil {
@@ -154,6 +157,12 @@ func scanAuthored(dir string) (map[string]authoredTest, error) {
 				funcs[fn.Name.Name] = fn
 			}
 		}
+		sub := filepath.Dir(p)
+		if _, ok := packages[sub]; !ok {
+			if packages[sub], err = readTestFuncs(sub); err != nil {
+				errs = append(errs, err)
+			}
+		}
 		testing := testingName(f)
 		for _, s := range scenarios {
 			fn := funcs[s.Test]
@@ -161,17 +170,110 @@ func scanAuthored(dir string) (map[string]authoredTest, error) {
 				errs = append(errs, fmt.Errorf("%s: %s %s is on %s, which is not a test go test runs (func TestXxx(t *testing.T) with a body)", name, Directive, s.ID, s.Test))
 				continue
 			}
-			t := authoredTest{where: name + ": " + fn.Name.Name}
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				if call, ok := n.(*ast.CallExpr); ok {
-					name := strings.ToLower(callName(call.Fun))
-					t.preflight = t.preflight || strings.Contains(name, "preflight")
-					t.cleanup = t.cleanup || strings.Contains(name, "cleanup")
-				}
-				return true
-			})
-			out[s.ID] = t
+			reach := newTestFunc(fn)
+			reach.follow(packages[sub][f.Name.Name])
+			out[s.ID] = authoredTest{where: name + ": " + fn.Name.Name, preflight: reach.preflight, cleanup: reach.cleanup}
 		}
+	}
+	return out, errors.Join(errs...)
+}
+
+// testFunc is one function declaration of a package's test files: whether it reaches a
+// preflight and a cleanup, and the functions its body calls by plain name.
+type testFunc struct {
+	preflight, cleanup bool
+	calls              []string
+}
+
+// newTestFunc reads what fn's body calls itself, closures included.
+func newTestFunc(fn *ast.FuncDecl) *testFunc {
+	out := &testFunc{}
+	if fn.Body == nil {
+		return out
+	}
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		name := strings.ToLower(callName(call.Fun))
+		out.preflight = out.preflight || strings.Contains(name, "preflight")
+		out.cleanup = out.cleanup || strings.Contains(name, "cleanup")
+		if name := calledFunc(call.Fun); name != "" {
+			out.calls = append(out.calls, name)
+		}
+		return true
+	})
+	return out
+}
+
+// follow adds to f what each function it calls reaches, as funcs holds it, and reports
+// whether that changed f. A name with several declarations, one for each build tag,
+// reaches only what every one of them does.
+func (f *testFunc) follow(funcs map[string][]*testFunc) bool {
+	before := *f
+	for _, name := range f.calls {
+		decls := funcs[name]
+		if len(decls) == 0 {
+			continue
+		}
+		preflight, cleanup := true, true
+		for _, d := range decls {
+			preflight = preflight && d.preflight
+			cleanup = cleanup && d.cleanup
+		}
+		f.preflight = f.preflight || preflight
+		f.cleanup = f.cleanup || cleanup
+	}
+	return f.preflight != before.preflight || f.cleanup != before.cleanup
+}
+
+// reachCalls follows the calls between funcs until nothing changes. A function starts
+// with its own calls and only gains, so functions that call each other end, and reach
+// nothing that none of them calls.
+func reachCalls(funcs map[string][]*testFunc) {
+	for changed := true; changed; {
+		changed = false
+		for _, decls := range funcs {
+			for _, d := range decls {
+				changed = d.follow(funcs) || changed
+			}
+		}
+	}
+}
+
+// readTestFuncs reads the top-level functions of dir's *_test.go files, by package name
+// and function name, with what each reaches. Methods are left out: a call of one is
+// judged by its name alone.
+func readTestFuncs(dir string) (map[string]map[string][]*testFunc, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]map[string][]*testFunc{}
+	var errs []error
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, e.Name()), nil, 0)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		funcs := out[f.Name.Name]
+		if funcs == nil {
+			funcs = map[string][]*testFunc{}
+			out[f.Name.Name] = funcs
+		}
+		for _, decl := range f.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil {
+				funcs[fn.Name.Name] = append(funcs[fn.Name.Name], newTestFunc(fn))
+			}
+		}
+	}
+	for _, funcs := range out {
+		reachCalls(funcs)
 	}
 	return out, errors.Join(errs...)
 }
@@ -229,6 +331,24 @@ func callName(fun ast.Expr) string {
 		return callName(f.X)
 	case *ast.IndexListExpr:
 		return callName(f.X)
+	}
+	return ""
+}
+
+// calledFunc is the package's function that a call expression calls by plain name, "" for
+// a method, a function of another package and a local variable or parameter that has a
+// function's name.
+func calledFunc(fun ast.Expr) string {
+	switch f := fun.(type) {
+	case *ast.Ident:
+		if f.Obj != nil && f.Obj.Kind != ast.Fun {
+			return ""
+		}
+		return f.Name
+	case *ast.IndexExpr:
+		return calledFunc(f.X)
+	case *ast.IndexListExpr:
+		return calledFunc(f.X)
 	}
 	return ""
 }

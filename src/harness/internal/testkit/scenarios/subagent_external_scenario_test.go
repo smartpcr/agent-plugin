@@ -822,6 +822,7 @@ func TestDelegatesToInstalledCodex(t *testing.T) {
 		OS: []string{"linux", "windows"}, Deadline: 60 * time.Minute, Bin: true, Env: []string{"DSH_SCENARIO_CODEX1_LAYER"},
 	}, func(s *scenario.S) {
 		codex := xcCodex(t)
+		m5Preflight(t, "codex", isoSignedIn(t, codex))
 		schema := s.TempDir()
 		s.Cleanup(func() { _ = os.RemoveAll(schema) })
 		xcCodexSchema(t, codex, schema)

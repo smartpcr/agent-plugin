@@ -267,6 +267,7 @@ func TestWorktreesOutliveArchiveDeleteAndCrash(t *testing.T) {
 	scenario.Run(t, "DH-E-XFORGE-2", scenario.Needs{
 		OS: []string{"linux", "windows"}, Deadline: 25 * time.Minute, Bin: true, Programs: []string{"git"},
 	}, func(s *scenario.S) {
+		xcPreflight(t, "git", "git", "--version")
 		var dirs []string
 		for _, n := range []string{"clean", "dirty", "killed"} {
 			d := filepath.Join(s.Workspace, n)
