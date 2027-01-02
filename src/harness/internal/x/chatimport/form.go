@@ -238,7 +238,7 @@ const pageTemplates = `{{define "chatimport/page"}}<section class="chat-import" 
 	`<button type="submit" class="k-button"><span class="k-button-label">{{t "x.chatimport.submit"}}</span></button></form>` +
 	`{{else}}<p>{{t "x.chatimport.workspace.none"}}</p>{{end}}{{template "chatimport/status" .Run}}</section>{{end}}` +
 	`{{define "chatimport/status"}}<section id="chat-import-status" aria-live="polite" data-state="{{.State}}"` +
-	`{{if and .Known (not .Ended)}} hx-get="` + Path + `" hx-trigger="every 1s" hx-select="#chat-import-status" hx-swap="outerHTML" data-route="chatimport.status"{{end}}>` +
+	`{{if and .Known (not .Ended)}} hx-get="` + Path + `" hx-trigger="every 1s" ` + web.RefreshAttr + ` hx-select="#chat-import-status" hx-swap="outerHTML" data-route="chatimport.status"{{end}}>` +
 	`{{if not .Known}}<p>{{t "x.chatimport.none"}}</p>` +
 	`{{else if eq .State "uploading"}}<p>{{t "x.chatimport.uploading"}}</p>` +
 	`{{else if eq .State "importing"}}<p>{{t "x.chatimport.importing" .Done .Total}}</p>{{if .Total}}<progress max="{{.Total}}" value="{{.Done}}"></progress>{{end}}` +

@@ -10,11 +10,21 @@ import (
 // counting only and decides nothing.
 const HeaderShortcut = "X-Dsh-Shortcut"
 
+// HeaderRefresh marks a request a page's timer sent, not its reader. Its answer
+// is not counted as a page view; like HeaderShortcut it decides nothing else.
+const HeaderRefresh = "X-Dsh-Refresh"
+
+// RefreshAttr is the template attribute that sets HeaderRefresh on an element's
+// htmx requests. Every element that polls a Page route carries it. htmx passes it
+// on to the element's descendants, so none of them may open a page through htmx.
+const RefreshAttr = `hx-headers='{"` + HeaderRefresh + `":"1"}'`
+
 // Usage is told which interactions the table served, so they can be counted
 // (ui.usage, DH-D-UICORE-9). Its methods must not block: they run on the
 // request's goroutine after the answer.
 type Usage interface {
-	// Page is a Page route's answer delivered to the browser, named by its route.
+	// Page is a Page route's answer delivered to the browser, named by its route;
+	// a timed refresh (HeaderRefresh) is not one.
 	Page(ctx context.Context, route string)
 	// Shortcut is an admitted request a key's command issued (HeaderShortcut),
 	// answered without a Problem.
@@ -30,9 +40,10 @@ func (r *Routes) SetUsage(u Usage) {
 	r.usage.Store(&u)
 }
 
-// countPage tells the usage counter a Page route's answer was delivered.
+// countPage tells the usage counter a Page route's answer was delivered, unless
+// a timer asked for it.
 func (r *Routes) countPage(rq *Request, e *entry) {
-	if u := r.usage.Load(); u != nil && e.route.Kind == Page {
+	if u := r.usage.Load(); u != nil && e.route.Kind == Page && rq.Header(HeaderRefresh) == "" {
 		(*u).Page(context.WithoutCancel(rq.ctx), e.route.Name)
 	}
 }

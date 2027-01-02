@@ -244,7 +244,7 @@ func TestLogFiltersAndEventDetail(t *testing.T) {
 	}
 	if _, body := r.get(log+"?seq=210", "text/html"); !strings.Contains(body, `<tr id="seq-210" data-seq="210" data-class="log-only" aria-current="true">`) ||
 		!strings.Contains(body, `id="log-earlier"`) || !strings.Contains(body, `id="log-follow"`) || !strings.Contains(body, `data-fold="`+stats.Key+`"`) ||
-		!strings.Contains(body, `href="/sessions/recorded/stats"`) {
+		!strings.Contains(body, `href="/sessions/recorded/stats"`) || !strings.Contains(body, `hx-trigger="every 5s" `+web.RefreshAttr) {
 		t.Errorf("the jump to 210 draws:\n%s", body)
 	}
 	if code, body := r.get(log+"/211", "text/html"); code != http.StatusOK || !strings.Contains(body, "line 104") || !strings.Contains(body, "?cold=1") {
@@ -305,7 +305,7 @@ func TestPendingPagesKeepTheirSelection(t *testing.T) {
 		q = query.New(st, query.WithMaxCatchUp(1))
 		code, body := r.get(c.path, "text/html")
 		m := retry.FindStringSubmatch(body)
-		if code != http.StatusOK || m == nil {
+		if code != http.StatusOK || m == nil || !strings.Contains(body, `hx-trigger="every 5s" `+web.RefreshAttr) {
 			t.Fatalf("%s while behind = %d\n%s", c.path, code, body)
 		}
 		q = query.New(st)

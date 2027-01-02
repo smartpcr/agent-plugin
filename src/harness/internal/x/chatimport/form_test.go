@@ -671,8 +671,8 @@ func TestUploadDuringAnImport(t *testing.T) {
 	}
 	<-entered
 	s.reads.Store(0)
-	if page := s.page(t); !strings.Contains(page, `<progress max="3" value="1">`) || !strings.Contains(page, "hx-trigger") {
-		t.Errorf("the page shows no progress: %s", page)
+	if page := s.page(t); !strings.Contains(page, `<progress max="3" value="1">`) || !strings.Contains(page, `hx-trigger="every 1s" `+web.RefreshAttr) {
+		t.Errorf("the page shows no progress or does not mark its polls: %s", page)
 	}
 	before, _ := s.current()
 	files, stored := s.staging.files(t), s.stored(t)
