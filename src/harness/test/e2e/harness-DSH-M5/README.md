@@ -1454,7 +1454,7 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   and runs its refusals. The suite needs Chromium and takes about two minutes after the builds:
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_inspector_timeline_recall_and_chat_import_chat_import_guarded_rehearsal$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is quoted in
-  the body of this stage's pull request under *Filtered e2e command (P-195)*.
+  the body of #1084 under *Filtered e2e command (P-195)*.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
