@@ -1222,6 +1222,46 @@ func TestGuardedBatch547Provided(t *testing.T) {
 	}
 }
 
+// cancelAt cancels a run when it prints text.
+type cancelAt struct {
+	bytes.Buffer
+	text   string
+	cancel context.CancelFunc
+}
+
+func (c *cancelAt) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), c.text) {
+		c.cancel()
+	}
+	return c.Buffer.Write(p)
+}
+
+// A run cancelled while no service is asked records nothing either, whether it was
+// cancelled before the first service or at the last (P-286 (3) (4)).
+func TestGuardedBatch547CancelledUnasked(t *testing.T) {
+	for _, tc := range []struct {
+		name, at string
+		lines    int
+	}{
+		{"before the first service", "", 0},
+		{"at the first service", "service:codex:", 1},
+		{"at the last service", "service:tls-proxy:", 4},
+	} {
+		f := new547(t)
+		clear(f.in)
+		ctx, cancel := context.WithCancel(t.Context())
+		w := &cancelAt{text: tc.at, cancel: cancel}
+		if tc.at == "" {
+			cancel()
+		}
+		run, err := f.ask(ctx, w)
+		cancel()
+		if !errors.Is(err, context.Canceled) || run != nil || len(f.out) != 0 || strings.Count(w.String(), "\n") != tc.lines {
+			t.Errorf("%s: runs %v, records %+v: %v\n%s", tc.name, run, f.out, err, w.String())
+		}
+	}
+}
+
 // Without the recording proxy DH-E-XFORGE-3 is dropped and the batch completes; a
 // named one that fails its check stops the batch, and only a signed-in client is
 // asked through it (P-279 (2a)).
@@ -1358,6 +1398,22 @@ func TestGuardedBatch547Codex(t *testing.T) {
 		failed547(t, tc.name, f, run, err, w.String(), "codex", tc.reason)
 		if f.answers != 0 {
 			t.Errorf("%s: Codex was asked %d questions", tc.name, f.answers)
+		}
+	}
+
+	// Text after the numbers is the program's own and is not printed.
+	for _, tc := range []struct{ version, line string }{
+		{"codex-cli 0.153.4/" + marker547, codexOK},
+		{"codex-cli 0.153.4-" + marker547, codexOK},
+		{"codex-cli 0.153.4-alpha.1" + marker547, codexOK},
+		{"codex-cli 0.153.5-alpha.2", strings.Replace(codexOK, "0.153.4", "0.153.5-alpha.2", 1)},
+		{"codex-cli 0.153.3/" + marker547, "preflight: service:codex: " + guarded.CodexInput + " names no supported Codex: version 0.153.3 is below 0.153.4; " + id + " start nothing\n"},
+	} {
+		f := codex(exe)
+		f.runVersion = version(tc.version+"\n", nil)
+		var w bytes.Buffer
+		if _, err := f.ask(t.Context(), &w); err != nil || !strings.Contains(w.String(), tc.line) || strings.Contains(w.String(), marker547) {
+			t.Errorf("%s: %v\n%s\nwant %s", tc.version, err, w.String(), tc.line)
 		}
 	}
 

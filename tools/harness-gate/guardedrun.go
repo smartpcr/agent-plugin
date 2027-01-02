@@ -460,7 +460,8 @@ func (g *guardedRun) batchRun(ids []string, stageIDs func(string) ([]string, err
 // provided is run less each ID whose outside service nobody provided, recorded
 // dropped (closure.DroppedEnvironment). Every other service that a started ID needs
 // must pass its own preflight (askService), else the batch starts nothing and records
-// no dropped row (TEC-5 rule 3); a service no started ID needs is not asked. Each
+// no dropped row (TEC-5 rule 3); a service no started ID needs is not asked. A
+// cancelled run returns its own error and records nothing. Each
 // service has one line of its own, a failed one included (P-279 (2)). No line and no
 // error holds an input's value: only its name.
 func (g *guardedRun) provided(ctx context.Context, run []string, lookup func(string) (string, bool), w io.Writer) ([]string, error) {
@@ -471,6 +472,9 @@ func (g *guardedRun) provided(ctx context.Context, run []string, lookup func(str
 		clients []string // the code hosts' clients that passed their own preflight
 	)
 	for _, name := range slices.Sorted(maps.Keys(g.batch.Provided)) {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		svc := g.batch.Provided[name]
 		of := func(ids []string) []string {
 			return slices.DeleteFunc(slices.Clone(svc.IDs), func(id string) bool { return !slices.Contains(ids, id) })
@@ -514,6 +518,9 @@ func (g *guardedRun) provided(ctx context.Context, run []string, lookup func(str
 			clients = append(clients, svc.Client)
 		}
 		fmt.Fprintf(w, "preflight: service:%s: %s\n", name, what)
+	}
+	if ctx.Err() != nil { // the last service may have been settled without a question
+		return nil, ctx.Err()
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, fmt.Errorf("no scenario is started: %w", err)

@@ -885,7 +885,8 @@ judges it per stage and run kind, so `m5stage.go` dispatches its commands first.
     cannot be read or gives no version fails. A supported one is asked for `login status`
     and then for one real answer: `codex exec --ephemeral --sandbox read-only` in an empty
     scratch directory, without `CODEX_API_KEY` and `OPENAI_API_KEY`, has five minutes to
-    answer with a random word.
+    answer with a random word. Of its version only the numbers and an `alpha`, `beta` or
+    `rc` suffix are printed.
   - `github-test-repo` and `gitlab-test-repo` (`DH-E-XFORGE-3`) are `DSH_GITHUB_TEST_REPO`
     and `DSH_GITLAB_TEST_REPO`: `gh` and `glab` are asked for `auth status` and `repo view`.
   - `tls-proxy` (`DH-E-XFORGE-3`) is the recording proxy of the sharing scenarios,

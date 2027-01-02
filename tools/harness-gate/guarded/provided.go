@@ -351,6 +351,10 @@ var (
 	codexVersion = regexp.MustCompile(`^codex-cli (\d+)\.(\d+)\.(\d+)\S*$`)
 )
 
+// codexPrintable is a version that may be printed whole: codexVersion, as the
+// provider's, takes any text after the numbers.
+var codexPrintable = regexp.MustCompile(`^\d+\.\d+\.\d+(-(alpha|beta|rc)(\.\d+)*)?$`)
+
 // UnsupportedCodex is why a named program is no Codex the scenarios can use, as the
 // file itself shows: nobody supplied the service, so its scenarios are dropped.
 type UnsupportedCodex string
@@ -386,6 +390,9 @@ func CodexProgram(ctx context.Context, path string, run func(ctx context.Context
 		return "", errors.New("--version printed no codex-cli version")
 	}
 	version := strings.TrimPrefix(line, "codex-cli ")
+	if !codexPrintable.MatchString(version) {
+		version = strings.Join(m[1:], ".")
+	}
 	got := make([]int, len(codexFloor))
 	for i := range got {
 		got[i], _ = strconv.Atoi(m[i+1]) // digits only: a number out of range is the largest int

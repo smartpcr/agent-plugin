@@ -660,11 +660,11 @@ func TestHostedCleanupSignsOutAfterARestart(t *testing.T) {
 // answers; one that fails or is gone does not, and the error keeps its address back.
 // An address that holds a credential is not asked.
 func TestHostedServiceAnswers(t *testing.T) {
-	status := http.StatusUnauthorized
-	var asked atomic.Int32
+	var status, asked atomic.Int32
+	status.Store(http.StatusUnauthorized)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		asked.Add(1)
-		w.WriteHeader(status)
+		w.WriteHeader(int(status.Load()))
 	}))
 	t.Cleanup(srv.Close)
 	svc := hostedService{URL: strings.Replace(srv.URL, "://", "://user:marker@", 1)}
@@ -681,7 +681,7 @@ func TestHostedServiceAnswers(t *testing.T) {
 			t.Errorf("%s: %v, want an error without the address", what, err)
 		}
 	}
-	status = http.StatusBadGateway
+	status.Store(http.StatusBadGateway)
 	fails("a service that fails")
 	srv.Close()
 	fails("a service that is gone")

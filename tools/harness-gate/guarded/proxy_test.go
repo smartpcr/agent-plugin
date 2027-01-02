@@ -25,15 +25,9 @@ import (
 	"time"
 )
 
-// interceptor is a TLS-intercepting proxy on loopback: it answers every request
-// itself and records it as line says.
-type interceptor struct {
-	*httptest.Server
-	line func(r *http.Request) string
-}
-
-// startInterceptor starts one whose authority is written to ca and whose log is log.
-func startInterceptor(t *testing.T, ca, log string) *interceptor {
+// startInterceptor starts a TLS-intercepting proxy on loopback, whose authority is
+// written to ca: it answers every request itself and records it in log as line says.
+func startInterceptor(t *testing.T, ca, log string, line func(*http.Request) string) *httptest.Server {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -48,9 +42,8 @@ func startInterceptor(t *testing.T, ca, log string) *interceptor {
 	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	p := &interceptor{line: func(r *http.Request) string { return r.Method + " https://" + r.Host + r.URL.String() + "\n" }}
 	var mu sync.Mutex
-	p.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	p := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodConnect {
 			http.Error(w, "CONNECT only", http.StatusBadRequest)
 			return
@@ -72,7 +65,7 @@ func startInterceptor(t *testing.T, ca, log string) *interceptor {
 		if err != nil {
 			return
 		}
-		_, _ = io.WriteString(f, p.line(req))
+		_, _ = io.WriteString(f, line(req))
 		f.Close()
 		_, _ = io.WriteString(conn, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
 	}))
@@ -131,10 +124,9 @@ func TestRecordingProxy(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	proxy, other := startInterceptor(t, ca, log), startInterceptor(t, otherCA, log)
 	gone := httptest.NewServer(http.NotFoundHandler())
 	gone.Close()
-	recorded := proxy.line
+	recorded := func(r *http.Request) string { return r.Method + " https://" + r.Host + r.URL.String() + "\n" }
 	silent := func(*http.Request) string { return "" }
 	bare := func(r *http.Request) string { return "https://" + r.Host + r.URL.String() + "\n" }
 	untrusting := func(ctx context.Context, env []string, name string, args ...string) error {
@@ -143,6 +135,7 @@ func TestRecordingProxy(t *testing.T) {
 		}
 		return askThrough(ctx, env, name, args...)
 	}
+	other := startInterceptor(t, otherCA, log, recorded)
 	both := []string{"gh", "glab"}
 	for _, tc := range []struct {
 		name, input, value string
@@ -168,7 +161,7 @@ func TestRecordingProxy(t *testing.T) {
 		{"in order", "", "", recorded, both, askThrough, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			proxy.line = tc.line
+			proxy := startInterceptor(t, ca, log, tc.line)
 			in := map[string]string{TLSProxyInput: proxy.URL, ProxyCAInput: ca, ProxyLogInput: log, ProxyProbeInput: "https://probe.example/ready"}
 			if tc.input != "" {
 				in[tc.input] = tc.value
@@ -181,7 +174,7 @@ func TestRecordingProxy(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
-	proxy.line = recorded
+	proxy := startInterceptor(t, ca, log, recorded)
 	in := map[string]string{TLSProxyInput: proxy.URL, ProxyCAInput: ca, ProxyLogInput: log, ProxyProbeInput: "https://probe.example/ready"}
 	err := RecordingProxy(ctx, func(n string) (string, bool) { v, ok := in[n]; return v, ok }, both,
 		func(context.Context, []string, string, ...string) error { cancel(); return context.Canceled })
