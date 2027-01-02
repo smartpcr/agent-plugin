@@ -116,22 +116,30 @@ type chatChoice struct {
 }
 
 // chatChoose is the second half of the preflight of service:vendor-chat-export: the
-// plan accounts for each of the listed conversations, and E holds three different
-// ones of export, one with an image, one with a web search and one with a
+// plan accounts for each of the listed conversations, export has each one of E, whose
+// import the scenario could not check otherwise, and E holds three different ones, one with an image, one with a web search and one with a
 // regenerated reply. One that has several of them stands for one only, so any choice
 // that fits is looked for. An image the importer does not admit becomes a note, so the
-// plan's count decides with the archive. Its error names what no conversation is left for.
+// plan's count decides with the archive. Its error names the conversations export lacks,
+// or what no conversation is left for.
 func chatChoose(plan chatPlan, export map[string]chatConversation, listed int) (chatChoice, error) {
 	e := plan.expected()
 	if n := len(e) + len(plan.Skipped) + plan.OmittedByLimit; n != listed {
 		return chatChoice{}, fmt.Errorf("the plan accounts for %d conversations, the index lists %d", n, listed)
 	}
 	stored := map[string]chatConversation{}
+	var unread []string
 	for _, p := range e {
-		if c, ok := export[p.Conversation]; ok {
-			c.Image = c.Image && p.Images > 0
-			stored[c.ID] = c
+		c, ok := export[p.Conversation]
+		if !ok {
+			unread = append(unread, p.Conversation)
+			continue
 		}
+		c.Image = c.Image && p.Images > 0
+		stored[c.ID] = c
+	}
+	if len(unread) > 0 {
+		return chatChoice{}, fmt.Errorf("the preflight cannot read %d conversations the plan imports: %s", len(unread), strings.Join(unread, ", "))
 	}
 	whats := []string{"an image", "a web search", "a regenerated reply"}
 	kinds := make([][]chatConversation, len(whats))
@@ -185,13 +193,16 @@ func chatKind(export map[string]chatConversation, kind func(chatConversation) bo
 	return out
 }
 
+// chatMessage is a message of the archive. Inserted and Raw stay as they are written
+// until chatRead needs them: the importer reads neither of a message it does not convert.
 type chatMessage struct {
 	ID        int64
 	Parent    *int64 `json:"parent_id"`
 	Role      string
 	Status    string
-	Inserted  time.Time `json:"inserted_at"`
-	Fragments []chatFragment
+	Inserted  string            `json:"inserted_at"`
+	Raw       []json.RawMessage `json:"fragments"`
+	Fragments []chatFragment    `json:"-"` // those of Raw that decode knows
 }
 
 type chatFragment struct {
@@ -203,6 +214,28 @@ type chatFragment struct {
 		IsImage bool    `json:"is_image"`
 		Path    *string `json:"export_path"`
 	}
+}
+
+// decode fills m.Fragments with the fragments of the types used here. One of any other
+// type may have any shape.
+func (m *chatMessage) decode() error {
+	for i, raw := range m.Raw {
+		var kind struct{ Type string }
+		if err := json.Unmarshal(raw, &kind); err != nil {
+			return fmt.Errorf("message %d: fragment %d has no type", m.ID, i)
+		}
+		switch kind.Type {
+		case "REQUEST", "RESPONSE", "TEMPLATE_RESPONSE", "TOOL_SEARCH", "FILE":
+		default:
+			continue
+		}
+		var f chatFragment
+		if err := json.Unmarshal(raw, &f); err != nil {
+			return fmt.Errorf("message %d: fragment %d does not read as a %s", m.ID, i, kind.Type)
+		}
+		m.Fragments = append(m.Fragments, f)
+	}
+	return nil
 }
 
 // kept reports a reply the importer stores and the page shows as text.
@@ -280,11 +313,15 @@ func chatExport(file string) (export map[string]chatConversation, listed int, er
 			Current  *int64 `json:"current_message_id"`
 			Messages []chatMessage
 		}
-		// A conversation that does not read is the importer's to skip.
+		// The importer skips a conversation that does not read. chatChoose refuses a
+		// plan that imports one all the same.
 		if read("chat_sessions/"+row.ID+".json", &c) != nil {
 			continue
 		}
-		got := chatRead(c.Messages, c.Current, func(name string) bool { return entries[name] != nil })
+		got, err := chatRead(c.Messages, c.Current, func(name string) bool { return entries[name] != nil })
+		if err != nil {
+			continue
+		}
 		if got.ID = row.ID; c.Title != nil {
 			got.Title = *c.Title
 		}
@@ -294,8 +331,9 @@ func chatExport(file string) (export map[string]chatConversation, listed int, er
 }
 
 // chatRead reads the branch of msgs the website shows: the line of parents from the
-// current message, or from the newest when current names none.
-func chatRead(msgs []chatMessage, current *int64, holds func(string) bool) chatConversation {
+// current message, or from the newest when current names none. It fails on a fragment of
+// a round the importer keeps, and only there.
+func chatRead(msgs []chatMessage, current *int64, holds func(string) bool) (chatConversation, error) {
 	c := chatConversation{Times: map[int64]bool{}}
 	byID := map[int64]chatMessage{}
 	var leaf int64
@@ -322,7 +360,10 @@ func chatRead(msgs []chatMessage, current *int64, holds func(string) bool) chatC
 	// vendor withdrew any message of, and keeps the others.
 	var rounds [][]chatMessage
 	for _, m := range branch {
-		c.Times[m.Inserted.UnixMilli()] = true
+		// A withdrawn message may have no usable time; one the importer dates has.
+		if at, err := time.Parse(time.RFC3339Nano, m.Inserted); err == nil {
+			c.Times[at.UnixMilli()] = true
+		}
 		c.Branch = append(c.Branch, m.ID)
 		if m.Role == "USER" {
 			rounds = append(rounds, nil)
@@ -335,6 +376,11 @@ func chatRead(msgs []chatMessage, current *int64, holds func(string) bool) chatC
 		return slices.ContainsFunc(r, func(m chatMessage) bool { return m.Status == "CONTENT_FILTER" })
 	})
 	for i, r := range rounds {
+		for j := range r {
+			if err := r[j].decode(); err != nil {
+				return chatConversation{}, err
+			}
+		}
 		if text := r[0].text("REQUEST"); i == 0 && strings.TrimSpace(text) != "" {
 			c.Said = text
 		}
@@ -369,7 +415,7 @@ func chatRead(msgs []chatMessage, current *int64, holds func(string) bool) chatC
 			}
 		}
 	}
-	return c
+	return c, nil
 }
 
 // chatLinks reports an address the importer makes a link of.

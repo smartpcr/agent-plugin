@@ -104,6 +104,41 @@ func TestChatExportPreflight(t *testing.T) {
 	}
 }
 
+// The preflight reads each conversation the importer would store: what neither of them
+// needs, a fragment of an unknown type or a message no import converts, may have any shape.
+func TestChatExportReadsWhatTheImporterStores(t *testing.T) {
+	const tip, replaced, withdrawn = `{"type":"TIP"}`, `"inserted_at":"2025-03-01T09:00:05Z","fragments":[]`, `"inserted_at":"2025-03-01T09:01:00Z","fragments":[]`
+	const good = `{"id":"conv-search","title":"Tides","current_message_id":5,"messages":[
+		{"id":1,"parent_id":null,"role":"USER","status":"FINISHED","inserted_at":"2025-03-01T09:00:00Z","fragments":[{"type":"REQUEST","content":"When?"}]},
+		{"id":2,"parent_id":1,"role":"ASSISTANT","status":"FINISHED",` + replaced + `},
+		{"id":3,"parent_id":1,"role":"ASSISTANT","status":"FINISHED","inserted_at":"2025-03-01T09:00:20Z","fragments":[` + tip + `,{"type":"RESPONSE","content":"At noon."}]},
+		{"id":4,"parent_id":3,"role":"USER","status":"FINISHED",` + withdrawn + `},
+		{"id":5,"parent_id":4,"role":"ASSISTANT","status":"CONTENT_FILTER","inserted_at":"2025-03-01T09:01:05Z","fragments":[]}]}`
+	const odd = `"inserted_at":"soon","fragments":[{"type":"RESPONSE","content":{"text":"private words"}}]`
+	for name, tc := range map[string]struct {
+		from, to string
+		stored   bool // whether the importer stores it
+	}{
+		"an unknown fragment of another shape": {tip, `{"type":"CANVAS","content":{"text":["a"]},"status":4,"results":"none","files":{}}`, true},
+		"a reply the website does not show":    {replaced, odd, true},
+		"a question the vendor withdrew":       {withdrawn, odd, true},
+		"a shown reply of another shape":       {tip, `{"type":"RESPONSE","content":{"text":"private words"}}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "export.zip")
+			chatFixture(t, file, map[string]string{"chat_sessions/conv-search.json": strings.Replace(good, tc.from, tc.to, 1)})
+			export, _, err := chatExport(file)
+			c, read := export["conv-search"]
+			if err != nil || read != tc.stored {
+				t.Fatalf("the preflight reads it: %v, %v; want %v, as the importer", read, err, tc.stored)
+			}
+			if first := time.Date(2025, 3, 1, 9, 0, 0, 0, time.UTC); read && (!c.Times[first.UnixMilli()] || c.Shown != 3 || c.ShownText != "At noon.") {
+				t.Errorf("it reads as %+v", c)
+			}
+		})
+	}
+}
+
 // The preflight chooses three different conversations of the plan's E, one for each
 // feature, or refuses and names the choice that is missing.
 func TestChatExportChoice(t *testing.T) {
@@ -125,6 +160,7 @@ func TestChatExportChoice(t *testing.T) {
 		has     map[string]string // the features of each conversation: i, s and r
 		skipped string
 		noted   string // whose image the plan makes a note
+		unread  string // one of E the preflight did not read
 		listed  int
 		want    chatChoice
 		refused string
@@ -136,6 +172,7 @@ func TestChatExportChoice(t *testing.T) {
 		"an invalid image and a valid one":  {has: map[string]string{"a": "i", "b": "i", "c": "s", "d": "r"}, noted: "a", listed: 4, want: chatChoice{"b", "c", "d"}},
 		"only an invalid image":             {has: map[string]string{"a": "i", "b": "s", "c": "r"}, noted: "a", listed: 3, refused: "an image"},
 		"one the plan does not account for": {has: map[string]string{"a": "i", "b": "s", "c": "r"}, listed: 4, refused: "the index lists 4"},
+		"one the preflight did not read":    {has: map[string]string{"a": "i", "b": "s", "c": "r", "conv-odd": ""}, unread: "conv-odd", listed: 4, refused: "conv-odd"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var plan chatPlan
@@ -150,7 +187,9 @@ func TestChatExportChoice(t *testing.T) {
 				}
 				plan.Conversations = append(plan.Conversations, p)
 			}
-			got, err := chatChoose(plan, export(tc.has), tc.listed)
+			read := export(tc.has)
+			delete(read, tc.unread)
+			got, err := chatChoose(plan, read, tc.listed)
 			if tc.refused == "" && (err != nil || got != tc.want) {
 				t.Errorf("the choice is %+v, %v; want %+v", got, err, tc.want)
 			}
@@ -169,7 +208,11 @@ func chatMade(t *testing.T, messages string) chatConversation {
 		t.Fatal(err)
 	}
 	current := int64(9)
-	return chatRead(msgs, &current, func(name string) bool { return name == "held.png" })
+	c, err := chatRead(msgs, &current, func(name string) bool { return name == "held.png" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
 }
 
 // The vendor withdraws a round, not a conversation: what the other rounds have counts,

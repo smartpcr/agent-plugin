@@ -886,7 +886,8 @@ judges it per stage and run kind, so `m5stage.go` dispatches its commands first.
 - `guarded --batch 56.10` runs `DH-E-XINSPECT-4` in WSL only. It needs
   `DSH_VENDOR_CHAT_EXPORT`, the path of a real vendor chat export. Unset, it ends
   `dropped (environment unavailable: vendor-chat-export)`. Set but not an export with an
-  image, a web search and a regenerated reply in three different conversations, it ends
+  image, a web search and a regenerated reply in three different conversations, or with a
+  conversation that the plan imports and the preflight cannot read, it ends
   `fail (preflight: vendor-chat-export)`. Neither imports anything, and neither does a
   Claude Code route that is signed out or does not answer, which ends
   `fail (preflight: model-route-claude-code)`. The scenario imports
