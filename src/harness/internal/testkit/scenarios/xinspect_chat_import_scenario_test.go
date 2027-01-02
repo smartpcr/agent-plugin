@@ -126,10 +126,10 @@ func TestVendorChatExportIsImportedTwice(t *testing.T) {
 		if len(one.BeforeFirst) != 0 || !slices.Equal(one.AfterFirst, want) {
 			t.Fatalf("the list went from %d to %d sessions, which are not those of the %d conversations to import", len(one.BeforeFirst), len(all), len(e))
 		}
-		sessions, titles := map[string]string{}, map[string]string{} // by conversation
+		planned, imported := map[string]chatPlanned{}, map[string]chatConversation{} // by conversation
 		for _, c := range e {
 			id := c.session()
-			sessions[c.Conversation], titles[c.Conversation] = id, c.Title
+			planned[c.Conversation], imported[c.Conversation] = c, export[c.Conversation]
 			at := slices.IndexFunc(all, func(x chatSession) bool { return x.ID == id })
 			if x := export[c.Conversation]; !x.Times[all[at].CreatedAt.UnixMilli()] {
 				t.Errorf("session %s has the date %s, which no message of conversation %s has", id, all[at].CreatedAt, c.Conversation)
@@ -140,31 +140,32 @@ func TestVendorChatExportIsImportedTwice(t *testing.T) {
 
 		// (3)
 		open := func(id, what string) chatConversation {
-			sid := sessions[id]
+			sid := planned[id].session()
 			drive.openSession(t, web.origin, sid)
-			web.await(t, "the title of the conversation with "+what, fmt.Sprintf(chatTitleSays, jsString("/sessions/"+sid), jsString(chatLetters(titles[id]))))
+			web.await(t, "the title of the conversation with "+what, fmt.Sprintf(chatTitleSays, jsString("/sessions/"+sid), jsString(chatLetters(planned[id].Title))))
 			return export[id]
 		}
 		open(choice.Image, "an image")
-		web.await(t, "the image", `(() => { const i = document.querySelector('#transcript img.fa-thumb'); i?.scrollIntoView(); return i?.complete && i.naturalWidth > 0; })()`)
+		web.awaitDrawn(t, "the image", `(() => { const i = document.querySelector('#transcript img.fa-thumb'); i?.scrollIntoView(); return i?.complete && i.naturalWidth > 0; })()`)
 		c := open(choice.Search, "a web search")
-		web.await(t, "the search as a link", fmt.Sprintf(
+		web.awaitDrawn(t, "the search as a link", fmt.Sprintf(
 			`[...document.querySelectorAll('#transcript .t-assistant a[href]')].some((a) => a.href === new URL(%s).href)`, jsString(c.Link)))
 		c = open(choice.Regenerated, "a regenerated reply")
-		web.await(t, "the branch the website showed", fmt.Sprintf(chatPageSays, jsString(c.Shown)))
-		if web.holds(fmt.Sprintf(chatPageSays, jsString(c.Other))) {
-			t.Errorf("session %s shows the reply the website had replaced", sessions[c.ID])
+		p := planned[c.ID]
+		log := chatLog(t, storedHistory(t, s, one.dir, p.session()))
+		if at := c.shownAt(p, log); at >= 0 {
+			web.awaitDrawn(t, "the regenerated reply the website shows", fmt.Sprintf(chatReplySays, at, jsString(chatRun(c.ShownText))))
+		}
+		for _, fault := range c.branchFaults(p, log, uisetEval[[]int64](t, drive.active(t), chatReplies)) {
+			t.Errorf("session %s: %s", p.session(), fault)
 		}
 
 		// (4) The answer holds words only the imported history has, so it is compared,
 		// never logged.
-		asked := slices.DeleteFunc(chatKind(export, chatHasQuestion), func(c chatConversation) bool { return sessions[c.ID] == "" })
-		if len(asked) == 0 {
-			t.Fatal("no imported conversation begins with a question long enough to recognise in an answer")
-		}
-		answer, client := web.ask(t, s, sessions[asked[0].ID], model, "Repeat the first message I sent in this conversation, word for word and in its own language, and write nothing else.")
-		if !strings.Contains(chatLetters(answer), asked[0].Question) {
-			t.Errorf("the model's answer of %d bytes does not repeat the imported conversation's first question", len(answer))
+		asked := chatAsked(imported)
+		answer, client := web.ask(t, s, planned[asked.ID].session(), model, asked.prompt())
+		if !asked.repeated(answer) {
+			t.Errorf("the model's answer of %d bytes does not repeat what the imported conversation begins with", len(answer))
 		}
 		t.Logf("evidence: versions: Claude Code %s; Chromium %s", client, s19Version(t, drive.active(t)))
 		web.leave(t)
@@ -240,10 +241,13 @@ type chatHome struct {
 	AfterSecond  []string `json:"afterSecond,omitempty"`
 }
 
-// chatPageSays is true when the letters (chatLetters) of the transcript hold %s,
-// chatTitleSays when those of the navigation's link to the page %s hold %s.
+// chatReplySays is true when the letters (chatLetters) of the reply at seq %d of the
+// transcript hold %s and it shows something, chatTitleSays when those of the
+// navigation's link to the page %s hold %s. chatReplies is the seqs of the replies.
 const (
-	chatPageSays  = `(document.querySelector('#transcript')?.textContent || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '').includes(%s)`
+	chatReplySays = `((seq, text) => { const said = document.querySelector('#transcript article[data-seq="' + seq + '"] .t-assistant')?.textContent.trim();
+  return !!said && said.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '').includes(text); })(%d, %s)`
+	chatReplies   = `[...document.querySelectorAll('#transcript article:has(.t-assistant)')].map((a) => Number(a.dataset.seq))`
 	chatTitleSays = `((path, title) => [...document.querySelectorAll('nav a[href]')].some((a) => a.pathname === path && a.textContent.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '').includes(title)))(%s, %s)`
 )
 

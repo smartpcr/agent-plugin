@@ -29,23 +29,27 @@ import (
 )
 
 // chatConversation is what DH-E-XINSPECT-4 needs of one conversation of the archive,
-// read from the archive itself and not through the importer.
+// read from the archive itself and not through the importer. All but Times and Branch
+// is of the rounds the importer keeps.
 type chatConversation struct {
 	ID, Title string
 	Times     map[int64]bool // when the messages of the branch were written, in ms
-	Question  string         // the letters its first question begins with
-	Image     bool           // a question shows an image the archive holds
+	Branch    []int64        // the messages of the branch
+	Image     bool           // a question names an image the archive holds
 	Link      string         // a page a web search of a reply found
-	// Shown and Other are letters of a reply the website shows and of one it
-	// replaced by that, each absent from the other's side.
-	Shown, Other string
-	length       int
+	// Shown is a reply the website shows in the place of another one, and ShownText
+	// the first thing it says.
+	Shown     int64
+	ShownText string
+	// Said is the first question, or the first reply when that has no text.
+	Said    string
+	ByModel bool
+	length  int
 }
 
-func chatHasImage(c chatConversation) bool    { return c.Image }
-func chatHasLink(c chatConversation) bool     { return c.Link != "" }
-func chatHasBranch(c chatConversation) bool   { return c.Other != "" }
-func chatHasQuestion(c chatConversation) bool { return c.Question != "" }
+func chatHasImage(c chatConversation) bool  { return c.Image }
+func chatHasLink(c chatConversation) bool   { return c.Link != "" }
+func chatHasBranch(c chatConversation) bool { return c.ShownText != "" }
 
 // chatSkip is a conversation an import leaves out, by id and reason alone: the
 // importer also gives its title, which no record may hold.
@@ -58,15 +62,21 @@ type chatSkip struct {
 type chatPlanned struct {
 	Conversation, Status, Title string
 	UpdatedAt                   time.Time
+	Images                      int // how many images the importer admits
+}
+
+func (c chatPlanned) id(prefix, of string) string {
+	sum := sha256.Sum256([]byte("deepseek-chat/" + c.Conversation + "@" + c.UpdatedAt.UTC().Format(time.RFC3339Nano) + of))
+	return fmt.Sprintf("%s_%x", prefix, sum[:16])
 }
 
 // session is the id of the session that stores c: the importer derives it from the
 // provenance it records, the conversation's id and when it last changed. So a list of
 // sessions tells which conversations a home holds, where a title may name several.
-func (c chatPlanned) session() string {
-	sum := sha256.Sum256([]byte("deepseek-chat/" + c.Conversation + "@" + c.UpdatedAt.UTC().Format(time.RFC3339Nano)))
-	return fmt.Sprintf("ses_%x", sum[:16])
-}
+func (c chatPlanned) session() string { return c.id("ses", "") }
+
+// message is the id the importer gives the export's message n of c.
+func (c chatPlanned) message(n int64) string { return c.id("msg", fmt.Sprintf("\x00%d", n)) }
 
 // chatPlan is the plan of `dsh import chat --dry-run --json`.
 type chatPlan struct {
@@ -109,7 +119,8 @@ type chatChoice struct {
 // plan accounts for each of the listed conversations, and E holds three different
 // ones of export, one with an image, one with a web search and one with a
 // regenerated reply. One that has several of them stands for one only, so any choice
-// that fits is looked for. Its error names what no conversation is left for.
+// that fits is looked for. An image the importer does not admit becomes a note, so the
+// plan's count decides with the archive. Its error names what no conversation is left for.
 func chatChoose(plan chatPlan, export map[string]chatConversation, listed int) (chatChoice, error) {
 	e := plan.expected()
 	if n := len(e) + len(plan.Skipped) + plan.OmittedByLimit; n != listed {
@@ -118,6 +129,7 @@ func chatChoose(plan chatPlan, export map[string]chatConversation, listed int) (
 	stored := map[string]chatConversation{}
 	for _, p := range e {
 		if c, ok := export[p.Conversation]; ok {
+			c.Image = c.Image && p.Images > 0
 			stored[c.ID] = c
 		}
 	}
@@ -179,16 +191,24 @@ type chatMessage struct {
 	Role      string
 	Status    string
 	Inserted  time.Time `json:"inserted_at"`
-	Fragments []struct {
-		Type    string
-		Status  string
-		Content string
-		Results []struct{ URL string }
-		Files   []struct {
-			IsImage bool    `json:"is_image"`
-			Path    *string `json:"export_path"`
-		}
+	Fragments []chatFragment
+}
+
+type chatFragment struct {
+	Type    string
+	Status  string
+	Content string
+	Results []struct{ URL string }
+	Files   []struct {
+		IsImage bool    `json:"is_image"`
+		Path    *string `json:"export_path"`
 	}
+}
+
+// kept reports a reply the importer stores and the page shows as text.
+func (m chatMessage) kept() bool {
+	return m.Status == "FINISHED" && strings.TrimSpace(m.text("RESPONSE")) != "" &&
+		!slices.ContainsFunc(m.Fragments, func(f chatFragment) bool { return f.Type == "TEMPLATE_RESPONSE" })
 }
 
 func (m chatMessage) text(kind string) string {
@@ -298,69 +318,181 @@ func chatRead(msgs []chatMessage, current *int64, holds func(string) bool) chatC
 	}
 	slices.Reverse(branch)
 	c.length = len(branch)
-	page, filtered := "", false
+	// A round is a question and the replies to it. The importer leaves out a round the
+	// vendor withdrew any message of, and keeps the others.
+	var rounds [][]chatMessage
 	for _, m := range branch {
 		c.Times[m.Inserted.UnixMilli()] = true
-		page += chatLetters(m.text("REQUEST") + m.text("RESPONSE"))
-		filtered = filtered || m.Status == "CONTENT_FILTER"
-	}
-	// The importer leaves out what the vendor withdrew, so such a conversation has
-	// its dates checked and nothing else.
-	if filtered {
-		return c
-	}
-	for i, m := range branch {
+		c.Branch = append(c.Branch, m.ID)
 		if m.Role == "USER" {
-			if i == 0 {
-				c.Question = chatRun(m.text("REQUEST"), "")
-			}
-			for _, f := range m.Fragments {
-				for _, file := range f.Files {
-					c.Image = c.Image || file.IsImage && file.Path != nil && holds(*file.Path)
-				}
-			}
-			continue
+			rounds = append(rounds, nil)
 		}
-		if m.Status != "FINISHED" || m.Parent == nil {
-			continue
+		if n := len(rounds); n > 0 {
+			rounds[n-1] = append(rounds[n-1], m)
 		}
-		for _, f := range m.Fragments {
-			for _, r := range f.Results {
-				if c.Link == "" && f.Type == "TOOL_SEARCH" && f.Status == "FINISHED" && strings.HasPrefix(r.URL, "https://") {
-					c.Link = r.URL
-				}
+	}
+	rounds = slices.DeleteFunc(rounds, func(r []chatMessage) bool {
+		return slices.ContainsFunc(r, func(m chatMessage) bool { return m.Status == "CONTENT_FILTER" })
+	})
+	for i, r := range rounds {
+		if text := r[0].text("REQUEST"); i == 0 && strings.TrimSpace(text) != "" {
+			c.Said = text
+		}
+		for _, f := range r[0].Fragments {
+			for _, file := range f.Files {
+				c.Image = c.Image || file.IsImage && file.Path != nil && holds(*file.Path)
 			}
 		}
-		for _, o := range msgs {
-			if c.Other != "" || o.ID == m.ID || o.Role != m.Role || o.Parent == nil || *o.Parent != *m.Parent {
+		for _, m := range r[1:] {
+			if !m.kept() {
 				continue
 			}
-			shown, other := chatRun(m.text("RESPONSE"), chatLetters(o.text("RESPONSE"))), chatRun(o.text("RESPONSE"), page)
-			if shown != "" && other != "" {
-				c.Shown, c.Other = shown, other
+			if c.Said == "" {
+				c.Said, c.ByModel = m.text("RESPONSE"), true
+			}
+			for _, f := range m.Fragments {
+				for _, r := range f.Results {
+					if c.Link == "" && f.Type == "TOOL_SEARCH" && f.Status != "WIP" && chatLinks(r.URL) {
+						c.Link = r.URL
+					}
+				}
+			}
+			if c.ShownText == "" && slices.ContainsFunc(msgs, func(o chatMessage) bool {
+				return o.ID != m.ID && o.Role == m.Role && o.Parent != nil && *o.Parent == *m.Parent
+			}) {
+				c.Shown = m.ID
+				for _, f := range m.Fragments {
+					if c.ShownText == "" && f.Type == "RESPONSE" {
+						c.ShownText = strings.TrimSpace(f.Content)
+					}
+				}
 			}
 		}
 	}
 	return c
 }
 
-// chatPlain matches a run of words that Markdown draws as they are written.
-var chatPlain = regexp.MustCompile(`[\p{L} ,;!?]+`)
+// chatLinks reports an address the importer makes a link of.
+func chatLinks(address string) bool {
+	u, err := url.Parse(address)
+	return err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https")
+}
 
-// chatRun is the letters of the longest plain run of text that not, itself letters,
-// does not hold: at least 12 of them and at most 60, else none.
-func chatRun(text, not string) string {
-	best := ""
-	for _, run := range chatPlain.FindAllString(text, -1) {
-		r := []rune(chatLetters(run))
-		if len(r) > 60 {
-			r = r[:60]
+// chatLogged is a question or a reply of a stored session.
+type chatLogged struct {
+	ID, Text string
+	Seq      int64
+	Reply    bool
+}
+
+func chatLog(t *testing.T, evs []protocol.Event) (log []chatLogged) {
+	t.Helper()
+	for _, e := range evs {
+		if e.Type != "user/message" && e.Type != "assistant/message" {
+			continue
 		}
-		if len(r) >= 12 && len(r) > len([]rune(best)) && (not == "" || !strings.Contains(not, string(r))) {
-			best = string(r)
+		var of struct{ Message struct{ ID string } }
+		m, err := store3Text(string(e.Data))
+		if err = errors.Join(err, json.Unmarshal(e.Data, &of)); err != nil {
+			t.Fatalf("the event at %d does not read as a message", e.Seq)
+		}
+		log = append(log, chatLogged{of.Message.ID, m.Text, e.Seq, e.Type == "assistant/message"})
+	}
+	return log
+}
+
+// shownAt is where log, that of the session of c as p plans it, has the reply the
+// website shows in the place of another one: -1 for nowhere.
+func (c chatConversation) shownAt(p chatPlanned, log []chatLogged) int64 {
+	for _, m := range log {
+		if m.Reply && m.ID == p.message(c.Shown) && strings.Contains(m.Text, c.ShownText) {
+			return m.Seq
 		}
 	}
-	return best
+	return -1
+}
+
+// branchFaults is what makes log, and the page whose replies are at the seqs of page,
+// another branch than the one the website shows. Messages are known by the ids of the
+// export, so a reply counts however short it is and whatever the replaced one says.
+func (c chatConversation) branchFaults(p chatPlanned, log []chatLogged, page []int64) (faults []string) {
+	branch, at := map[string]bool{}, map[int64]bool{}
+	for _, n := range c.Branch {
+		branch[p.message(n)] = true
+	}
+	for _, m := range log {
+		if !branch[m.ID] {
+			faults = append(faults, fmt.Sprintf("the log holds message %s, which the website does not show", m.ID))
+		} else if m.Reply {
+			at[m.Seq] = true
+		}
+	}
+	if seq := c.shownAt(p, log); seq < 0 {
+		faults = append(faults, "the log lacks the regenerated reply the website shows")
+	} else if !slices.Contains(page, seq) {
+		faults = append(faults, "the page lacks the regenerated reply the website shows")
+	}
+	for _, seq := range page {
+		if !at[seq] {
+			faults = append(faults, fmt.Sprintf("the page shows a reply at %d, which the website does not show", seq))
+		}
+	}
+	return faults
+}
+
+// chatLong is how many letters tell a text from any other one, so that an answer may
+// have more around it; a shorter text has to be the whole answer.
+const chatLong = 12
+
+// chatAsked is the conversation of from whose history an answer shows best: the
+// shortest one that says something long, else the one that says most. Each conversation
+// with a regenerated reply says something, so a choice of chatChoose leaves one.
+func chatAsked(from map[string]chatConversation) chatConversation {
+	said := chatKind(from, func(c chatConversation) bool { return c.Said != "" })
+	if len(said) == 0 {
+		return chatConversation{}
+	}
+	letters := func(c chatConversation) int { return min(chatLong, len([]rune(chatLetters(c.Said)))) }
+	return slices.MaxFunc(said, func(a, b chatConversation) int { return letters(a) - letters(b) })
+}
+
+// prompt asks for what only the history of c holds.
+func (c chatConversation) prompt() string {
+	what := "the first message I sent in this conversation"
+	if c.ByModel {
+		what = "the first answer you gave in this conversation, without its lists of searches and web pages"
+	}
+	return "Repeat " + what + ", word for word and in its own language, and write nothing else."
+}
+
+// repeated reports an answer to prompt that the history of c gave.
+func (c chatConversation) repeated(answer string) bool {
+	got, want := chatLetters(answer), []rune(chatLetters(c.Said))
+	switch {
+	case len(want) == 0:
+		return strings.Join(strings.Fields(answer), " ") == strings.Join(strings.Fields(c.Said), " ")
+	case len(want) < chatLong:
+		return got == string(want)
+	}
+	return strings.Contains(got, string(want[:min(60, len(want))]))
+}
+
+// chatHidden matches what Markdown does not draw of a text, chatPlain a run of words it
+// draws as they are written.
+var (
+	chatHidden = regexp.MustCompile("(?m)\\]\\([^)]*\\)|https?://\\S+|<[^>]*>|^\\s*(```|~~~).*$|^\\s*\\d+[.)]\\s")
+	chatPlain  = regexp.MustCompile(`[\p{L}\p{N} ,;!?]+`)
+)
+
+// chatRun is the letters of the longest plain run of text, at most 60 of them.
+func chatRun(text string) string {
+	var best []rune
+	for _, run := range chatPlain.FindAllString(chatHidden.ReplaceAllString(text, "\n"), -1) {
+		if r := []rune(chatLetters(run)); len(r) > len(best) {
+			best = r
+		}
+	}
+	return string(best[:min(60, len(best))])
 }
 
 // chatLetters is s's letters and digits in lower case, so a page compares with the
@@ -588,6 +720,15 @@ func (h *chatHost) await(t *testing.T, what, cond string) {
 	if !uisetPoll(t, time.Minute, func() bool { return h.holds(cond) }) {
 		t.Fatalf("the page does not show %s within a minute", what)
 	}
+}
+
+// awaitDrawn is await on the transcript, which loads the earlier part of a long session
+// for as long as cond does not hold, each part once. Before htmx has the link, a click
+// would leave the page.
+func (h *chatHost) awaitDrawn(t *testing.T, what, cond string) {
+	t.Helper()
+	h.await(t, what, `((ok) => { const a = document.querySelector('#transcript-earlier-link');
+  if (!ok && a?.['htmx-internal-data'] && window.chatEarlier !== a.href) { window.chatEarlier = a.href; a.click(); } return ok; })(`+cond+`)`)
 }
 
 // chatModel chooses a model with the form body %[2]s on the path %[1]s, as the page's

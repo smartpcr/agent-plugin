@@ -55,8 +55,10 @@ Commit `bbc4b73ab3d5ad4016d895d28b76ff4190e6b150`, in a clean checkout of its ow
 linux/amd64; `dsh` (tag `testhook`) SHA-256
 `bb822553195b8f6a15b9ed259600199aa4872c53ace4d303cd52491dee37f37f`. The scenario and its batch's
 checks were changed after this commit (the kill's trigger, the session list before the restart, the
-conversations matched by session id, the row of a failed model route). The outcome rests on the
-unset input alone, which those changes do not touch; a run with an export needs a new record.
+conversations matched by session id, the row of a failed model route; then how the preflight reads
+an export, round by round and with the plan's image count, and how steps (3) and (4) recognise a
+short reply or question). The outcome rests on the unset input alone, which those changes do not
+touch; a run with an export needs a new record.
 
 ### Environment and fixture
 

@@ -4,6 +4,7 @@ package scenarios
 
 import (
 	"archive/zip"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -63,10 +64,10 @@ func TestChatExportPreflight(t *testing.T) {
 		t.Fatalf("the synthetic export reads as %d conversations of %d: %v", len(export), listed, err)
 	}
 	c := export["conv-search"]
-	if c.Link != "https://tides.example/lisbon?d=1" || c.Other != "anearlieranswerthepersonregenerated" || c.Question != "whenishightideinlisbon" || c.Shown == "" {
+	if c.Link != "https://tides.example/lisbon?d=1" || c.Shown != 3 || c.ShownText != "High tide is at 14:02." || chatLetters(c.Said) != "whenishightideinlisbon" || c.ByModel {
 		t.Errorf("conv-search reads as %+v", c)
 	}
-	if !export["conv-files"].Image || export["conv-turns"].Image || export["conv-turns"].Question != "" {
+	if !export["conv-files"].Image || export["conv-turns"].Image || chatLetters(export["conv-turns"].Said) != "firstquestion" {
 		t.Errorf("conv-files reads as %+v, conv-turns as %+v", export["conv-files"], export["conv-turns"])
 	}
 	for name, tc := range map[string]struct {
@@ -114,7 +115,7 @@ func TestChatExportChoice(t *testing.T) {
 				c.Link = "https://tides.example/"
 			}
 			if strings.Contains(has, "r") {
-				c.Shown, c.Other = "shown", "other"
+				c.Shown, c.ShownText = 3, "shown"
 			}
 			out[id] = c
 		}
@@ -123,6 +124,7 @@ func TestChatExportChoice(t *testing.T) {
 	for name, tc := range map[string]struct {
 		has     map[string]string // the features of each conversation: i, s and r
 		skipped string
+		noted   string // whose image the plan makes a note
 		listed  int
 		want    chatChoice
 		refused string
@@ -131,6 +133,8 @@ func TestChatExportChoice(t *testing.T) {
 		"one with two features":             {has: map[string]string{"a": "is", "b": "i", "c": "r"}, listed: 3, want: chatChoice{"b", "a", "c"}},
 		"two with all three":                {has: map[string]string{"a": "is", "b": "sr"}, listed: 2, refused: "a regenerated reply"},
 		"only a skipped one has a search":   {has: map[string]string{"a": "i", "b": "s", "c": "r"}, skipped: "b", listed: 3, refused: "a web search"},
+		"an invalid image and a valid one":  {has: map[string]string{"a": "i", "b": "i", "c": "s", "d": "r"}, noted: "a", listed: 4, want: chatChoice{"b", "c", "d"}},
+		"only an invalid image":             {has: map[string]string{"a": "i", "b": "s", "c": "r"}, noted: "a", listed: 3, refused: "an image"},
 		"one the plan does not account for": {has: map[string]string{"a": "i", "b": "s", "c": "r"}, listed: 4, refused: "the index lists 4"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -140,7 +144,11 @@ func TestChatExportChoice(t *testing.T) {
 					plan.Skipped = append(plan.Skipped, chatSkip{id, "chatimport/malformed"})
 					continue
 				}
-				plan.Conversations = append(plan.Conversations, chatPlanned{Conversation: id, Status: "import"})
+				p := chatPlanned{Conversation: id, Status: "import"}
+				if strings.Contains(tc.has[id], "i") && id != tc.noted {
+					p.Images = 1
+				}
+				plan.Conversations = append(plan.Conversations, p)
 			}
 			got, err := chatChoose(plan, export(tc.has), tc.listed)
 			if tc.refused == "" && (err != nil || got != tc.want) {
@@ -150,6 +158,99 @@ func TestChatExportChoice(t *testing.T) {
 				t.Errorf("the choice is %+v, %v; want a refusal naming %q", got, err, tc.refused)
 			}
 		})
+	}
+}
+
+// chatMade is the branch of a conversation with the messages of JSON, its current one 9.
+func chatMade(t *testing.T, messages string) chatConversation {
+	t.Helper()
+	var msgs []chatMessage
+	if err := json.Unmarshal([]byte(messages), &msgs); err != nil {
+		t.Fatal(err)
+	}
+	current := int64(9)
+	return chatRead(msgs, &current, func(name string) bool { return name == "held.png" })
+}
+
+// The vendor withdraws a round, not a conversation: what the other rounds have counts,
+// and what the withdrawn one has does not.
+func TestChatRoundsAreReadOneByOne(t *testing.T) {
+	const round = `{"id":%d,"parent_id":%s,"role":"USER","status":"FINISHED","fragments":[{"type":"REQUEST","content":"Ask %[1]d"},{"type":"FILE","files":[{"is_image":true,"export_path":"%[3]s"}]}]},
+		{"id":%[4]d,"parent_id":%[1]d,"role":"ASSISTANT","status":"FINISHED","fragments":[{"type":"RESPONSE","content":"Old"}]},
+		{"id":%[5]d,"parent_id":%[1]d,"role":"ASSISTANT","status":"%[6]s","fragments":[{"type":"TOOL_SEARCH","status":"FINISHED","results":[{"url":"%[7]s"}]},{"type":"RESPONSE","content":"New %[1]d"}]}`
+	const rich, bare = "https://tides.example/", "javascript:alert(1)"
+	join := func(first, second string) chatConversation { return chatMade(t, "["+first+","+second+"]") }
+	kept := join(fmt.Sprintf(round, 1, "null", "", 2, 3, "CONTENT_FILTER", bare), fmt.Sprintf(round, 4, "3", "held.png", 5, 9, "FINISHED", rich))
+	if !chatHasImage(kept) || kept.Link != rich || kept.Shown != 9 || strings.TrimSpace(kept.Said) != "Ask 4" {
+		t.Errorf("the round after a withdrawn one reads as %+v", kept)
+	}
+	kept = join(fmt.Sprintf(round, 1, "null", "held.png", 2, 3, "FINISHED", rich), fmt.Sprintf(round, 4, "3", "", 5, 9, "CONTENT_FILTER", bare))
+	if !chatHasImage(kept) || kept.Link != rich || kept.Shown != 3 || strings.TrimSpace(kept.Said) != "Ask 1" {
+		t.Errorf("the round before a withdrawn one reads as %+v", kept)
+	}
+	gone := join(fmt.Sprintf(round, 1, "null", "", 2, 3, "INCOMPLETE", rich), fmt.Sprintf(round, 4, "3", "held.png", 5, 9, "CONTENT_FILTER", rich))
+	if chatHasImage(gone) || chatHasLink(gone) || chatHasBranch(gone) {
+		t.Errorf("what no import keeps reads as %+v", gone)
+	}
+}
+
+// A regenerated reply is known by its message, however short it is and even when it says
+// what the replaced one said, and an answer shows the history whatever that begins with.
+func TestChatShortTextsAreEnough(t *testing.T) {
+	const short = `[{"id":1,"parent_id":null,"role":"USER","status":"FINISHED","fragments":[{"type":"REQUEST","content":"%s"}]},
+		{"id":2,"parent_id":1,"role":"ASSISTANT","status":"FINISHED","fragments":[{"type":"RESPONSE","content":"41"}]},
+		{"id":9,"parent_id":1,"role":"ASSISTANT","status":"FINISHED","fragments":[{"type":"RESPONSE","content":"%s"}]}]`
+	p := chatPlanned{Conversation: "conv-search", UpdatedAt: time.Date(2025, 3, 3, 9, 0, 0, 0, time.UTC)}
+	if got := p.message(3); got != "msg_008e242a2d6be390c9d306eafb0eb29d" {
+		t.Fatalf("message 3 of conv-search is %s, not the importer's", got)
+	}
+	question := chatLogged{ID: p.message(1), Text: "6*7?", Seq: 2}
+	for _, text := range []string{"42", "41", "👍"} {
+		c := chatMade(t, fmt.Sprintf(short, "6*7?", text))
+		if !chatHasBranch(c) {
+			t.Fatalf("a regenerated reply of %q is none", text)
+		}
+		shown, replaced := chatLogged{p.message(9), text, 4, true}, chatLogged{p.message(2), "41", 4, true}
+		for name, tc := range map[string]struct {
+			log   []chatLogged
+			page  []int64
+			fault string
+		}{
+			"the website's branch": {[]chatLogged{question, shown}, []int64{4}, ""},
+			"the replaced reply":   {[]chatLogged{question, replaced}, []int64{4}, "the log lacks"},
+			"both replies":         {[]chatLogged{question, replaced, {shown.ID, text, 7, true}}, []int64{4, 7}, "the page shows a reply at 4"},
+			"not on the page":      {[]chatLogged{question, shown}, nil, "the page lacks"},
+			"another text":         {[]chatLogged{question, {shown.ID, "0", 4, true}}, []int64{4}, "the log lacks"},
+		} {
+			got := strings.Join(c.branchFaults(p, tc.log, tc.page), "; ")
+			if (got == "") != (tc.fault == "") || !strings.Contains(got, tc.fault) {
+				t.Errorf("%q, %s: the faults are %q, want %q", text, name, got, tc.fault)
+			}
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		question, reply string
+		byModel         bool
+		yes, no         string
+	}{
+		"a short question":     {"Hi!", "Hello", false, "hi", "This is the first message."},
+		"digits alone":         {"42?", "Yes", false, "42", "The answer is 42"},
+		"no letter":            {"👍", "Yes", false, " 👍 ", "I see no earlier message."},
+		"no text":              {" ", "A red dot on white paper", true, "You got: a red dot on white paper.", "I gave none."},
+		"a long question":      {"When is high tide in Lisbon?", "Noon", false, "> When is **high tide** in Lisbon?", "When is it?"},
+		"the length of a long": {"abcdefghijkl", "Noon", false, "It was abcdefghijkl", "abcdefghijk"},
+	} {
+		c := chatMade(t, fmt.Sprintf(short, tc.question, tc.reply))
+		if c.ByModel != tc.byModel || !c.repeated(tc.yes) || c.repeated(tc.no) {
+			t.Errorf("%s: read as %+v; %q shows the history: %v, %q: %v", name, c, tc.yes, c.repeated(tc.yes), tc.no, c.repeated(tc.no))
+		}
+	}
+	if c := chatAsked(map[string]chatConversation{"a": {ID: "a", Said: "Hi", length: 1}, "b": {ID: "b", Said: "Hello", length: 2}}); c.ID != "b" {
+		t.Errorf("among short ones %q is asked, want the one that says most", c.ID)
+	}
+	if c := chatAsked(map[string]chatConversation{"a": {ID: "a", Said: "Hi", length: 1}, "b": {ID: "b", Said: strings.Repeat("long ", 9), length: 9}, "c": {ID: "c", Said: "long enough to tell", length: 4}}); c.ID != "c" {
+		t.Errorf("among long ones %q is asked, want the shortest conversation", c.ID)
 	}
 }
 
