@@ -8,13 +8,13 @@ Evidence record of [impl.md DH-S-53](../../../harness/impl.md#dh-s-53), a build 
 
 | Step | Deliverable | Commit | Notes |
 | --- | --- | --- | --- |
-| 53.1 | DH-D-MEDIA-5 |  |  |
-| 53.2 | DH-D-MEDIA-6 |  |  |
-| 53.3 | DH-D-XCUA-1 |  |  |
-| 53.4 | DH-D-XCUA-2 |  | in progress: provider, bundle, archtest rules, lane tests (`internal/testkit/web/lane_browser_cdp_test.go`) and both scenarios written; both manual checks seen by the agent. Seen on the way: Edge 159.0.4402.55 on Windows ends when started with `--remote-debugging-pipe` (`browser/unavailable`, EOF on the pipe), so Edge stays out of the discovery list; DH-E-XCUA-2 records its result |
-| 53.5 | DH-D-XCUA-3 |  |  |
-| 53.6 | DH-D-XCUA-4 |  |  |
-| 53.7 | DH-D-XCUA-5 |  |  |
+| 53.1 | DH-D-MEDIA-5 | 1502396a1998e9d38c701e08020b2b4c85c289e1 |  |
+| 53.2 | DH-D-MEDIA-6 | 1502396a1998e9d38c701e08020b2b4c85c289e1 |  |
+| 53.3 | DH-D-XCUA-1 | 8f6d14f62a34d156112e7c7e897a6c70f096af02 |  |
+| 53.4 | DH-D-XCUA-2 | ef7a50686d9e6cb031670b890ba2d2b9d1a1c4cb | in progress: provider, bundle, archtest rules, lane tests (`internal/testkit/web/lane_browser_cdp_test.go`) and both scenarios written; both manual checks seen by the agent. Seen on the way: Edge 159.0.4402.55 on Windows ends when started with `--remote-debugging-pipe` (`browser/unavailable`, EOF on the pipe), so Edge stays out of the discovery list; DH-E-XCUA-2 records its result |
+| 53.5 | DH-D-XCUA-3 | 1ede23462b5d8b8eeb23f29a1861fe75e92b12bd |  |
+| 53.6 | DH-D-XCUA-4 | a5633650a05410e97ee1c4b64e1dc5952a68f20b |  |
+| 53.7 | DH-D-XCUA-5 | a5633650a05410e97ee1c4b64e1dc5952a68f20b |  |
 
 ## Scenarios
 

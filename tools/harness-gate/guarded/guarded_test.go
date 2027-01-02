@@ -3,6 +3,7 @@ package guarded
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -515,9 +516,9 @@ func TestBatchOfDHS52(t *testing.T) {
 }
 
 // The DH-S-54 batch runs the plan's IDs on both lanes and records the macOS rows
-// as not run; DH-E-XFORGE-3 starts only when both test repositories are named,
-// and is dropped once, for the first that is not; DH-E-SUBAGENT-7 starts only when
-// a Codex executable is named.
+// as not run; DH-E-XFORGE-3 starts only when both test repositories and the
+// recording proxy are named, and is dropped once, for the first that is not;
+// DH-E-SUBAGENT-7 starts only when a Codex executable is named.
 func TestBatchOfDHS54(t *testing.T) {
 	b := Batches["54.7"]
 	if want := closure.M5GuardedBatches["54.7"].Scenarios; !slices.Equal(b.IDs, want) {
@@ -529,13 +530,14 @@ func TestBatchOfDHS54(t *testing.T) {
 	if start, dropped := b.Unprovided(b.IDs, func(string) (string, bool) { return "", false }); slices.Contains(start, "DH-E-SUBAGENT-7") || !slices.Equal(dropped["codex"], []string{"DH-E-SUBAGENT-7"}) {
 		t.Errorf("no Codex named: starts %v and drops %v", start, dropped)
 	}
-	for _, tc := range []struct{ github, gitlab, dropped string }{
-		{"", "", "github-test-repo"},
-		{"", "a/b", "github-test-repo"},
-		{"a/b", "", "gitlab-test-repo"},
-		{"a/b", "a/b", ""},
+	for _, tc := range []struct{ github, gitlab, proxy, dropped string }{
+		{"", "", "", "github-test-repo"},
+		{"", "a/b", "http://p:1", "github-test-repo"},
+		{"a/b", "", "http://p:1", "gitlab-test-repo"},
+		{"a/b", "a/b", "", "tls-proxy"},
+		{"a/b", "a/b", "http://p:1", ""},
 	} {
-		in := map[string]string{GitHubRepoInput: tc.github, GitLabRepoInput: tc.gitlab, CodexInput: "/opt/codex"}
+		in := map[string]string{GitHubRepoInput: tc.github, GitLabRepoInput: tc.gitlab, TLSProxyInput: tc.proxy, CodexInput: "/opt/codex"}
 		start, dropped := b.Unprovided(b.IDs, func(n string) (string, bool) { v, ok := in[n]; return v, ok })
 		if slices.Contains(start, "DH-E-XFORGE-3") != (tc.dropped == "") || tc.dropped != "" && (len(dropped) != 1 || !slices.Equal(dropped[tc.dropped], []string{"DH-E-XFORGE-3"})) {
 			t.Errorf("%+v: starts %v and drops %v", tc, start, dropped)
@@ -612,6 +614,23 @@ func TestMissingListingsPerRepository(t *testing.T) {
 	}
 	if got := b.AccountClass("DH-E-XFORGE-2"); got != "none (keyless)" {
 		t.Errorf("DH-E-XFORGE-2 runs on account class %q, want a label the records gate accepts", got)
+	}
+}
+
+// The runner's Codex floor and version pattern are the codex provider's own, so a
+// version the provider refuses never passes the preflight.
+func TestCodexFloorIsTheProviders(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", "..", "src", "harness", "internal", "delegate", "subagent", "codex", "codex.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		fmt.Sprintf("var Floor = clientroute.Version{Major: %d, Minor: %d, Patch: %d}", codexFloor[0], codexFloor[1], codexFloor[2]),
+		"var versionLine = regexp.MustCompile(`" + codexVersion.String() + "`)",
+	} {
+		if !strings.Contains(string(src), want) {
+			t.Errorf("the codex provider does not declare %s", want)
+		}
 	}
 }
 

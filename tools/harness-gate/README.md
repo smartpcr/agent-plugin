@@ -869,20 +869,37 @@ judges it per stage and run kind, so `m5stage.go` dispatches its commands first.
   sockets of the web hosts of XFORGE-2 and -4 lie below it, and a socket's path ends at
   108 bytes. Its user needs full control of it (`icacls C:\t /grant "*<the user's SID>:(OI)(CI)F"`):
   under *Modify*, which a directory at a drive's root gives, `dsh sandbox prepare` fails.
-  `DH-E-SUBAGENT-7` needs `DSH_SCENARIO_CODEX_PATH`, a native, signed-in Codex at 0.153.4
-  or later: unset, it ends `dropped (environment unavailable: codex)` and starts nothing.
-  XFORGE-3 needs `DSH_GITHUB_TEST_REPO`
-  and `DSH_GITLAB_TEST_REPO`: with one unset it ends `dropped (environment
-  unavailable: <service>)` and no code host is asked. When both are set the runner
-  first asks `gh auth status` and `glab auth status`. It also needs the recording
-  proxy the sharing scenarios use (`DSH_TLS_PROXY_URL`, `DSH_EXTRA_CA_CERTS`,
-  `DSH_SCENARIO_M5_PROXY_LOG`, `DSH_SCENARIO_M5_PROXY_PROBE`), one that puts the method
-  before each record's URL (`<METHOD> <URL>`, then the body), since that is what tells a
-  read from a write; on Windows `gh` and
-  `glab` trust only the system's certificate store, so the operator adds the proxy's
-  authority there for the run. The scenario puts a forwarding proxy of its own before that
-  one, which reads from the system (`/proc`, or `netstat` and `tasklist`) which program
-  sent each request to a code host. The scenario signs `gh` out and in again.
+  Each of the four outside services has one line of its own in the preflight record,
+  `preflight: service:<name>: ...`, which never holds an input's value:
+  - An input that is unset reads `<input> is unset: nobody provided it; <ids> start
+    nothing`. The row is `dropped (environment unavailable: <service>)` for the first
+    service that is missing, and the batch goes on. A named service whose scenario does
+    not start for that reason reads `<input> is set; not asked: no scenario that needs it
+    starts`.
+  - A named service that fails its check reads `fail (preflight: <name>): <reason>`, a
+    fixed text. The others are still asked, each with its own line; then nothing starts
+    and no `dropped` row is recorded.
+  - `codex` (`DH-E-SUBAGENT-7`) is `DSH_SCENARIO_CODEX_PATH`, the absolute path of a
+    native, signed-in Codex at 0.153.4 or later. A shim (`.cmd`, `.bat`, `.ps1`), a script
+    or an older version `names no supported Codex`, which drops the scenario. A file that
+    cannot be read or gives no version fails. A supported one is asked for `login status`
+    and then for one real answer: `codex exec --ephemeral --sandbox read-only` in an empty
+    scratch directory, without `CODEX_API_KEY` and `OPENAI_API_KEY`, has five minutes to
+    answer with a random word.
+  - `github-test-repo` and `gitlab-test-repo` (`DH-E-XFORGE-3`) are `DSH_GITHUB_TEST_REPO`
+    and `DSH_GITLAB_TEST_REPO`: `gh` and `glab` are asked for `auth status` and `repo view`.
+  - `tls-proxy` (`DH-E-XFORGE-3`) is the recording proxy of the sharing scenarios,
+    `DSH_TLS_PROXY_URL`. Once it is named, `DSH_EXTRA_CA_CERTS`, `DSH_SCENARIO_M5_PROXY_LOG`
+    and `DSH_SCENARIO_M5_PROXY_PROBE` must be set too. The runner sends the probe through
+    it, then one `api user` request of each client that passed its own check, and looks for
+    each of them in the log.
+
+  The proxy puts the method before each record's URL (`<METHOD> <URL>`, then the body),
+  since that is what tells a read from a write. On Windows `gh` and `glab` trust only the
+  system's certificate store, so the operator adds the proxy's authority there for the
+  run. The scenario puts a forwarding proxy of its own before that one, which reads from
+  the system (`/proc`, or `netstat` and `tasklist`) which program sent each request to a
+  code host. The scenario signs `gh` out and in again.
 - `guarded --batch 56.10` runs `DH-E-XINSPECT-4` in WSL only. It needs
   `DSH_VENDOR_CHAT_EXPORT`, the path of a real vendor chat export. Unset, it ends
   `dropped (environment unavailable: vendor-chat-export)`. Set but not an export with an

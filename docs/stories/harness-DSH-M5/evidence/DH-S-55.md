@@ -8,14 +8,14 @@ Evidence record of [impl.md DH-S-55](../../../harness/impl.md#dh-s-55), a build 
 
 | Step | Deliverable | Commit | Notes |
 | --- | --- | --- | --- |
-| 55.1 | DH-D-XHOOKS-1 |  |  |
-| 55.2 | DH-D-XHOOKS-2 |  |  |
-| 55.3 | DH-D-XHOOKS-3 |  |  |
-| 55.4 | DH-D-XHOOKS-4 |  |  |
-| 55.5 | DH-D-XHOOKS-5 |  |  |
-| 55.6 | DH-D-XHOOKS-6 |  |  |
-| 55.7 | DH-D-XHOOKS-7 |  |  |
-| 55.8 | DH-D-XHOOKS-8 |  |  |
+| 55.1 | DH-D-XHOOKS-1 | b4fd4c4aa418fdb69aa9da4a9e6f512d63c67b2f |  |
+| 55.2 | DH-D-XHOOKS-2 | b4fd4c4aa418fdb69aa9da4a9e6f512d63c67b2f |  |
+| 55.3 | DH-D-XHOOKS-3 | 3606c4b85e7c8c967308db86b55da46b7254f515 |  |
+| 55.4 | DH-D-XHOOKS-4 | 54814d6fb84f0cfcdff1b403205a2339c6c1122f |  |
+| 55.5 | DH-D-XHOOKS-5 | 54814d6fb84f0cfcdff1b403205a2339c6c1122f |  |
+| 55.6 | DH-D-XHOOKS-6 | b8c4ec9d111ec0fb26c713c8ca15f4d016e31f4d |  |
+| 55.7 | DH-D-XHOOKS-7 | b8c4ec9d111ec0fb26c713c8ca15f4d016e31f4d |  |
+| 55.8 | DH-D-XHOOKS-8 | b005cb94bd8374d98c3aa9f337b7fd91f6a561d5 |  |
 
 ## Scenarios
 

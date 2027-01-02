@@ -10,14 +10,14 @@ Evidence record of [impl.md DH-S-50](../../../harness/impl.md#dh-s-50), a build 
 
 | Step | Deliverable | Commit | Notes |
 | --- | --- | --- | --- |
-| 50.1 | DH-D-HOST-6 |  |  |
-| 50.2 | DH-D-UICORE-9 |  |  |
-| 50.3 | DH-D-VIEW-9 |  |  |
-| 50.4 | DH-D-STORE-9 |  |  |
-| 50.5 | DH-D-STORE-10 |  |  |
-| 50.6 | DH-D-HOST-9 |  | Stage 3.5: `internal/host/openpath`, `internal/host/routes/openin`; commit filled at merge |
-| 50.7 | DH-D-CLI-8, DH-D-WEBAPP-10 |  |  |
-| 50.8 | DH-D-HUMAN-10, DH-D-UISIDE-9 |  | UISIDE-9 in Stage 3.5: `internal/ui/openin`, `ui/nav`, `ui/side`, `ui/preview`. ~~H-20~~ ("Open in") struck; commit filled at merge |
+| 50.1 | DH-D-HOST-6 | 8adfb6f46a39f83fd81c0d307372c44d0b755719 |  |
+| 50.2 | DH-D-UICORE-9 | 8adfb6f46a39f83fd81c0d307372c44d0b755719 |  |
+| 50.3 | DH-D-VIEW-9 | 2ac717850c7d59fe8b7ef5aa1ea6bbfb14e83725 |  |
+| 50.4 | DH-D-STORE-9 | 5a1e674bfce755064cf7e1ff90b2f32c1b064215 |  |
+| 50.5 | DH-D-STORE-10 | 4894a60bd1a5cd20e4407c1c02c723b12884418a |  |
+| 50.6 | DH-D-HOST-9 | 2d87bf85805f2364a68036ab386ec674460373b1 | Stage 3.5: `internal/host/openpath`, `internal/host/routes/openin`; commit filled at merge |
+| 50.7 | DH-D-CLI-8, DH-D-WEBAPP-10 | 9e943710e462739281055c6a18c7656d78b0c138 |  |
+| 50.8 | DH-D-HUMAN-10, DH-D-UISIDE-9 | 2d87bf85805f2364a68036ab386ec674460373b1 | UISIDE-9 in Stage 3.5: `internal/ui/openin`, `ui/nav`, `ui/side`, `ui/preview`. ~~H-20~~ ("Open in") struck; commit filled at merge |
 | 50.9 | DH-D-WEBAPP-5, DH-D-WEBAPP-1 |  |  |
 
 ## Scenarios

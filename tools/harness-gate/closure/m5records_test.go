@@ -12,10 +12,13 @@ import (
 )
 
 // The eleven committed harness:DSH-M5 skeletons (implementation-plan Stage 1.2) parse
-// open with their shape, a row for every step owed and no commit ticked, every
+// open with their shape, a row for every step owed, every
 // scenario pending, the guarded batches, the DH-S-58 list of the index and the later
 // rows each build stage authors, and pass
-// "records --story harness:DSH-M5" while DH-S-48 is open; none reads built. A stage
+// "records --story harness:DSH-M5" while DH-S-48 is open. Each step of
+// DH-S-49 to DH-S-57 names the full hash of the commit that built it (Stage 11.1, step 1),
+// but a guarded batch's step names none until the batch is counted; so the two stages
+// that owe nothing else, DH-S-51 and DH-S-55, read built and no other does. A stage
 // with a guarded batch may hold its rehearsal, which never counts (D-M5-1, P-213):
 // then each of its guarded rows has an outcome of the M5 vocabulary, and every other row
 // is still pending; a scenario of a batch's Lanes has a row on each of those lanes, then
@@ -64,8 +67,13 @@ func TestCommittedM5SkeletonRecords(t *testing.T) {
 			t.Errorf("%s: %d step rows, want %d", stage, n, len(M5Steps(stage)))
 		}
 		for _, r := range rec.Steps.Rows {
-			if c := r.Get("commit"); c != "" {
-				t.Errorf("%s:%d: step %s has commit %q, want none ticked", rec.Path, r.Line, r.Get("step"), c)
+			step, c := r.Get("step"), r.Get("commit")
+			if _, batch := M5GuardedBatches[step]; batch || stage == acceptance.M5AcceptanceStage || stage == "DH-S-59" {
+				if c != "" {
+					t.Errorf("%s:%d: step %s has commit %q, want none", rec.Path, r.Line, step, c)
+				}
+			} else if !fullHash.MatchString(c) {
+				t.Errorf("%s:%d: step %s has commit %q, want the full hash of the commit that built it", rec.Path, r.Line, step, c)
 			}
 		}
 		var g, acc, later []string
@@ -110,11 +118,14 @@ func TestCommittedM5SkeletonRecords(t *testing.T) {
 		if !sameSet(later, authoredBy[stage]) {
 			t.Errorf("%s: later rows %v, want the %s entries authored here %v", stage, later, acceptance.M5AcceptanceStage, authoredBy[stage])
 		}
-		if b := M5BuiltBlockers(stage, rec); len(b) == 0 {
-			t.Errorf("%s: skeleton reads built", stage)
+		if b := M5BuiltBlockers(stage, rec); (len(b) == 0) != (stage == "DH-S-51" || stage == "DH-S-55") {
+			t.Errorf("%s: built blockers %q; want none of DH-S-51 and DH-S-55 alone", stage, b)
 		}
 	}
 }
+
+// fullHash matches a full commit hash.
+var fullHash = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // failOutcome matches "fail" and "fail (<diagnostic>)".
 var failOutcome = regexp.MustCompile(`^fail(?: \(.*\S.*\))?$`)

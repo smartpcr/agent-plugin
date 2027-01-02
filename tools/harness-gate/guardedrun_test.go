@@ -953,7 +953,7 @@ func TestGuardedBatch5214Provided(t *testing.T) {
 	}{
 		{"unset", "", []string{"DH-E-BOOT-5", "DH-E-EXT-3"}, "is unset: nobody provided it; DH-E-CONNECT-3, DH-E-UISET-5 start nothing\n", ""},
 		{"served", srv.URL, b.IDs, "the discovery document of " + guarded.HostedMCPInput + " loads\n", ""},
-		{"unreachable", gone.URL, nil, "", "no scenario is started: batch 52.14: fail (preflight: hosted-oauth-mcp)"},
+		{"unreachable", gone.URL, nil, "preflight: service:hosted-oauth-mcp: fail (preflight: hosted-oauth-mcp): the discovery document of " + guarded.HostedMCPInput + " did not load\n", "no scenario is started: batch 52.14: fail (preflight: hosted-oauth-mcp)"},
 	} {
 		g := &guardedRun{story: closure.M5Story, stage: "DH-S-52", lane: guarded.WSL, batch: &b, record: "r.txt", kind: closure.RunKindRehearsal}
 		var w bytes.Buffer
@@ -1000,43 +1000,428 @@ func TestGuardedBatch5214Provided(t *testing.T) {
 	}
 }
 
-// Batch 54.7 drops DH-E-XFORGE-3 when either test repository is not named and
-// then asks no code host; named both, each client is asked, and one that is not
-// signed in stops the batch.
-func TestGuardedBatch547Provided(t *testing.T) {
+// fixture547 is a run of batch 54.7 whose outside services all answer, each through a
+// fake: in holds its inputs, all of them named, asked counts the questions to the code
+// hosts' clients and answers those to Codex about itself and its answer.
+type fixture547 struct {
+	*guardedRun
+	in             map[string]string
+	asked, answers int
+}
+
+const (
+	gitHubOK = "preflight: service:github-test-repo: gh is signed in and sees the repository of " + guarded.GitHubRepoInput + "\n"
+	gitLabOK = "preflight: service:gitlab-test-repo: glab is signed in and sees the repository of " + guarded.GitLabRepoInput + "\n"
+	proxyOK  = "preflight: service:tls-proxy: the proxy recorded the probe and one request of each signed-in client\n"
+	codexOK  = "preflight: service:codex: Codex 0.153.4 is signed in and answered a real prompt\n"
+	unset547 = " is unset: nobody provided it; DH-E-XFORGE-3 start nothing\n"
+	idle547  = " is set; not asked: no scenario that needs it starts\n"
+)
+
+// marker547 is what a fake client prints or names and no output may hold.
+const marker547 = "MARKER-547"
+
+func new547(t *testing.T) *fixture547 {
+	t.Helper()
 	b := guarded.Batches["54.7"]
-	four := b.IDs[:4]
-	for _, tc := range []struct {
-		name, github, gitlab, signedOut string
-		run                             []string
-		asked                           int
-		log, err                        string
-	}{
-		{"neither", "", "", "", four, 0, "service:gitlab-test-repo: not asked", ""},
-		{"github alone", "o/scratch", "", "", four, 0, guarded.GitLabRepoInput + " is unset: nobody provided it; DH-E-XFORGE-3 start nothing", ""},
-		{"both", "o/scratch", "g/scratch", "", b.IDs, 4, "glab is signed in and sees the repository of " + guarded.GitLabRepoInput, ""},
-		{"signed out", "o/scratch", "g/scratch", "glab", nil, 3, "gh is signed in", "fail (preflight: gitlab-test-repo)"},
-	} {
-		asked := 0
-		g := &guardedRun{story: closure.M5Story, stage: "DH-S-54", lane: guarded.WSL, batch: &b, record: "r.txt",
-			runClient: func(_ context.Context, name string, _ ...string) error {
-				asked++
-				if name == tc.signedOut {
-					return errors.New("exit status 1")
+	f := &fixture547{in: map[string]string{
+		guarded.GitHubRepoInput: "o/scratch", guarded.GitLabRepoInput: "g/scratch", guarded.TLSProxyInput: "http://127.0.0.1:9",
+		guarded.CodexInput: file547(t, "codex.exe", "MZ"),
+	}}
+	f.guardedRun = &guardedRun{story: closure.M5Story, stage: "DH-S-54", lane: guarded.WSL, batch: &b, record: "r.txt", commit: "0123456789", scratch: t.TempDir(),
+		runVersion: func(context.Context, string, ...string) (string, error) { return "codex-cli 0.153.4\n", nil },
+		runClient:  f.client("", ""),
+		runIn: func(_ context.Context, _ []string, _ string, args ...string) error {
+			f.answers++
+			return write547(args, word547(args))
+		},
+		checkProxy: func(context.Context, func(string) (string, bool), []string) error { return nil },
+	}
+	return f
+}
+
+// client fails each question of a client, "gh", "glab" or "both", that begins with
+// arg; Codex's own sign-in always succeeds.
+func (f *fixture547) client(fails, arg string) func(context.Context, string, ...string) error {
+	return func(_ context.Context, name string, args ...string) error {
+		if name != "gh" && name != "glab" {
+			f.answers++
+			return nil
+		}
+		f.asked++
+		if (fails == name || fails == "both") && args[0] == arg {
+			return errors.New(marker547 + ": exit status 1")
+		}
+		return nil
+	}
+}
+
+func (f *fixture547) ask(ctx context.Context, w io.Writer) ([]string, error) {
+	return f.provided(ctx, f.batch.IDs, func(n string) (string, bool) { v, ok := f.in[n]; return v, ok }, w)
+}
+
+func file547(t *testing.T, name, text string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(text), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// word547 is the word the prompt asks for, write547 the message that answers it.
+func word547(args []string) string { return strings.Fields(args[len(args)-1])[5] }
+
+func write547(args []string, message string) error {
+	return os.WriteFile(args[slices.Index(args, "--output-last-message")+1], []byte(message), 0o600)
+}
+
+// failed547 checks a preflight that failed: nothing starts, no row is recorded, and
+// the line of service is the one failure.
+func failed547(t *testing.T, name string, f *fixture547, run []string, err error, out, service, reason string) {
+	t.Helper()
+	fail := "fail (preflight: " + service + ")"
+	if err == nil || !strings.Contains(err.Error(), "no scenario is started") || !strings.Contains(err.Error(), fail) || run != nil || len(f.out) != 0 {
+		t.Errorf("%s: runs %v, records %+v: %v; want %s", name, run, f.out, err, fail)
+	}
+	if want := "preflight: service:" + service + ": " + fail + ": " + reason + "\n"; strings.Count(out, "service:"+service+":") != 1 || !strings.Contains(out, want) {
+		t.Errorf("%s: printed\n%s\nwant one line %s", name, out, want)
+	}
+	for _, v := range f.in {
+		if strings.Contains(out+fmt.Sprint(err), v) {
+			t.Errorf("%s: an input's value is printed: %s%v", name, out, err)
+		}
+	}
+}
+
+// finish runs the scenarios of run with a fake go test that reports each passed, with
+// its listings unless skip names it, and returns what was printed, the -run pattern
+// and the required IDs.
+func (f *fixture547) finish(t *testing.T, run []string, skip string) (out, pattern, required string, err error) {
+	t.Helper()
+	root := t.TempDir()
+	mod := filepath.Join(root, "src", "harness")
+	for _, id := range run {
+		f.plan.Scenarios = append(f.plan.Scenarios, acceptance.Scenario{ID: id, Test: "Test" + strings.ReplaceAll(id, "-", ""), File: "src/harness/internal/testkit/scenarios/a_scenario_test.go"})
+	}
+	f.goTest = func(_ context.Context, _ *Config, _ string, env, args []string, _ io.Writer) (string, error) {
+		pattern = args[slices.Index(args, "-run")+1]
+		var log, report strings.Builder
+		for _, s := range f.plan.Scenarios {
+			fmt.Fprintf(&log, "=== RUN   %s\n", s.Test)
+			for _, l := range f.batch.Listings[s.ID] {
+				what := ": a"
+				if strings.HasPrefix(l, "worktrees") {
+					what = `: a: "/r/a 1 [main]"`
+				} else if strings.HasPrefix(l, "branches") {
+					what = `: a: ["main 1"]`
 				}
-				return nil
-			}}
-		in := map[string]string{guarded.GitHubRepoInput: tc.github, guarded.GitLabRepoInput: tc.gitlab, guarded.CodexInput: "/opt/codex"}
+				if s.ID != skip {
+					fmt.Fprintf(&log, "    a_test.go:1: evidence: %s%s\n", l, what)
+				}
+			}
+			fmt.Fprintf(&log, "--- PASS: %s (0.00s)\n", s.Test)
+			fmt.Fprintf(&report, `{"kind":"scenario","id":%q,"result":"passed"}`+"\n", s.ID)
+		}
+		for _, kv := range env {
+			if v, ok := strings.CutPrefix(kv, acceptance.RequireEnv+"="); ok {
+				required = v
+			}
+			if v, ok := strings.CutPrefix(kv, "DSH_SCENARIO_REPORT="); ok {
+				if err := os.WriteFile(v, []byte(report.String()), 0o600); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		return log.String(), nil
+	}
+	var w bytes.Buffer
+	err = f.scenarios(t.Context(), &Config{Root: root, Modules: []string{mod}, Go: "go"}, &w)
+	return w.String(), pattern, required, err
+}
+
+// dropped547 checks that id alone was left out of a batch that completed: one row,
+// and no place among the scenarios that started.
+func dropped547(t *testing.T, name string, f *fixture547, run []string, id, service string) {
+	t.Helper()
+	row := closure.DroppedEnvironment(service)
+	if n := slices.IndexFunc(f.out, func(e guarded.Excluded) bool { return e.ID == id && e.Row == row }); n < 0 || slices.Contains(run, id) ||
+		slices.ContainsFunc(slices.Delete(slices.Clone(f.out), n, n+1), func(e guarded.Excluded) bool { return e.ID == id }) {
+		t.Fatalf("%s: runs %v, records %+v; want one row %s of %s", name, run, f.out, row, id)
+	}
+	out, pattern, required, err := f.finish(t, run, "")
+	if err != nil || strings.Count(out, row+" |") != 1 || strings.Contains(pattern, strings.ReplaceAll(id, "-", "")) || strings.Contains(required, id) || !strings.Contains(required, run[0]) {
+		t.Errorf("%s: pattern %s, required %s: %v\n%s", name, pattern, required, err, out)
+	}
+}
+
+// Each service of batch 54.7 has one line of its own, and only a missing one drops
+// DH-E-XFORGE-3: a client that fails stops the batch (P-279 (2)).
+func TestGuardedBatch547Provided(t *testing.T) {
+	ids := guarded.Batches["54.7"].IDs
+	four := ids[:4]
+	const (
+		gitHub   = "preflight: service:github-test-repo: "
+		gitLab   = "preflight: service:gitlab-test-repo: "
+		noProxy  = "preflight: service:tls-proxy: " + guarded.TLSProxyInput + unset547
+		gitHubNo = gitHub + "fail (preflight: github-test-repo): gh auth status failed\n"
+	)
+	for _, tc := range []struct {
+		name, github, gitlab, proxy string
+		fails, arg                  string
+		run                         []string
+		asked                       int
+		lines                       []string
+		dropped                     string
+		errs                        []string
+	}{
+		{"neither", "", "", "", "", "", four, 0, []string{gitHub + guarded.GitHubRepoInput + unset547, gitLab + guarded.GitLabRepoInput + unset547, noProxy}, "github-test-repo", nil},
+		{"github alone", "o/scratch", "", "", "", "", four, 0, []string{gitHub + guarded.GitHubRepoInput + idle547, gitLab + guarded.GitLabRepoInput + unset547, noProxy}, "gitlab-test-repo", nil},
+		{"gitlab alone", "", "g/scratch", "", "", "", four, 0, []string{gitHub + guarded.GitHubRepoInput + unset547, gitLab + guarded.GitLabRepoInput + idle547, noProxy}, "github-test-repo", nil},
+		{"both", "o/scratch", "g/scratch", "http://p:1", "", "", ids, 4, []string{gitHubOK, gitLabOK, proxyOK}, "", nil},
+		{"gh signed out", "o/scratch", "g/scratch", "http://p:1", "gh", "auth", nil, 3, []string{gitHubNo, gitLabOK, proxyOK}, "", []string{"github-test-repo"}},
+		{"glab signed out", "o/scratch", "g/scratch", "http://p:1", "glab", "auth", nil, 3, []string{gitHubOK, gitLab + "fail (preflight: gitlab-test-repo): glab auth status failed\n", proxyOK}, "", []string{"gitlab-test-repo"}},
+		{"both signed out", "o/scratch", "g/scratch", "http://p:1", "both", "auth", nil, 2, []string{gitHubNo, gitLab + "fail (preflight: gitlab-test-repo): glab auth status failed\n", proxyOK}, "", []string{"github-test-repo", "gitlab-test-repo"}},
+		{"glab does not see the repository", "o/scratch", "g/scratch", "http://p:1", "glab", "repo", nil, 4, []string{gitHubOK, gitLab + "fail (preflight: gitlab-test-repo): glab repo view failed\n", proxyOK}, "", []string{"gitlab-test-repo"}},
+	} {
+		f := new547(t)
+		f.in[guarded.GitHubRepoInput], f.in[guarded.GitLabRepoInput], f.in[guarded.TLSProxyInput] = tc.github, tc.gitlab, tc.proxy
+		f.runClient = f.client(tc.fails, tc.arg)
 		var w bytes.Buffer
-		run, err := g.provided(t.Context(), b.IDs, func(n string) (string, bool) { v, ok := in[n]; return v, ok }, &w)
-		if !slices.Equal(run, tc.run) || asked != tc.asked || !strings.Contains(w.String(), tc.log) || (err != nil) != (tc.err != "") || err != nil && !strings.Contains(err.Error(), tc.err) {
-			t.Errorf("%s: runs %v after %d questions (%v)\n%s", tc.name, run, asked, err, w.String())
+		run, err := f.ask(t.Context(), &w)
+		if want := codexOK + strings.Join(tc.lines, ""); w.String() != want {
+			t.Errorf("%s: printed\n%s\nwant\n%s", tc.name, w.String(), want)
 		}
-		if strings.Contains(w.String()+fmt.Sprint(err), "scratch") {
-			t.Errorf("%s: the repository is printed", tc.name)
+		if !slices.Equal(run, tc.run) || f.asked != tc.asked || (err != nil) != (len(tc.errs) > 0) {
+			t.Errorf("%s: runs %v after %d questions: %v", tc.name, run, f.asked, err)
 		}
-		if tc.name == "github alone" && (len(g.out) != 1 || g.out[0].Row != "dropped (environment unavailable: gitlab-test-repo)") {
-			t.Errorf("%s: recorded %+v", tc.name, g.out)
+		for _, service := range tc.errs {
+			if !strings.Contains(err.Error(), "no scenario is started") || !strings.Contains(err.Error(), "fail (preflight: "+service+")") {
+				t.Errorf("%s: %v; want the failure of %s", tc.name, err, service)
+			}
+		}
+		if all := w.String() + fmt.Sprint(err); strings.Contains(all, "scratch") || strings.Contains(all, marker547) {
+			t.Errorf("%s: the repository or the client's error is printed: %s", tc.name, all)
+		}
+		var rows []guarded.Excluded
+		if tc.dropped != "" {
+			rows = []guarded.Excluded{{ID: "DH-E-XFORGE-3", Row: closure.DroppedEnvironment(tc.dropped)}}
+		}
+		if !slices.Equal(f.out, rows) {
+			t.Errorf("%s: recorded %+v, want %+v", tc.name, f.out, rows)
+		}
+	}
+
+	f := new547(t)
+	f.in[guarded.CodexInput] = ""
+	ctx, cancel := context.WithCancel(t.Context())
+	f.runClient = func(context.Context, string, ...string) error { cancel(); return ctx.Err() }
+	var w bytes.Buffer
+	if run, err := f.ask(ctx, &w); !errors.Is(err, context.Canceled) || run != nil || len(f.out) != 0 || strings.Contains(w.String(), "fail (") {
+		t.Errorf("a cancelled run: runs %v, records %+v: %v\n%s", run, f.out, err, w.String())
+	}
+}
+
+// Without the recording proxy DH-E-XFORGE-3 is dropped and the batch completes; a
+// named one that fails its check stops the batch, and only a signed-in client is
+// asked through it (P-279 (2a)).
+func TestGuardedBatch547Proxy(t *testing.T) {
+	others := []string{guarded.ProxyCAInput, guarded.ProxyLogInput, guarded.ProxyProbeInput}
+	for _, tc := range []struct {
+		name, github, service string
+		others                bool
+	}{
+		{"no proxy", "o/scratch", "tls-proxy", false},
+		{"no proxy, but its other inputs", "o/scratch", "tls-proxy", true},
+		{"no proxy and no GitHub repository", "", "github-test-repo", false},
+	} {
+		f := new547(t)
+		f.in[guarded.GitHubRepoInput], f.in[guarded.TLSProxyInput], f.in[guarded.CodexInput] = tc.github, "", ""
+		f.runClient = f.client("both", "auth")
+		if tc.others {
+			for _, name := range others {
+				f.in[name] = marker547
+			}
+		}
+		var w bytes.Buffer
+		run, err := f.ask(t.Context(), &w)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		first := "preflight: service:github-test-repo: " + guarded.GitHubRepoInput + idle547
+		if tc.github == "" {
+			first = "preflight: service:github-test-repo: " + guarded.GitHubRepoInput + unset547
+		}
+		for _, line := range []string{first, "preflight: service:gitlab-test-repo: " + guarded.GitLabRepoInput + idle547, "preflight: service:tls-proxy: " + guarded.TLSProxyInput + unset547} {
+			if !strings.Contains(w.String(), line) {
+				t.Errorf("%s: printed\n%s\nwant %s", tc.name, w.String(), line)
+			}
+		}
+		if f.asked != 0 || strings.Contains(w.String(), "fail (preflight:") {
+			t.Errorf("%s: %d questions\n%s", tc.name, f.asked, w.String())
+		}
+		dropped547(t, tc.name, f, run, "DH-E-XFORGE-3", tc.service)
+	}
+
+	// The real check, on inputs that end it before any client is asked.
+	for _, tc := range []struct{ input, value, reason string }{
+		{guarded.ProxyLogInput, "", guarded.ProxyLogInput + " is unset"},
+		{guarded.TLSProxyInput, "http://" + marker547, guarded.TLSProxyInput + " is not http://host:port"},
+	} {
+		f := new547(t)
+		f.checkProxy = nil
+		for _, name := range others {
+			f.in[name] = marker547
+		}
+		f.in[tc.input] = tc.value
+		delete(f.in, guarded.CodexInput)
+		var w bytes.Buffer
+		run, err := f.ask(t.Context(), &w)
+		for name, v := range f.in { // an empty value is in every text
+			if v == "" {
+				delete(f.in, name)
+			}
+		}
+		failed547(t, tc.reason, f, run, err, w.String(), "tls-proxy", tc.reason)
+	}
+
+	var through []string
+	f := new547(t)
+	f.runClient = f.client("glab", "auth")
+	f.checkProxy = func(_ context.Context, _ func(string) (string, bool), clients []string) error {
+		through = clients
+		return nil
+	}
+	var w bytes.Buffer
+	run, err := f.ask(t.Context(), &w)
+	failed547(t, "glab signed out", f, run, err, w.String(), "gitlab-test-repo", "glab auth status failed")
+	if !slices.Equal(through, []string{"gh"}) || strings.Contains(fmt.Sprint(err), "tls-proxy") || !strings.Contains(w.String(), proxyOK) {
+		t.Errorf("glab signed out: %q asked through the proxy: %v\n%s", through, err, w.String())
+	}
+}
+
+// A file that is no supported Codex drops DH-E-SUBAGENT-7 and the batch completes;
+// one that cannot be checked, is signed out or does not answer a real prompt stops
+// the batch (P-279 (4)).
+func TestGuardedBatch547Codex(t *testing.T) {
+	const id = "DH-E-SUBAGENT-7"
+	version := func(out string, err error) func(context.Context, string, ...string) (string, error) {
+		return func(context.Context, string, ...string) (string, error) { return out, err }
+	}
+	// Both test repositories are unset, so that Codex alone decides.
+	codex := func(path string) *fixture547 {
+		f := new547(t)
+		clear(f.in)
+		f.in[guarded.CodexInput] = path
+		return f
+	}
+	exe := file547(t, "codex.exe", "MZ")
+	for _, tc := range []struct{ path, version, reason string }{
+		{file547(t, "codex.cmd", "@echo off"), "", "it is a shim"},
+		{file547(t, "codex", "#!/bin/sh\n"), "", "it is a script"},
+		{exe, "codex-cli 0.153.0-alpha.6\n", "version 0.153.0-alpha.6 is below 0.153.4"},
+	} {
+		f := codex(tc.path)
+		f.runVersion = version(tc.version, nil)
+		var w bytes.Buffer
+		run, err := f.ask(t.Context(), &w)
+		want := "preflight: service:codex: " + guarded.CodexInput + " names no supported Codex: " + tc.reason + "; " + id + " start nothing\n"
+		if err != nil || f.answers != 0 || strings.Count(w.String(), "service:codex:") != 1 || !strings.Contains(w.String(), want) || strings.Contains(w.String(), tc.path) {
+			t.Fatalf("%s: %d questions: %v\n%s", tc.reason, f.answers, err, w.String())
+		}
+		dropped547(t, tc.reason, f, run, id, "codex")
+		f.scratch, f.plan.Scenarios = t.TempDir(), nil
+		if _, _, _, err := f.finish(t, run, run[0]); err == nil || !strings.Contains(err.Error(), run[0]+" logged no listing") {
+			t.Errorf("%s: a started scenario without its listings: %v", tc.reason, err)
+		}
+	}
+
+	goTool, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, path string
+		version    func(context.Context, string, ...string) (string, error)
+		reason     string
+	}{
+		{"relative", filepath.Join("bin", "codex"), nil, "the path is not absolute"},
+		{"absent", filepath.Join(t.TempDir(), "codex.cmd"), nil, "the file cannot be read"},
+		{"the go tool, really started", goTool, nil, "--version did not succeed within a minute"},
+		{"at its limit", exe, version("", context.DeadlineExceeded), "--version did not succeed within a minute"},
+		{"no version line", exe, version("codex 1\n", nil), "--version printed no codex-cli version"},
+	} {
+		f := codex(tc.path)
+		f.runVersion = tc.version
+		var w bytes.Buffer
+		run, err := f.ask(t.Context(), &w)
+		failed547(t, tc.name, f, run, err, w.String(), "codex", tc.reason)
+		if f.answers != 0 {
+			t.Errorf("%s: Codex was asked %d questions", tc.name, f.answers)
+		}
+	}
+
+	f := codex(exe)
+	f.runClient = func(context.Context, string, ...string) error { return errors.New(marker547) }
+	var w bytes.Buffer
+	run, err := f.ask(t.Context(), &w)
+	failed547(t, "signed out", f, run, err, w.String(), "codex", "login status of Codex 0.153.4 failed")
+	if f.answers != 0 || strings.Contains(w.String()+fmt.Sprint(err), marker547) {
+		t.Errorf("signed out: %d answers asked for: %v\n%s", f.answers, err, w.String())
+	}
+
+	t.Setenv("CODEX_API_KEY", marker547)
+	t.Setenv("OPENAI_API_KEY", marker547)
+	for _, tc := range []struct {
+		name   string
+		err    error
+		answer func(word string) string
+		reason string
+	}{
+		{"cannot be started", exec.ErrNotFound, nil, "could not be started"},
+		{"exits 1", fmt.Errorf("%s: %w", marker547, &exec.ExitError{}), nil, "ended with an error"},
+		{"ends at its limit", context.DeadlineExceeded, nil, "gave no answer within five minutes"},
+		{"writes no message", nil, nil, "wrote no answer"},
+		{"another message", nil, func(string) string { return marker547 }, "gave another answer"},
+		{"the word", nil, func(word string) string { return word + "\n" }, ""},
+	} {
+		f := codex(exe)
+		var asked [][]string
+		f.runIn = func(_ context.Context, env []string, name string, args ...string) error {
+			asked = append(asked, args)
+			if name != exe || slices.ContainsFunc(env, func(kv string) bool { return strings.Contains(kv, marker547) }) {
+				t.Errorf("%s: %s runs with a vendor key", tc.name, name)
+			}
+			if work, err := os.ReadDir(args[slices.Index(args, "--cd")+1]); err != nil || len(work) != 0 {
+				t.Errorf("%s: the working directory holds %v: %v", tc.name, work, err)
+			}
+			if tc.answer != nil {
+				if err := write547(args, tc.answer(word547(args))); err != nil {
+					t.Error(err)
+				}
+			}
+			return tc.err
+		}
+		var w bytes.Buffer
+		run, err := f.ask(t.Context(), &w)
+		if len(asked) != 1 || asked[0][0] != "exec" || !slices.Contains(asked[0], "--ephemeral") || !strings.Contains(strings.Join(asked[0], " "), "--sandbox read-only ") {
+			t.Errorf("%s: asked %q", tc.name, asked)
+		}
+		if all := w.String() + fmt.Sprint(err); strings.Contains(all, marker547) || strings.Contains(all, exe) {
+			t.Errorf("%s: prints a key, the message or the path: %s", tc.name, all)
+		}
+		if left, err := os.ReadDir(f.scratch); err != nil || len(left) != 0 {
+			t.Errorf("%s: the answer's directory is left: %v %v", tc.name, left, err)
+		}
+		if tc.reason != "" {
+			failed547(t, tc.name, f, run, err, w.String(), "codex", "Codex 0.153.4 is signed in but "+tc.reason)
+			continue
+		}
+		if err != nil || !slices.Contains(run, id) || !strings.Contains(w.String(), codexOK) {
+			t.Fatalf("%s: runs %v: %v\n%s", tc.name, run, err, w.String())
+		}
+		if _, _, _, err := f.finish(t, run, id); err == nil || !strings.Contains(err.Error(), id+" logged no listing") {
+			t.Errorf("a run of %s without its listings: %v", id, err)
 		}
 	}
 }
