@@ -1,0 +1,16 @@
+run: test TestReplaceNeverExposesPartialFile
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestReplaceNeverExposesPartialFile$' ./internal/util/fsx
+commit: 9f432aa14859ec4dc50709d7b5cace004bc3e280
+tree: clean
+started: 2027-01-01T20:35:41Z
+-test.shuffle 1798835746974197500
+=== RUN   TestReplaceNeverExposesPartialFile
+--- PASS: TestReplaceNeverExposesPartialFile (6.38s)
+=== RUN   TestReplaceNeverExposesPartialFile
+--- PASS: TestReplaceNeverExposesPartialFile (6.15s)
+=== RUN   TestReplaceNeverExposesPartialFile
+--- PASS: TestReplaceNeverExposesPartialFile (7.50s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx	21.116s
+ended: 2027-01-01T20:36:08Z
+exit: 0

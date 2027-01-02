@@ -1,0 +1,17 @@
+run: coverage TestAPinChangeRedrawsTheRowMenu
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set -coverpkg=./... -o /home/dsh/src/s97-f16a95a-alone-out/cov/alone.test github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav
+command: GOWORK=off /home/dsh/src/s97-f16a95a-alone-out/cov/alone.test '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestAPinChangeRedrawsTheRowMenu$' '-test.gocoverdir=/home/dsh/src/s97-f16a95a-alone-out/cov/covdata'
+GOCOVERDIR: /home/dsh/src/s97-f16a95a-alone-out/cov/covdata
+commit: f16a95af99af0124a1b1e05a4a6b5c5dabc89946
+tree: clean
+started: 2027-01-02T02:24:37Z
+=== RUN   TestAPinChangeRedrawsTheRowMenu
+--- PASS: TestAPinChangeRedrawsTheRowMenu (0.02s)
+=== RUN   TestAPinChangeRedrawsTheRowMenu
+--- PASS: TestAPinChangeRedrawsTheRowMenu (0.02s)
+=== RUN   TestAPinChangeRedrawsTheRowMenu
+--- PASS: TestAPinChangeRedrawsTheRowMenu (0.02s)
+PASS
+coverage: 3.1% of statements in ./...
+ended: 2027-01-02T02:24:43Z
+exit: 0
