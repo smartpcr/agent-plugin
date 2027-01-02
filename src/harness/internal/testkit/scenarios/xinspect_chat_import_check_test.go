@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
 // chatFixture zips the importer's synthetic export with each entry of change in the
@@ -403,5 +405,32 @@ func TestChatSessionsAreKnownByConversation(t *testing.T) {
 				t.Errorf("the faults are %q, want %q and no title", got, tc.fault)
 			}
 		})
+	}
+}
+
+// The list of an import home spans all its steps: a file written between two calls is
+// in it, and so is one that an earlier call found and that is gone since.
+func TestChatWatchLeavesNoGap(t *testing.T) {
+	home := t.TempDir()
+	s := &scenario.S{Home: t.TempDir(), Workspace: t.TempDir()}
+	put := func(dir, name string) string {
+		t.Helper()
+		file := filepath.Join(dir, name)
+		if err := os.WriteFile(file, []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.ToSlash(file)
+	}
+	put(home, "before")
+	_, written := chatWatch(t, s, home)
+	gone := put(home, "while-the-host-runs")
+	written()
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{gone, put(s.Workspace, "turn"), put(s.Home, "shutdown"), put(home, "second-import")}
+	slices.Sort(want)
+	if got := written(); !slices.Equal(got, want) {
+		t.Errorf("written is %q, want %q", got, want)
 	}
 }

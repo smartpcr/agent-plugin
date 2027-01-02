@@ -89,6 +89,7 @@ func TestVendorChatExportIsImportedTwice(t *testing.T) {
 
 		// (1)
 		one := newHome("steps 1-5")
+		env, written := chatWatch(t, s, one.dir)
 		before := homeListing(t, one.dir)
 		var dry chatDoc
 		m5Preflight(t, svcVendorChatExport, chatImport(t, s, one.dir, archive, &dry, nil, "--dry-run"))
@@ -111,15 +112,11 @@ func TestVendorChatExportIsImportedTwice(t *testing.T) {
 
 		// (2)
 		one.BeforeFirst = chatIDs(chatSessions(t, s, one.dir))
-		var web *chatHost
-		var workspace string
-		var first chatResult
-		one.Written = chatWatched(t, s, one.dir, func(env []string) {
-			web = chatWeb(t, s, drive, model, one.dir, env)
-			workspace = web.workspace(t, s.Workspace)
-			web.submit(t, archive, workspace)
-			first = web.result(t)
-		})
+		web := chatWeb(t, s, drive, model, one.dir, env)
+		workspace := web.workspace(t, s.Workspace)
+		web.submit(t, archive, workspace)
+		first := web.result(t)
+		written() // with what the host removes when it stops
 		first.check(t, "the first import", plan, want, 0)
 		all := chatSessions(t, s, one.dir)
 		one.AfterFirst = chatIDs(all)
@@ -174,6 +171,7 @@ func TestVendorChatExportIsImportedTwice(t *testing.T) {
 			t.Errorf("the model's answer of %d bytes does not repeat what the imported conversation begins with", len(answer))
 		}
 		t.Logf("evidence: versions: Claude Code %s; Chromium %s", client, s19Version(t, drive.active(t)))
+		written()
 		web.leave(t)
 		web.stop()
 
@@ -181,11 +179,10 @@ func TestVendorChatExportIsImportedTwice(t *testing.T) {
 		rows := chatSessions(t, s, one.dir)
 		one.BeforeSecond = chatIDs(rows)
 		var second chatDoc
-		one.Written = chatUnion(one.Written, chatWatched(t, s, one.dir, func(env []string) {
-			if err := chatImport(t, s, one.dir, archive, &second, env, "--workspace", workspace); err != nil {
-				t.Fatalf("the second import: %v", err)
-			}
-		}))
+		if err := chatImport(t, s, one.dir, archive, &second, env, "--workspace", workspace); err != nil {
+			t.Fatalf("the second import: %v", err)
+		}
+		one.Written = written()
 		last := chatSessions(t, s, one.dir)
 		one.AfterSecond, one.Outcome = chatIDs(last), chatCounted
 		record(one)
@@ -359,10 +356,12 @@ func chatDigest(t *testing.T, archive string) string {
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
-// chatWatched runs f with the variables of a temporary directory inside home, so that
-// what a host keeps there goes with the home, and returns the files that were created
-// or changed meanwhile in home, the scenario's own unused home and the workspace, sorted.
-func chatWatched(t *testing.T, s *scenario.S, home string, f func(env []string)) []string {
+// chatWatch returns the variables of a temporary directory inside home, so that what a
+// host keeps there goes with the home, and a function that lists, sorted, the files
+// created or changed since chatWatch in home, the scenario's own unused home and the
+// workspace. A call also lists what the calls before it found, so one made while a host
+// runs keeps the files that the host removes later.
+func chatWatch(t *testing.T, s *scenario.S, home string) (env []string, written func() []string) {
 	t.Helper()
 	tmp := filepath.Join(home, "scenario-tmp")
 	if err := os.MkdirAll(tmp, 0o700); err != nil {
@@ -393,11 +392,23 @@ func chatWatched(t *testing.T, s *scenario.S, home string, f func(env []string))
 		}
 		return out
 	}
-	before := stamps()
-	f([]string{"TMPDIR=" + tmp, "TMP=" + tmp, "TEMP=" + tmp})
-	after := stamps()
-	maps.DeleteFunc(after, func(p, v string) bool { return before[p] == v })
-	return slices.Sorted(maps.Keys(after))
+	before, found := stamps(), map[string]bool{}
+	return []string{"TMPDIR=" + tmp, "TMP=" + tmp, "TEMP=" + tmp}, func() []string {
+		for p, v := range stamps() {
+			if before[p] != v {
+				found[p] = true
+			}
+		}
+		return slices.Sorted(maps.Keys(found))
+	}
+}
+
+// chatWatched runs f with the variables of chatWatch and lists what was written meanwhile.
+func chatWatched(t *testing.T, s *scenario.S, home string, f func(env []string)) []string {
+	t.Helper()
+	env, written := chatWatch(t, s, home)
+	f(env)
+	return written()
 }
 
 func chatUnion(a, b []string) []string {
