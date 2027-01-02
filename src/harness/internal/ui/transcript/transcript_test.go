@@ -389,6 +389,24 @@ func TestGalleryIsForTheOwnerOnly(t *testing.T) {
 	}
 }
 
+// An image a user message carries as a block alone, as an imported one does, is
+// drawn; one its text names by a chip too is drawn once, under the chip's name.
+func TestGalleryDrawsAUserMessagesImages(t *testing.T) {
+	r := record(t)
+	m := ok(vocab.RestoreMessage("u1", vocab.RoleUser, nil, vocab.ImageBlock("image/png", "image:aa"),
+		vocab.ImageBlock("image/png", "image:bb"), vocab.TextBlock("see [in.png](dsh-attachment:image:aa)")))
+	r.append(t)(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: m}))
+	h := ok(r.svc(nil).Page(bg, asOwner, "s1")).Main.String()
+	for _, want := range []string{`src="/sessions/s1/attachments/image:aa" alt="in.png" loading`, `src="/sessions/s1/attachments/image:bb" alt="image.png" loading`} {
+		if strings.Count(h, want) != 1 {
+			t.Errorf("the page has %s %d times, want once:\n%s", want, strings.Count(h, want), h)
+		}
+	}
+	if n := strings.Count(h, `class="fa-thumb"`); n != 2 {
+		t.Errorf("%d images, want 2:\n%s", n, h)
+	}
+}
+
 // The gallery masks a credential in a file's name as the message above it does
 // (H-8), a key of the format table and a value the secret store released; the
 // file keeps its address and its kind.

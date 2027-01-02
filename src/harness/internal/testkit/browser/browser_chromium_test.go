@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -303,6 +304,37 @@ draw();
 setInterval(draw, 50);
 document.querySelector('#card').addEventListener('click', () => sent.push('card'));
 </script></body></html>`
+
+// A chosen file reaches the page's form with its name and its content.
+func TestChooseFileFillsAFileInput(t *testing.T) {
+	Require(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!doctype html><html><head><title>f</title><link rel="icon" href="data:,"></head><body><form><input type="file" name="file"></form></body></html>`))
+	}))
+	t.Cleanup(srv.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	b, err := New(ctx, filepath.Join(t.TempDir(), "profile"))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	file := filepath.Join(t.TempDir(), "export.zip")
+	if err := os.WriteFile(file, []byte("chosen"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Navigate(srv.URL); err != nil {
+		t.Fatalf("Navigate: %v", err)
+	}
+	if err := b.ChooseFile("form input[name=file]", file); err != nil {
+		t.Fatalf("ChooseFile: %v", err)
+	}
+	got, err := Eval[string](b, `(async () => { const f = document.querySelector('form').elements.file.files; return f.length + ' ' + f[0].name + ' ' + await f[0].text(); })()`)
+	if err != nil || got != "1 export.zip chosen" {
+		t.Errorf("the input holds %q, %v", got, err)
+	}
+}
 
 func TestAPressIsNotLostToARedraw(t *testing.T) {
 	Require(t)

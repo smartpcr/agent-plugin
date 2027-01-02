@@ -259,10 +259,12 @@ func decode[T any](s State) T {
 }
 
 // textState is the state of a user or assistant node; an assistant node also
-// keeps the indexes of its settled reasoning blocks, not their text.
+// keeps the indexes of its settled reasoning blocks, not their text, and a user
+// node the images of its message.
 type textState struct {
-	Text      string `json:"text"`
-	Reasoning []int  `json:"reasoning,omitempty"`
+	Text      string        `json:"text"`
+	Reasoning []int         `json:"reasoning,omitempty"`
+	Images    []vocab.Image `json:"images,omitempty"`
 }
 
 // Text is the text of a user or assistant node; "" for any other kind, and
@@ -311,9 +313,11 @@ func builtins(m mask.Masker) []NodeDef {
 			},
 		},
 		{
-			Kind:  KindUser,
-			Types: []string{event.UserMessage.Name()},
-			Match: seqID,
+			Kind: KindUser,
+			// Version 1 keeps the message's images.
+			Version: 1,
+			Types:   []string{event.UserMessage.Name()},
+			Match:   seqID,
 			Fold: func(_ State, ev event.Event) State {
 				p, err := event.UserMessage.As(ev)
 				if err != nil {
@@ -323,7 +327,7 @@ func builtins(m mask.Masker) []NodeDef {
 				if t == "" {
 					t = text(p.Message)
 				}
-				return encode(textState{Text: t})
+				return encode(textState{Text: t, Images: images(p.Message)})
 			},
 			// H-8 closed (step 41.10): sent user text is drawn by the
 			// user-text view, mentions as chips and credentials masked; it is
@@ -356,12 +360,25 @@ func builtins(m mask.Masker) []NodeDef {
 	}
 }
 
-// stateFiles are the files the chips of a user or assistant node's text name.
+// images are the image blocks of m. An imported message names them by no chip.
+func images(m vocab.Message) []vocab.Image {
+	var out []vocab.Image
+	for _, b := range m.Blocks() {
+		if b.Image != nil {
+			out = append(out, *b.Image)
+		}
+	}
+	return out
+}
+
+// stateFiles are the files the chips of a user or assistant node's text name, and
+// the images its message carries beside them.
 func stateFiles(s State) []fileactions.File {
 	if len(s) == 0 {
 		return nil
 	}
-	return fileactions.Carried(decode[textState](s).Text, nil)
+	st := decode[textState](s)
+	return fileactions.Carried(st.Text, st.Images)
 }
 
 // viewOf is h; a view that fails is a node that cannot be drawn.

@@ -199,6 +199,20 @@ func historyPages(ctx context.Context, call historyCall, session string) ([]prot
 // scenario's cause (noteSignIn).
 func storedHistory(t *testing.T, s *scenario.S, home, session string) []protocol.Event {
 	t.Helper()
+	c, stop := historyHost(t, s, home)
+	evs, err := historyPages(s.Context(), c.Call, session)
+	if err != nil {
+		t.Fatalf("history of %s: %v", session, err)
+	}
+	noteSignIn(t, evs)
+	stop()
+	return evs
+}
+
+// historyHost starts the sdk host storedHistory reads home on, for a scenario that
+// reads many sessions, and returns its initialized connection and what ends it.
+func historyHost(t *testing.T, s *scenario.S, home string) (c *jsonrpc.Conn, stop func()) {
+	t.Helper()
 	ctx := s.Context()
 	cmd := exec.Command(s.Bin, "--home", home, "--profile", "sdk")
 	cmd.Dir, cmd.Env = s.Workspace, append(os.Environ(), "DSH_HOME="+home)
@@ -214,20 +228,16 @@ func storedHistory(t *testing.T, s *scenario.S, home, session string) []protocol
 		t.Fatalf("a history host on %s: %v", home, err)
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill() })
-	c := jsonrpc.Serve(ctx, stdout, stdin, jsonrpc.Options{})
+	c = jsonrpc.Serve(ctx, stdout, stdin, jsonrpc.Options{})
 	var init protocol.InitializeResult
 	if err := c.Call(ctx, protocol.InitializeMethod, protocol.InitializeParams{ProtocolVersions: []int{protocol.Version}, ClientInfo: protocol.Implementation{Name: "dsh-scenario-history", Version: "1"}}, &init); err != nil {
 		t.Fatalf("initialize the history host on %s: %v", home, err)
 	}
-	evs, err := historyPages(ctx, c.Call, session)
-	if err != nil {
-		t.Fatalf("history of %s: %v", session, err)
+	return c, func() {
+		_ = c.Call(ctx, "shutdown", protocol.Empty{}, nil)
+		_ = stdin.Close()
+		_ = cmd.Wait()
 	}
-	noteSignIn(t, evs)
-	_ = c.Call(ctx, "shutdown", protocol.Empty{}, nil)
-	_ = stdin.Close()
-	_ = cmd.Wait()
-	return evs
 }
 
 // newestSession is the id of the newest root session in home, read through the

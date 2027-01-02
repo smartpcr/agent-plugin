@@ -576,6 +576,13 @@ func (b *Browser) SendKeys(sel, text string) error {
 	return b.press(sel, chromedp.SendKeys(chromedp.CSS(sel), text, b.afterFound()))
 }
 
+// ChooseFile sets the first file input matching sel to file, as a user choosing
+// it in the system's dialog does. The browser reads the file itself, so its size
+// does not pass through the page's script.
+func (b *Browser) ChooseFile(sel, file string) error {
+	return chromedp.Do(b.ctx, chromedp.SetUploadFiles(chromedp.CSS(sel), []string{file}))
+}
+
 // The keys Press and SendKeys take, so a caller drives the keyboard without
 // importing chromedp (rule 9).
 const (

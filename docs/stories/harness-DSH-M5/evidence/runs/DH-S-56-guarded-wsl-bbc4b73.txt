@@ -1,0 +1,58 @@
+harness-gate evidence record
+commit: bbc4b73ab3d5ad4016d895d28b76ff4190e6b150
+tree: clean (git status --porcelain --untracked-files=all is empty)
+command: harness-gate guarded --root ../.. --story harness:DSH-M5 --batch 56.10 --lane wsl --evidence /home/dsh/dhs56-bbc4b73a/docs/stories/harness-DSH-M5/evidence/runs/DH-S-56-guarded-wsl-bbc4b73.txt
+goos/goarch: linux/amd64
+go version: go version go1.27.5 linux/amd64
+go floor: go1.27.5 (src/harness/go.mod); children run with GOTOOLCHAIN=go1.27.5
+goroot: /home/dsh/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.linux-amd64
+cc: gcc
+cc --version: gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+host os: Linux 6.18.64.2-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Wed Dec  9 21:59:47 UTC 2026 x86_64
+wsl distro: Ubuntu-24.04
+os-release: Ubuntu 24.04.5 LTS
+kernel: 6.18.64.2-microsoft-standard-WSL2
+children: CI=1
+started: 2027-01-02T06:43:58Z
+--- output ---
+harness-gate: toolchain go1.27.5 (the go floor of src/harness/go.mod; children run with GOTOOLCHAIN=go1.27.5, GOROOT=/home/dsh/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.linux-amd64)
+harness-gate: gate 1/6 entry -- harness-gate entry: the prior story is closed (M2-DEC-1)
+entry: not counted: DH-S-56: entry needs DH-S-38 built; it is not
+entry: not counted: DH-S-56: entry needs DH-S-44 built; it is not
+entry: not counted: DH-S-56: entry needs DH-S-49 built; it is not
+entry: not counted: DH-S-56: entry needs DH-S-50 built; it is not
+entry: not counted: DH-S-56: entry needs DH-S-52 built; it is not
+entry: not counted: DH-S-56: a guarded record marked counted is refused while DH-S-48 has no closed ClosureRecord (D-M5-1)
+entry: harness:DSH-M5: DH-S-56 step 56.10 admitted as a rehearsal, which never counts (D-M5-1)
+Run kind: rehearsal
+harness-gate: PASS entry (19ms)
+harness-gate: gate 2/6 require -- harness-gate require --stage DH-S-56, the lane's selection and the index
+require: harness-gate require --stage DH-S-56: DH-E-XINSPECT-4
+require: batch 56.10 runs DH-E-XINSPECT-4 on the wsl lane
+preflight: service:vendor-chat-export: DSH_VENDOR_CHAT_EXPORT is unset: nobody provided it; DH-E-XINSPECT-4 start nothing
+preflight: DH-E-XINSPECT-4 is dropped: not provided: vendor-chat-export
+require: DH-E-XINSPECT-4 on the wsl lane: dropped (environment unavailable: vendor-chat-export)
+require: DSH_REQUIRE_SCENARIOS=
+harness-gate: PASS require (47ms)
+harness-gate: gate 3/6 inputs -- every run-time input of the planned scenarios set, programs resolved, sign-ins checked
+harness-gate: PASS inputs (0s)
+harness-gate: gate 4/6 build -- dsh built once from this checkout (DSH_BIN)
+ok   src/harness: go build -tags testhook -o /tmp/harness-gate-guarded-3511735082/dsh ./cmd/dsh
+build: DSH_BIN=/tmp/harness-gate-guarded-3511735082/dsh sha256 bb822553195b8f6a15b9ed259600199aa4872c53ace4d303cd52491dee37f37f
+ok   src/harness: go build -tags testhook,e2e -o /tmp/harness-gate-guarded-3511735082/bin/dsh-scenario-driver ./internal/testkit/scenariodriver/cmd/dsh-scenario-driver
+build: dsh-scenario-driver=/tmp/harness-gate-guarded-3511735082/bin/dsh-scenario-driver sha256 29fdad8c3c67bb8bd08d7b4905f2009747d3b79629cc1324509e9d694e344e22
+build: dsh-fs3-editor=/tmp/harness-gate-guarded-3511735082/bin/dsh-fs3-editor
+harness-gate: PASS build (8.385s)
+harness-gate: gate 5/6 preflight -- the signed-in route preflight answers a real prompt on each route a planned scenario needs
+preflight: no planned scenario needs a signed-in route preflight
+harness-gate: PASS preflight (0s)
+harness-gate: gate 6/6 scenarios -- go test -tags scenario of the plan on scratch homes; a skip or a planned test that did not pass fails
+scenarios: the lane runs no scenario of DH-S-56
+row: | DH-E-XINSPECT-4 | 56.10 | Linux (WSL) | guarded | scratch homes, pinned Chrome and the signed-in Claude Code route | bbc4b73 | dropped (environment unavailable: vendor-chat-export) | [preflight record](runs/DH-S-56-guarded-wsl-bbc4b73.txt#preflight) |  | none | wsl | rehearsal | docs/stories/harness-DSH-M5/evidence/runs/DH-S-56-guarded-wsl-bbc4b73.txt |
+harness-gate: PASS scenarios (0s)
+harness-gate: PASSED all 6 gates
+secrets: passed: no key, session token or call token in /home/dsh/dhs56-bbc4b73a/docs/stories/harness-DSH-M5/evidence/runs/DH-S-56-guarded-wsl-bbc4b73.txt
+--- end of output ---
+ended: 2027-01-02T06:44:06Z
+exit: 0
+sha256: 903549ae6d4636fe005cdffbc2b439c18189d27f160ca2c22f9943fd3a80b16b
