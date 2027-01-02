@@ -1422,6 +1422,23 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_inspector_timeline_recall_and_chat_import_vendor_chat_export_import$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is quoted in
   the body of #1079 under *Filtered e2e command (P-195)*.
+- `inspector_timeline_recall_and_chat_import_chat_import_upload_form_and_bundle` (prefix `cif`) proves Stage 9.7 (the
+  upload form of `x/chatimport` and the bundle `x.chat-import`, P-284). Scenarios 1 to 5 and 7 mount the component behind
+  the real web pipeline on a loopback test server, over the SQLite store of a temporary home, and upload the synthetic
+  export or a generated body; a store wrapper fails or holds an import, by a channel and not by time. What needs the
+  package's own seams (the count of the handler's reads, the remove function, the handler's time, `ReadBody`) is proved by
+  the owning package's named tests: this covers scenarios 6, 8, 9 (two built hosts), 11 (Chromium) and 12 (a killed built
+  host). Each scenario that relies on such tests names them, and the suite runs them once per package and needs exit 0, a
+  `--- PASS` of each and no skip. Through a `go test -overlay` it adds a test of its own to `x/chatimport` for scenario 6:
+  a copy that is left is logged once without a title, and is gone before the next import creates its file. Scenario 10
+  reads the reviews and the body of #1082 with `gh`, compares the review ids with `git patch-id
+  --verbatim` and the review's time with the `started:` line of both lane records. It also needs the review of the squash
+  commit that P-202 (13) asks for, because the last fix of the pull request changed reviewed files. Scenario 13 lists the
+  routes of the shipped web profile and runs the built `dsh import chat`. The suite needs Chromium, and `gh` signed in for
+  scenario 10; it takes about three and a half minutes:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_inspector_timeline_recall_and_chat_import_chat_import_upload_form_and_bundle$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is quoted in
+  the body of #1082 under *Filtered e2e command (P-195)*.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
